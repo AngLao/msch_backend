@@ -2,6 +2,44 @@
 
 本仓库为独立后端仓库 `msch_backend`；服务器部署、更新、备份与恢复、凭据轮换和故障排查以 [SERVER.md](SERVER.md) 为准。拆分前合并仓库时期的历史发布记录见 [docs/legacy-release-notes.md](docs/legacy-release-notes.md)。
 
+## 2026-12-18 公网入口端口改为 35338
+
+本次发布提交：
+- 部署配置与文档：`d81372e`（`chore(deploy): 公网入口端口改为 35338`）。
+
+### 内容与数据影响
+
+- 公网 HTTPS/WSS 入口端口由 `8443` 改为 `35338`：`Caddyfile` 监听 `{$DOMAIN}:35338`，`compose.yaml` 仅将 `caddy` 发布为 `35338:35338`，`PUBLIC_BASE_URL` 默认值、`.env.example` 与 `SERVER.md` 同步更新。
+- 内部端口保持原样：API 仍为容器内 `3100`（不发布到宿主机），管理台仍通过宿主机回环 `127.0.0.1:${ADMIN_LOCAL_PORT:-9443}` 访问。
+- 无数据库迁移、无表结构或数据变更；WebSocket 帧协议本身无变化。
+- **前端必须同步发布**：前端仓库 `msch_frontend` 需把 `miniprogram/config/env.ts` 的生产 `WS_URL`、`STATIC_BASE` 改为 `:35338`，并把微信公众平台的 request、socket、downloadFile 合法域名同步改为 `https://anglaoworkshop.xyz:35338`、`wss://anglaoworkshop.xyz:35338`。前后端端口不一致会导致小程序无法请求、订阅和加载头像。
+
+### 推送与服务器更新命令（维护者手动执行）
+
+```bash
+# 本地：推送（本次提交不自动推送）
+git push origin main
+
+# 服务器：先备份数据库；更新 .env 中 PUBLIC_BASE_URL=https://anglaoworkshop.xyz:35338，
+# 并在安全组与系统防火墙放行 TCP 35338
+cd /home/anglao/moshang_backend
+git status --short
+git pull --ff-only origin main
+docker compose up -d
+docker compose ps
+
+# 验证新端口
+curl -fsS https://anglaoworkshop.xyz:35338/healthz
+ss -ltn | grep ':35338'
+
+# 前端同步切换并验证可用后，再关闭旧的 8443 入站规则
+```
+
+### 验证步骤与本次结果
+
+- 已验证（开发机）：`tsc --noEmit`、`tsc -p tsconfig.json` 通过；不依赖数据库的 31 项单元测试通过（另 1 项 Unix Socket 用例在 Windows 上跳过）；仓库中当前运维配置与文档已无 `8443` 残留（`RELEASE.md` 历史记录除外）。
+- 未验证（开发机没有 PostgreSQL、Docker 与真实域名环境）：18 项数据库集成测试因 `127.0.0.1:55432` 无 PostgreSQL 而未通过；未实际重建 Caddy 容器、未验证 35338 端口证书与外部访问，需按上述命令在服务器确认。`npm run smoke` 未运行。
+
 ## 2026-12-18 管理台改为仅本机回环访问
 
 本次发布提交：
