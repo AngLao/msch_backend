@@ -2,6 +2,51 @@
 
 本仓库为独立后端仓库 `msch_backend`；服务器部署、更新、备份与恢复、凭据轮换和故障排查以 [SERVER.md](SERVER.md) 为准。拆分前合并仓库时期的历史发布记录见 [docs/legacy-release-notes.md](docs/legacy-release-notes.md)。
 
+## 2026-12-18 TCP v4 长连接协议迁移
+
+本次发布提交：
+- 代码、测试与文档：`bd3af1c`（`refactor(realtime): 业务长连接迁移到 TCP v4 行协议`）。
+
+### 内容与数据影响
+
+- **破坏性契约升级**：移除 WebSocket `/ws`（`protocolVersion: 3`）与 `@fastify/websocket` / `ws` 依赖；全部业务方法改为经唯一 TCP 长连接（生产 `anglaoworkshop.xyz:35338`）的 UTF-8 JSON 行协议调用，`protocolVersion: 4`，每帧一行 JSON 以 `\n` 结尾，支持任意分片/粘包、忽略空行、兼容 `\r\n`，单帧上限 12 MiB。
+- 帧语义：新增服务端 `close` 帧承载 `4401`（token 无效/过期）与 `4402`（协议版本不匹配），二者均先发 `close` 帧再关闭 TCP；未认证连接保持常驻，公开方法仍为 `/user/login`、`/user/register`、`/user/closeRecover`，受保护方法未认证返回 `code: 202` 且不关闭连接；`auth` 可重复发送刷新绑定；服务端每 30 秒向所有连接（含未认证）发送 `ping`，收到 `ping` 回复 `pong`；`/user/logOff` 成功响应送达后关闭该用户已认证连接，客户端以未认证连接重连常驻。
+- 推送与 Outbox：`live.scores`、`live.structureChanged`、`live.gameEnded`、`live.kicked` 与 `/live/endGame` 写入的 Outbox 帧统一使用 `protocolVersion: 4` 和 `serverTime`；业务码、字段、历史与权限语义不变。
+- **IPv6 套接字族**：API 的 HTTP、公网入口、业务 TCP 监听均绑定 IPv6 双栈 `::`（`ipv6Only: false`，可接受 IPv4-mapped 连接）；容器内 HTTP `PORT=3100`、业务 TCP `TCP_PORT=3101`、公网入口 `INGRESS_PORT=35338`，入口到本机业务 TCP 使用 `::1`。
+- 部署分流：公网 `35338` 发布从 `caddy` 移到 `api`；API 入口按连接首字节分流，TLS（`0x16`）转发到 `caddy:3443`，其余与空闲连接进入业务 TCP `3101`。Caddy 改为仅在 Docker 内网监听 `{$DOMAIN}:3443` 并反代到 `api:3100`，继续承载 `https://anglaoworkshop.xyz:35338/healthz` 与 `/static/avatars/*`；`PUBLIC_BASE_URL` 保持 `https://anglaoworkshop.xyz:35338`。
+- 配置与文档：`.env.example` 新增 `TCP_PORT`、`INGRESS_PORT`、`INGRESS_TLS_TARGET`；同步更新 `compose.yaml`、`Caddyfile`、`Dockerfile`、`AGENTS.md`、`README.md`、`SERVER.md`、冒烟脚本与协议/入口测试。管理台连接指标字段由 `wsSockets`/`wsUsers` 改为 `tcpSockets`/`tcpUsers`。
+- 数据库：无新增迁移，无表结构或业务数据变更；旧 Outbox 行由 Worker 按当前协议版本 `4` 发送，无需数据回填。角色、计分、历史、语音缓存逻辑保持原语义。
+- **前端必须同步发布**：`msch_frontend` 需使用 `protocolVersion: 4` 与 TCP 行协议 `req`/`res` 帧，前端 `config/env.ts` 使用 `TCP_HOST=anglaoworkshop.xyz`、`TCP_PORT=35338`，微信公众平台服务器域名配置 `anglaoworkshop.xyz`（不填端口）；旧 WebSocket `/ws`、v3 帧与 HTTP `/api/v1` 均不可用，前后端必须在同一窗口切换。前端仓库文档与代码由前端会话更新，本次未修改前端仓库。
+
+### 推送与服务器更新命令（维护者手动执行）
+
+```bash
+# 本地：推送（本次提交不自动推送）
+git push origin main
+
+# 服务器：先按 SERVER.md 第 5 节备份数据库；确认宿主机与 Docker 容器启用 IPv6 套接字
+cd /home/anglao/moshang_backend
+git status --short
+git pull --ff-only origin main
+docker compose build api
+docker compose up -d
+docker compose exec caddy caddy reload --config /etc/caddy/Caddyfile
+docker compose ps
+docker compose logs --tail=100 api
+docker compose logs --tail=100 caddy
+
+# 验证公网 35338 由 api 发布、healthz 正常、IPv6 监听存在
+ss -ltn | grep ':35338'
+curl -fsS https://anglaoworkshop.xyz:35338/healthz
+```
+
+本次无数据库迁移，可不执行 `npm run migrate:prod`；上线时必须与前端新版小程序同步生效。若旧 `caddy` 容器仍占用 35338，确认 `docker compose ps` 已把端口切到 `api`，必要时执行 `docker compose up -d --force-recreate api caddy`（不要执行 `docker compose down -v`）。
+
+### 验证步骤与本次结果
+
+- 已验证（开发机，Node `v24.22.3`）：`tsc --noEmit` 与 `tsc -p tsconfig.json` 通过；不依赖数据库的 32 项测试通过 31 项、跳过 1 项（Windows 上的 Unix Socket 用例），覆盖 `test/tcp-protocol.test.ts`（IPv6 双栈监听、分片/粘包/CRLF/空行、`4401/4402` close 帧、未认证连接、业务码、重复 id、重复 auth）、`test/framing.test.ts`、`test/ingress.test.ts`（首字节 TLS/原始 TCP 分流与空闲连接）及管理台/领域单测；使用构建产物启动 `dist/src/server.js` 验证公网入口 `38138` 与业务 TCP `38101` 均返回 `pong`（数据库未连接产生的 Outbox 报错为预期环境差异）。
+- 未验证（开发机没有 PostgreSQL 测试库、Docker/Caddy 与真实微信/域名环境）：完整 `npm test` 中的数据库集成用例（已同步改为 TCP v4，但未实际执行）、`npm run smoke`、Compose/Caddy 实际重建与 TLS 分流、真实小程序 TCP 长连接与 IPv6 外部访问，需按上述命令在服务器和测试环境确认。
+
 ## 2026-12-18 公网入口端口改为 35338
 
 本次发布提交：
