@@ -2,6 +2,43 @@
 
 本仓库为独立后端仓库 `msch_backend`；服务器部署、更新、备份与恢复、凭据轮换和故障排查以 [SERVER.md](SERVER.md) 为准。拆分前合并仓库时期的历史发布记录见 [docs/legacy-release-notes.md](docs/legacy-release-notes.md)。
 
+## 2026-12-18 连接日志记录客户端 IP 与全部业务请求
+
+本次发布提交：
+- 代码、测试与文档：`88f5a77`（`feat(admin): 连接日志记录客户端 IP 与全部业务请求`）。
+
+### 内容与数据影响
+
+- 连接日志新增客户端 IP 字段：公网入口把原始 TCP 连接直接交给同进程业务 TCP 服务，保留真实客户端地址（不再因入口回环转发显示为 `127.0.0.1/::1` 或依赖代理头）；IPv4-mapped 地址统一规范化为 IPv4，不记录端口。`TCP_PORT=3101` 仍单独监听供本机直连与冒烟。
+- 请求日志补全：每个已完成的业务 RPC（`req`/`res`）都会记录一条 `request` 事件，包含操作路径（如 `/live/giveScore`）、成功/被拒结果、响应码、用户 ID 与消息；成功响应记为 `success`/`200`，失败保持各业务错误码。连接建立/断开、认证、`/user/logOff` 与协议异常等原有事件也统一附带客户端 IP。
+- 管理台「连接日志」新增「IP」列、「操作路径」列，关键字筛选支持 IP；日志仍只保存在 API 进程内存（最近 500 条），API 重启清空。不记录 token、openid、请求体或原始报文，IP 不写入数据库，也不落盘。
+- 数据库：无新增迁移，无表结构或业务数据变更。
+- 前端：无需同步发布，小程序 TCP v4 契约、业务接口字段与推送未变化。部署时需重建 API 与管理台镜像，使入口握手、日志采集与管理台页面同步生效。
+
+### 推送与服务器更新命令（维护者手动执行）
+
+```bash
+# 本地：推送（本次提交不自动推送）
+git push origin main
+
+# 服务器：更新代码并重建 API 与管理台镜像
+cd /home/anglao/msch_backend
+git status --short
+git pull --ff-only origin main
+docker compose build api
+docker compose --profile admin build
+docker compose up -d api
+docker compose --profile admin up -d admin
+docker compose ps
+```
+
+未启用管理台 profile 时可跳过 `--profile admin` 相关命令；Caddy 与数据库配置未变，无需重建或迁移。API 重启后连接日志从零开始属于预期行为。
+
+### 验证步骤与本次结果
+
+- 已验证（开发机，Node `v24.22.3`）：`tsc --noEmit` 与 `tsc -p tsconfig.json` 通过；`node --check admin/admin.js` 通过；不依赖数据库的测试 46 项中 43 项通过、3 项跳过（Windows 上的 Unix Socket 用例），覆盖连接日志 IP 规范化与校验、全部连接/请求事件附带 IP、公网入口直接交接与真实 IP 保留（IPv4 映射地址）、管理台日志归一化含 IP 等新增用例。
+- 未验证（开发机没有 PostgreSQL 17 测试库、Docker/管理台运行环境和浏览器自动化）：`npm test` 中需要数据库的集成用例（含新增的成功请求日志断言）、`npm run smoke`（含管理台日志断言）、真实 Compose 重建后公网入口客户端 IP 记录以及管理台 IP 列/操作路径列的浏览器展示，需在测试环境或服务器更新后确认。
+
 ## 2026-12-18 Live 新增 getMyRooms 多房间快照接口
 
 本次发布提交：
