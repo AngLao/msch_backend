@@ -1280,35 +1280,56 @@ test('旧数据无固定房间号或进行中隐藏记录时预检阻断且不�
   assert.deepEqual(target.rows[0], { history: '0', live: '0' });
 });
 
-test('HTTP 与 WebSocket v2 保持相同 revision，覆盖鉴权、给分、退分、结束、踢人与权限实时校验', async () => {
+test('WebSocket v3 RPC 与实时推送保持相同 revision，覆盖鉴权、给分、退分、结束、踢人与权限实时校验', async () => {
   await setupUsers();
   const app = await appModule.buildApp();
   const address = await app.listen({ port: 0, host: '127.0.0.1' });
   const wsUrl = `ws://127.0.0.1:${new URL(address).port}/ws`;
   const clients: FrameClient[] = [];
+  let requestSeq = 0;
 
-  async function call(
+  async function request(
+    client: FrameClient,
     path: string,
-    token: string,
-    payload: Record<string, unknown> = {},
-  ): Promise<{ code: number; msg: string; data: unknown }> {
-    const res = await app.inject({
-      method: 'POST',
-      url: path,
-      headers: token ? { jwttoken: token } : {},
-      payload,
-    });
-    assert.equal(res.statusCode, 200);
-    return res.json() as { code: number; msg: string; data: unknown };
+    data: Record<string, unknown> = {},
+  ): Promise<{ code: number; msg: string; data: unknown; encoding?: string }> {
+    requestSeq += 1;
+    const id = `rpc-${requestSeq}`;
+    client.send({ type: 'req', protocolVersion: 3, id, path, data });
+    const frame = await client.next((item) => item.type === 'res' && item.id === id);
+    assert.equal(frame.protocolVersion, 3);
+    assert.equal(frame.id, id);
+    return frame as unknown as { code: number; msg: string; data: unknown; encoding?: string };
   }
 
-  async function login(id: string): Promise<string> {
-    const res = await call('/api/v1/user/login', '', { code: id });
-    assert.equal(res.code, 200);
-    return (res.data as { jwttoken: string }).jwttoken;
+  async function openRpc(token?: string): Promise<FrameClient> {
+    const client = new FrameClient(wsUrl);
+    clients.push(client);
+    await client.open();
+    if (token) {
+      client.send({ type: 'auth', protocolVersion: 3, token });
+      const authOk = await client.next((frame) => frame.type === 'authOk');
+      assert.equal(authOk.protocolVersion, 3);
+    }
+    return client;
   }
 
   try {
+    const publicClient = await openRpc();
+    const unauth = await request(publicClient, '/live/getRooms', {});
+    assert.equal(unauth.code, 202);
+    assert.equal(unauth.data, null);
+    const unknownPath = await request(publicClient, '/not/exists', {});
+    assert.equal(unknownPath.code, 201);
+    assert.equal(unknownPath.msg, '接口不存在');
+    assert.equal(unknownPath.data, null);
+
+    async function login(id: string): Promise<string> {
+      const res = await request(publicClient, '/user/login', { code: id });
+      assert.equal(res.code, 200);
+      return (res.data as { jwttoken: string }).jwttoken;
+    }
+
     const adminToken = await login('admin');
     const u1Token = await login('u1');
     const u2Token = await login('u2');
@@ -1327,31 +1348,64 @@ test('HTTP 与 WebSocket v2 保持相同 revision，覆盖鉴权、给分、退�
     const badToken = new WebSocket(wsUrl);
     const badClosed = waitForClose(badToken);
     badToken.once('open', () => {
-      badToken.send(JSON.stringify({ type: 'auth', protocolVersion: 2, token: 'bad' }));
+      badToken.send(JSON.stringify({ type: 'auth', protocolVersion: 3, token: 'bad' }));
     });
     assert.equal(await badClosed, 4401);
     badToken.close();
 
-    const ws = new FrameClient(wsUrl);
-    clients.push(ws);
-    await ws.open();
-    ws.send({ type: 'auth', protocolVersion: 2, token: u1Token });
-    const authOk = await ws.next((frame) => frame.type === 'authOk');
-    assert.equal(authOk.protocolVersion, 2);
-    assert.equal(authOk.userId, 'u1');
-    ws.send({ type: 'ping', protocolVersion: 2 });
+    const ws = await openRpc(u1Token);
+    const adminClient = await openRpc(adminToken);
+    const u2Client = await openRpc(u2Token);
+    const u3Client = await openRpc(u3Token);
+    ws.send({ type: 'ping', protocolVersion: 3 });
     const pong = await ws.next((frame) => frame.type === 'pong');
-    assert.equal(pong.protocolVersion, 2);
+    assert.equal(pong.protocolVersion, 3);
 
-    const startRes = await call('/api/v1/live/startRoom', adminToken, { roomNo: 1 });
+    const reauth = await openRpc(u1Token);
+    reauth.send({ type: 'auth', protocolVersion: 3, token: u2Token });
+    const reauthOk = await reauth.next((frame) => frame.type === 'authOk');
+    assert.equal(reauthOk.userId, 'u2');
+    const reauthInfo = await request(reauth, '/user/getUserInfo', {});
+    assert.equal(reauthInfo.code, 200);
+    assert.equal((reauthInfo.data as { _id: string })._id, 'u2');
+
+    const [info1, info2] = await Promise.all([
+      request(ws, '/user/getUserInfo', {}),
+      request(u2Client, '/user/getUserInfo', {}),
+    ]);
+    assert.equal((info1.data as { _id: string })._id, 'u1');
+    assert.equal((info2.data as { _id: string })._id, 'u2');
+
+    const pngBase64 =
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+    const upload = await request(ws, '/user/uploadAvatar', {
+      data: `data:image/png;base64,${pngBase64}`,
+    });
+    assert.equal(upload.code, 200);
+    assert.match((upload.data as { url: string }).url, /\/static\/avatars\/[a-f0-9]{24}\.png$/);
+
+    const invite = await request(adminClient, '/live/getInviteCode', { roomNo: 1 });
+    assert.equal(invite.code, 200);
+    assert.equal(invite.encoding, 'base64');
+    assert.equal(typeof invite.data, 'string');
+    assert.equal(
+      Buffer.from(invite.data as string, 'base64').subarray(0, 4).toString('hex'),
+      '89504e47',
+    );
+    const deniedInvite = await request(ws, '/live/getInviteCode', { roomNo: 1 });
+    assert.equal(deniedInvite.code, 201);
+    assert.equal(deniedInvite.data, null);
+    assert.equal(deniedInvite.encoding, undefined);
+
+    const startRes = await request(adminClient, '/live/startRoom', { roomNo: 1 });
     assert.equal(startRes.code, 200);
     const gameId = (startRes.data as { gameId: string }).gameId;
-    await call('/api/v1/live/join', adminToken, { gameId });
-    await call('/api/v1/live/join', u1Token, { gameId });
-    const joinU2 = await call('/api/v1/live/join', u2Token, { gameId });
+    await request(adminClient, '/live/join', { gameId });
+    await request(ws, '/live/join', { gameId });
+    const joinU2 = await request(u2Client, '/live/join', { gameId });
     assert.equal(joinU2.code, 200);
     const joinRevision = (joinU2.data as { revision: string }).revision;
-    const roomsRes = await call('/api/v1/live/getRooms', adminToken, {});
+    const roomsRes = await request(adminClient, '/live/getRooms', {});
     assert.equal(roomsRes.code, 200);
     const roomOne = (
       roomsRes.data as {
@@ -1377,11 +1431,11 @@ test('HTTP 与 WebSocket v2 保持相同 revision，覆盖鉴权、给分、退�
     );
     assert.equal(structure.revision, joinRevision);
 
-    const giveRes = await call('/api/v1/live/giveScore', adminToken, {
+    const giveRes = await request(adminClient, '/live/giveScore', {
       gameId,
       receiverId: 'u1',
       score: 10,
-      opId: 'http-ws-op-1',
+      opId: 'ws-op-1',
     });
     assert.equal(giveRes.code, 200);
     const giveData = giveRes.data as {
@@ -1396,23 +1450,23 @@ test('HTTP 与 WebSocket v2 保持相同 revision，覆盖鉴权、给分、退�
         frame.gameId === gameId &&
         frame.revision === giveData.revision,
     );
-    assert.equal(scoresFrame.protocolVersion, 2);
+    assert.equal(scoresFrame.protocolVersion, 3);
     assert.equal(scoresFrame.cause, 'give');
     assert.deepEqual(scoresFrame.scores, giveData.scores);
     assert.equal(scoresFrame.revision, giveData.revision);
     assert.equal(giveData.change.record?.recordId, (scoresFrame.change as { record?: { recordId: string } }).record?.recordId);
 
-    const duplicateRes = await call('/api/v1/live/giveScore', adminToken, {
+    const duplicateRes = await request(adminClient, '/live/giveScore', {
       gameId,
       receiverId: 'u1',
       score: 10,
-      opId: 'http-ws-op-1',
+      opId: 'ws-op-1',
     });
     const duplicateData = duplicateRes.data as { duplicate: boolean; revision: string };
     assert.equal(duplicateData.duplicate, true);
     assert.equal(duplicateData.revision, giveData.revision);
 
-    const refundRes = await call('/api/v1/live/refundScore', adminToken, {
+    const refundRes = await request(adminClient, '/live/refundScore', {
       gameId,
       recordId: giveData.change.record?.recordId ?? '',
     });
@@ -1427,28 +1481,28 @@ test('HTTP 与 WebSocket v2 保持相同 revision，覆盖鉴权、给分、退�
     assert.equal(refundFrame.cause, 'refund');
     assert.equal(refundData.revision !== giveData.revision, true);
 
-    const visitorDetail = await call('/api/v1/history/getGame', u3Token, { gameId });
+    const visitorDetail = await request(u3Client, '/history/getGame', { gameId });
     assert.equal(visitorDetail.code, 205);
 
-    const endRes = await call('/api/v1/live/endGame', adminToken, { gameId });
+    const endRes = await request(adminClient, '/live/endGame', { gameId });
     assert.equal(endRes.code, 200);
     const endData = endRes.data as { revision: string; completionSeq: string };
     assert.equal(await outbox.processOutboxOnce(), 3);
     const endedFrame = await ws.next(
       (frame) => frame.type === 'live.gameEnded' && frame.gameId === gameId,
     );
-    assert.equal(endedFrame.protocolVersion, 2);
+    assert.equal(endedFrame.protocolVersion, 3);
     assert.equal(endedFrame.revision, endData.revision);
     assert.equal(endedFrame.completionSeq, endData.completionSeq);
 
-    const syncRes = await call('/api/v1/history/sync', u1Token, { cursor: '0' });
+    const syncRes = await request(ws, '/history/sync', { cursor: '0' });
     assert.equal(syncRes.code, 200);
     const syncData = syncRes.data as {
       events: Array<{ eventType: string; payload: { contentHash: string } }>;
     };
     const completedEvent = syncData.events.find((event) => event.eventType === 'game_completed');
     assert.ok(completedEvent);
-    const detailRes = await call('/api/v1/history/getGame', u1Token, { gameId });
+    const detailRes = await request(ws, '/history/getGame', { gameId });
     assert.equal(detailRes.code, 200);
     const detail = detailRes.data as { contentHash: string; gameId: string };
     assert.equal(completedEvent.payload.contentHash, detail.contentHash);
@@ -1457,36 +1511,99 @@ test('HTTP 与 WebSocket v2 保持相同 revision，覆盖鉴权、给分、退�
       detail.contentHash,
     );
 
-    const adminList = await call('/api/v1/admin/history/list', adminToken, { roomNo: 1 });
+    const adminList = await request(adminClient, '/admin/history/list', { roomNo: 1 });
     assert.equal(adminList.code, 200);
     assert.equal((adminList.data as { items: unknown[] }).items.length, 1);
 
-    const kickStart = await call('/api/v1/live/startRoom', adminToken, { roomNo: 2 });
+    const kickStart = await request(adminClient, '/live/startRoom', { roomNo: 2 });
     assert.equal(kickStart.code, 200);
     const kickGameId = (kickStart.data as { gameId: string }).gameId;
-    await call('/api/v1/live/join', adminToken, { gameId: kickGameId });
-    await call('/api/v1/live/join', u1Token, { gameId: kickGameId });
-    await call('/api/v1/live/join', u2Token, { gameId: kickGameId });
-    const ws2 = new FrameClient(wsUrl);
-    clients.push(ws2);
-    await ws2.open();
-    ws2.send({ type: 'auth', protocolVersion: 2, token: u2Token });
-    await ws2.next((frame) => frame.type === 'authOk');
-    const kickRes = await call('/api/v1/live/kickMembers', adminToken, {
+    await request(adminClient, '/live/join', { gameId: kickGameId });
+    await request(ws, '/live/join', { gameId: kickGameId });
+    await request(u2Client, '/live/join', { gameId: kickGameId });
+    const kickRes = await request(adminClient, '/live/kickMembers', {
       gameId: kickGameId,
       kickIdArr: ['u2'],
     });
     assert.equal(kickRes.code, 200);
     const kickData = kickRes.data as { revision: string };
-    const kicked = await ws2.next(
+    const kicked = await u2Client.next(
       (frame) => frame.type === 'live.kicked' && frame.gameId === kickGameId,
     );
     assert.equal(kicked.revision, kickData.revision);
-    assert.equal(kicked.protocolVersion, 2);
+    assert.equal(kicked.protocolVersion, 3);
 
     await pool.query(`UPDATE desk.users SET role = 'user' WHERE id = 'admin'`);
-    const revokedAdmin = await call('/api/v1/admin/history/list', adminToken, {});
+    const revokedAdmin = await request(adminClient, '/admin/history/list', {});
     assert.equal(revokedAdmin.code, 201);
+  } finally {
+    for (const client of clients) client.close();
+    await app.close();
+  }
+});
+
+test('WebSocket v3 注销响应送达后关闭该用户认证连接，其他连接保持可用', async () => {
+  await setupUsers();
+  await insertUser('u4', 'user', '注销用户');
+  const app = await appModule.buildApp();
+  const address = await app.listen({ port: 0, host: '127.0.0.1' });
+  const wsUrl = `ws://127.0.0.1:${new URL(address).port}/ws`;
+  const clients: FrameClient[] = [];
+  let requestSeq = 0;
+
+  async function request(
+    client: FrameClient,
+    path: string,
+    data: Record<string, unknown> = {},
+  ): Promise<{ code: number; msg: string; data: unknown }> {
+    requestSeq += 1;
+    const id = `logoff-${requestSeq}`;
+    client.send({ type: 'req', protocolVersion: 3, id, path, data });
+    const frame = await client.next((item) => item.type === 'res' && item.id === id);
+    return frame as unknown as { code: number; msg: string; data: unknown };
+  }
+
+  async function openRpc(token: string): Promise<FrameClient> {
+    const client = new FrameClient(wsUrl);
+    clients.push(client);
+    await client.open();
+    client.send({ type: 'auth', protocolVersion: 3, token });
+    await client.next((frame) => frame.type === 'authOk');
+    return client;
+  }
+
+  try {
+    const publicClient = new FrameClient(wsUrl);
+    clients.push(publicClient);
+    await publicClient.open();
+    const login = async (code: string): Promise<string> => {
+      const res = await request(publicClient, '/user/login', { code });
+      assert.equal(res.code, 200);
+      return (res.data as { jwttoken: string }).jwttoken;
+    };
+    const u4Token = await login('u4');
+    const u1Token = await login('u1');
+    const u4Client = await openRpc(u4Token);
+    const u4Second = await openRpc(u4Token);
+    const u1Client = await openRpc(u1Token);
+
+    const logoff = await request(u4Client, '/user/logOff', {});
+    assert.equal(logoff.code, 200);
+    assert.deepEqual(logoff.data, {});
+    assert.equal(await u4Client.closed, 4000);
+    assert.equal(await u4Second.closed, 4000);
+
+    const u1StillWorks = await request(u1Client, '/user/getUserInfo', {});
+    assert.equal(u1StillWorks.code, 200);
+    assert.equal((u1StillWorks.data as { _id: string })._id, 'u1');
+
+    const deleted = await pool.query<{ deleted_at: Date | null }>(
+      'SELECT deleted_at FROM desk.users WHERE id = $1',
+      ['u4'],
+    );
+    assert.ok(deleted.rows[0]?.deleted_at);
+    const loginAgain = await request(publicClient, '/user/login', { code: 'u4' });
+    assert.equal(loginAgain.code, 203);
   } finally {
     for (const client of clients) client.close();
     await app.close();

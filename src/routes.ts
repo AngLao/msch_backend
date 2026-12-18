@@ -1,5 +1,5 @@
-import type { FastifyInstance } from 'fastify';
-import { post, postBinary } from './http.js';
+import { ZodError, type ZodType } from 'zod';
+import { BizError, CODE_AUTH, CODE_BUSINESS } from './errors.js';
 import {
   adminHistoryListSchema,
   adminHistoryUsersSchema,
@@ -24,131 +24,193 @@ import {
 } from './schemas.js';
 import * as adminHistoryService from './services/admin-history.js';
 import * as historyService from './services/history.js';
-import * as liveManageService from './services/live-manage.js';
 import * as liveEndService from './services/live-end.js';
+import * as liveManageService from './services/live-manage.js';
 import * as liveQueryService from './services/live-query.js';
 import * as liveScoreService from './services/live-score.js';
 import * as userService from './services/user.js';
 import * as voiceService from './services/voice.js';
 
-const AVATAR_BODY_LIMIT = 8 * 1024 * 1024;
+export interface RpcResponse {
+  code: number;
+  msg: string;
+  data: unknown;
+  encoding?: 'base64';
+}
 
-export function registerRoutes(app: FastifyInstance): void {
-  post(app, '/api/v1/user/login', { auth: false, schema: loginSchema }, ({ body }) =>
-    userService.login(body.code),
-  );
-  post(app, '/api/v1/user/register', { auth: false, schema: registerSchema }, ({ body }) =>
-    userService.register(body),
-  );
-  post(app, '/api/v1/user/getUserInfo', { schema: emptySchema }, ({ userId }) =>
-    userService.getUserInfo(userId),
-  );
-  post(app, '/api/v1/user/updateUserInfo', { schema: updateUserSchema }, ({ userId, body }) =>
-    userService.updateUserInfo(userId, body),
-  );
-  post(
-    app,
-    '/api/v1/user/uploadAvatar',
-    { schema: uploadAvatarSchema, bodyLimit: AVATAR_BODY_LIMIT },
-    ({ userId, body }) => userService.uploadAvatar(userId, body.data),
-  );
-  post(app, '/api/v1/user/logOff', { schema: emptySchema }, ({ userId }) =>
-    userService.logOff(userId),
-  );
-  post(app, '/api/v1/user/closeRecover', { schema: emptySchema }, () =>
-    userService.closeRecover(),
-  );
+interface RpcMethod {
+  auth: boolean;
+  binary: boolean;
+  execute: (userId: string, data: Record<string, unknown>) => Promise<unknown>;
+}
 
-  post(app, '/api/v1/live/getSnapshot', { schema: liveGameSchema }, ({ userId, body }) =>
-    liveQueryService.getSnapshot(userId, body.gameId),
-  );
-  post(app, '/api/v1/live/getCurrent', { schema: emptySchema }, ({ userId }) =>
-    liveQueryService.getCurrentGame(userId),
-  );
-  post(app, '/api/v1/live/getRooms', { schema: emptySchema }, ({ userId }) =>
-    liveQueryService.getRooms(userId),
-  );
-  post(app, '/api/v1/live/startRoom', { schema: roomNoSchema }, ({ userId, body }) =>
-    liveQueryService.startRoom(userId, body.roomNo),
-  );
-  post(app, '/api/v1/live/join', { schema: liveJoinSchema }, ({ userId, body }) =>
-    liveQueryService.joinGame(userId, body),
-  );
-  post(app, '/api/v1/live/giveScore', { schema: giveScoreSchema }, ({ userId, body }) =>
-    liveScoreService.giveScore(userId, body),
-  );
-  post(app, '/api/v1/live/refundScore', { schema: refundScoreSchema }, ({ userId, body }) =>
-    liveScoreService.refundScore(userId, body),
-  );
-  post(app, '/api/v1/live/endGame', { schema: liveGameSchema }, ({ userId, body }) =>
-    liveEndService.endGame(userId, body.gameId),
-  );
-  post(app, '/api/v1/live/renameGame', { schema: updateGameNameSchema }, ({ userId, body }) =>
-    liveManageService.renameGame(userId, body.gameId, body.gameName),
-  );
-  post(app, '/api/v1/live/shiftMaster', { schema: shiftMasterSchema }, ({ userId, body }) =>
-    liveManageService.shiftMaster(userId, body.gameId, body.newMasterId),
-  );
-  post(app, '/api/v1/live/setOnlookers', { schema: setOnlookerSchema }, ({ userId, body }) =>
-    liveManageService.setOnlookers(userId, body.gameId, body.isOnlooker, body.notOnlooker),
-  );
-  post(app, '/api/v1/live/kickMembers', { schema: kickOutMembersSchema }, ({ userId, body }) =>
-    liveManageService.kickMembers(userId, body.gameId, body.kickIdArr),
-  );
-  post(app, '/api/v1/live/addTaiBan', { schema: liveGameSchema }, ({ userId, body }) =>
-    liveManageService.addTaiBan(userId, body.gameId),
-  );
-  post(app, '/api/v1/live/closeTaiBan', { schema: liveGameSchema }, ({ userId, body }) =>
-    liveManageService.closeTaiBan(userId, body.gameId),
-  );
-  postBinary(app, '/api/v1/live/getInviteCode', { schema: roomNoSchema }, ({ userId, body }) =>
-    liveQueryService.getInviteCode(userId, body.roomNo),
-  );
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
 
-  post(
-    app,
-    '/api/v1/voice/getRoomVoices',
-    { schema: roomVoicesSchema },
-    ({ userId, body }) => voiceService.getRoomVoices(userId, body.gameId, body.dialect),
-  );
-  postBinary(
-    app,
-    '/api/v1/voice/getClip',
-    { schema: voiceClipSchema },
-    ({ userId, body }) =>
-      voiceService.getUserVoiceClip(userId, body.gameId, body.userId, body.dialect),
-  );
+function defineMethod<TBody>(
+  options: { auth?: boolean; binary?: boolean; schema: ZodType<TBody> },
+  handler: (context: { userId: string; data: TBody }) => Promise<unknown>,
+): RpcMethod {
+  return {
+    auth: options.auth ?? true,
+    binary: options.binary ?? false,
+    execute: async (userId, data) => {
+      const parsed = options.schema.parse(data) as TBody;
+      return handler({ userId, data: parsed });
+    },
+  };
+}
 
-  post(app, '/api/v1/history/sync', { schema: historySyncSchema }, ({ userId, body }) =>
-    historyService.syncHistory(userId, body),
-  );
-  post(app, '/api/v1/history/getGame', { schema: liveGameSchema }, ({ userId, body }) =>
-    historyService.getHistoryGame(userId, body.gameId),
-  );
-  post(
-    app,
-    '/api/v1/history/setVisibility',
-    { schema: setVisibilitySchema },
-    ({ userId, body }) =>
-      historyService.setHistoryVisibility(userId, body.gameId, body.visible),
-  );
+const methods = new Map<string, RpcMethod>();
 
-  post(
-    app,
-    '/api/v1/admin/history/list',
-    { schema: adminHistoryListSchema },
-    ({ userId, body }) => adminHistoryService.adminListHistory(userId, body),
-  );
-  post(
-    app,
-    '/api/v1/admin/history/getGame',
-    { schema: liveGameSchema },
-    ({ userId, body }) => adminHistoryService.adminGetHistoryGame(userId, body.gameId),
-  );
-  post(
-    app,
-    '/api/v1/admin/history/users',
-    { schema: adminHistoryUsersSchema },
-    ({ userId, body }) => adminHistoryService.adminListHistoryUsers(userId, body),
-  );
+function register<TBody>(
+  path: string,
+  options: { auth?: boolean; binary?: boolean; schema: ZodType<TBody> },
+  handler: (context: { userId: string; data: TBody }) => Promise<unknown>,
+): void {
+  methods.set(path, defineMethod(options, handler));
+}
+
+register('/user/login', { auth: false, schema: loginSchema }, ({ data }) =>
+  userService.login(data.code),
+);
+register('/user/register', { auth: false, schema: registerSchema }, ({ data }) =>
+  userService.register(data),
+);
+register('/user/getUserInfo', { schema: emptySchema }, ({ userId }) =>
+  userService.getUserInfo(userId),
+);
+register('/user/updateUserInfo', { schema: updateUserSchema }, ({ userId, data }) =>
+  userService.updateUserInfo(userId, data),
+);
+register('/user/uploadAvatar', { schema: uploadAvatarSchema }, ({ userId, data }) =>
+  userService.uploadAvatar(userId, data.data),
+);
+register('/user/logOff', { schema: emptySchema }, ({ userId }) => userService.logOff(userId));
+register('/user/closeRecover', { auth: false, schema: emptySchema }, () =>
+  userService.closeRecover(),
+);
+
+register('/live/getSnapshot', { schema: liveGameSchema }, ({ userId, data }) =>
+  liveQueryService.getSnapshot(userId, data.gameId),
+);
+register('/live/getCurrent', { schema: emptySchema }, ({ userId }) =>
+  liveQueryService.getCurrentGame(userId),
+);
+register('/live/getRooms', { schema: emptySchema }, ({ userId }) =>
+  liveQueryService.getRooms(userId),
+);
+register('/live/startRoom', { schema: roomNoSchema }, ({ userId, data }) =>
+  liveQueryService.startRoom(userId, data.roomNo),
+);
+register('/live/join', { schema: liveJoinSchema }, ({ userId, data }) =>
+  liveQueryService.joinGame(userId, data),
+);
+register('/live/giveScore', { schema: giveScoreSchema }, ({ userId, data }) =>
+  liveScoreService.giveScore(userId, data),
+);
+register('/live/refundScore', { schema: refundScoreSchema }, ({ userId, data }) =>
+  liveScoreService.refundScore(userId, data),
+);
+register('/live/endGame', { schema: liveGameSchema }, ({ userId, data }) =>
+  liveEndService.endGame(userId, data.gameId),
+);
+register('/live/renameGame', { schema: updateGameNameSchema }, ({ userId, data }) =>
+  liveManageService.renameGame(userId, data.gameId, data.gameName),
+);
+register('/live/shiftMaster', { schema: shiftMasterSchema }, ({ userId, data }) =>
+  liveManageService.shiftMaster(userId, data.gameId, data.newMasterId),
+);
+register('/live/setOnlookers', { schema: setOnlookerSchema }, ({ userId, data }) =>
+  liveManageService.setOnlookers(userId, data.gameId, data.isOnlooker, data.notOnlooker),
+);
+register('/live/kickMembers', { schema: kickOutMembersSchema }, ({ userId, data }) =>
+  liveManageService.kickMembers(userId, data.gameId, data.kickIdArr),
+);
+register('/live/addTaiBan', { schema: liveGameSchema }, ({ userId, data }) =>
+  liveManageService.addTaiBan(userId, data.gameId),
+);
+register('/live/closeTaiBan', { schema: liveGameSchema }, ({ userId, data }) =>
+  liveManageService.closeTaiBan(userId, data.gameId),
+);
+register(
+  '/live/getInviteCode',
+  { binary: true, schema: roomNoSchema },
+  ({ userId, data }) => liveQueryService.getInviteCode(userId, data.roomNo),
+);
+
+register('/voice/getRoomVoices', { schema: roomVoicesSchema }, ({ userId, data }) =>
+  voiceService.getRoomVoices(userId, data.gameId, data.dialect),
+);
+register(
+  '/voice/getClip',
+  { binary: true, schema: voiceClipSchema },
+  ({ userId, data }) =>
+    voiceService.getUserVoiceClip(userId, data.gameId, data.userId, data.dialect),
+);
+
+register('/history/sync', { schema: historySyncSchema }, ({ userId, data }) =>
+  historyService.syncHistory(userId, data),
+);
+register('/history/getGame', { schema: liveGameSchema }, ({ userId, data }) =>
+  historyService.getHistoryGame(userId, data.gameId),
+);
+register('/history/setVisibility', { schema: setVisibilitySchema }, ({ userId, data }) =>
+  historyService.setHistoryVisibility(userId, data.gameId, data.visible),
+);
+
+register('/admin/history/list', { schema: adminHistoryListSchema }, ({ userId, data }) =>
+  adminHistoryService.adminListHistory(userId, data),
+);
+register('/admin/history/getGame', { schema: liveGameSchema }, ({ userId, data }) =>
+  adminHistoryService.adminGetHistoryGame(userId, data.gameId),
+);
+register('/admin/history/users', { schema: adminHistoryUsersSchema }, ({ userId, data }) =>
+  adminHistoryService.adminListHistoryUsers(userId, data),
+);
+
+export function rpcRequiresAuth(path: string): boolean | null {
+  const method = methods.get(path);
+  return method ? method.auth : null;
+}
+
+export async function dispatchRpc(input: {
+  path: string;
+  data: unknown;
+  userId: string | null;
+}): Promise<RpcResponse> {
+  const method = methods.get(input.path);
+  if (!method) return { code: CODE_BUSINESS, msg: '接口不存在', data: null };
+  if (method.auth && !input.userId) {
+    return { code: CODE_AUTH, msg: '登录已失效，请重新登录', data: null };
+  }
+  const data = input.data === undefined ? {} : input.data;
+  if (!isPlainObject(data)) return { code: CODE_BUSINESS, msg: '参数错误', data: null };
+  try {
+    const result = await method.execute(input.userId ?? '', data);
+    if (method.binary) {
+      const buffer = Buffer.isBuffer(result)
+        ? result
+        : isPlainObject(result) && Buffer.isBuffer(result.buffer)
+          ? result.buffer
+          : null;
+      if (!buffer) throw new Error(`binary handler ${input.path} returned invalid payload`);
+      return { code: 200, msg: 'ok', data: buffer.toString('base64'), encoding: 'base64' };
+    }
+    return { code: 200, msg: 'ok', data: result === undefined ? {} : result };
+  } catch (error) {
+    if (error instanceof BizError) {
+      return { code: error.code, msg: error.message, data: null };
+    }
+    if (error instanceof ZodError) {
+      return {
+        code: CODE_BUSINESS,
+        msg: error.issues[0]?.message ?? '参数错误',
+        data: null,
+      };
+    }
+    console.error('[rpc] request failed', input.path, error);
+    return { code: CODE_BUSINESS, msg: '服务暂时不可用，请稍后重试', data: null };
+  }
 }

@@ -3,56 +3,15 @@ import pg from 'pg';
 import { WebSocket } from 'ws';
 import { config } from '../src/config.js';
 
-const BASE_URL = (process.env.SMOKE_BASE_URL ?? 'http://127.0.0.1:3100/api/v1').replace(/\/+$/, '');
 const WS_URL = process.env.SMOKE_WS_URL ?? 'ws://127.0.0.1:3100/ws';
+const PROTOCOL_VERSION = 3;
 const RUN = Date.now().toString(36);
 
-interface Envelope<T> {
+interface RpcResponse {
   code: number;
   msg: string;
-  data: T;
-}
-
-async function call<T>(
-  path: string,
-  body: Record<string, unknown> = {},
-  token?: string,
-): Promise<T> {
-  const headers: Record<string, string> = { 'content-type': 'application/json' };
-  if (token) headers.jwttoken = token;
-  const response = await fetch(`${BASE_URL}${path}`, {
-    method: 'POST',
-    headers,
-    body: JSON.stringify(body),
-  });
-  const text = await response.text();
-  let payload: Envelope<T>;
-  try {
-    payload = JSON.parse(text) as Envelope<T>;
-  } catch {
-    throw new Error(`${path} 返回非 JSON: HTTP ${response.status} ${text.slice(0, 200)}`);
-  }
-  if (payload.code !== 200) {
-    throw new Error(`${path} 失败: code=${payload.code} msg=${payload.msg}`);
-  }
-  return payload.data;
-}
-
-async function expectCode(
-  path: string,
-  body: Record<string, unknown>,
-  expected: number,
-  token?: string,
-): Promise<void> {
-  const headers: Record<string, string> = { 'content-type': 'application/json' };
-  if (token) headers.jwttoken = token;
-  const response = await fetch(`${BASE_URL}${path}`, {
-    method: 'POST',
-    headers,
-    body: JSON.stringify(body),
-  });
-  const payload = (await response.json()) as Envelope<unknown>;
-  assert.equal(payload.code, expected, `${path} 期望 code=${expected}，实际 ${payload.code} ${payload.msg}`);
+  data: unknown;
+  encoding?: 'base64';
 }
 
 interface SocketHarness {
@@ -61,18 +20,47 @@ interface SocketHarness {
     predicate: (frame: Record<string, unknown>) => boolean,
     timeoutMs?: number,
   ) => Promise<Record<string, unknown>>;
+  call: <T>(path: string, body?: Record<string, unknown>) => Promise<T>;
+  expectCode: (
+    path: string,
+    body: Record<string, unknown>,
+    expected: number,
+  ) => Promise<void>;
   close: () => void;
 }
 
-function openSocket(token: string): Promise<SocketHarness> {
+function openSocket(token?: string): Promise<SocketHarness> {
   return new Promise((resolve, reject) => {
     const socket = new WebSocket(WS_URL);
     const frames: Array<Record<string, unknown>> = [];
     const waiters: Array<{
       predicate: (frame: Record<string, unknown>) => boolean;
       resolve: (frame: Record<string, unknown>) => void;
+      timer: ReturnType<typeof setTimeout>;
     }> = [];
-    const authTimer = setTimeout(() => reject(new Error('WebSocket 鉴权超时')), 5_000);
+    let settled = false;
+    let requestSeq = 0;
+    const authTimer = setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        socket.terminate();
+        reject(new Error('WebSocket 鉴权/连接超时'));
+      }
+    }, 5_000);
+
+    const finish = (): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(authTimer);
+      const harness: SocketHarness = {
+        socket,
+        waitFor,
+        call,
+        expectCode,
+        close: () => socket.close(),
+      };
+      resolve(harness);
+    };
 
     const waitFor = (
       predicate: (frame: Record<string, unknown>) => boolean,
@@ -81,40 +69,115 @@ function openSocket(token: string): Promise<SocketHarness> {
       const existing = frames.find(predicate);
       if (existing) return Promise.resolve(existing);
       return new Promise((resolveFrame, rejectFrame) => {
-        const waiter = { predicate, resolve: resolveFrame };
+        const waiter = {
+          predicate,
+          resolve: resolveFrame,
+          timer: setTimeout(() => {
+            const index = waiters.indexOf(waiter);
+            if (index >= 0) waiters.splice(index, 1);
+            rejectFrame(new Error(`等待 WebSocket 帧超时（${timeoutMs}ms）`));
+          }, timeoutMs),
+        };
         waiters.push(waiter);
-        setTimeout(() => {
-          const index = waiters.indexOf(waiter);
-          if (index >= 0) waiters.splice(index, 1);
-          rejectFrame(new Error(`等待 WebSocket 帧超时（${timeoutMs}ms）`));
-        }, timeoutMs);
       });
     };
 
+    const request = async (
+      path: string,
+      body: Record<string, unknown> = {},
+    ): Promise<RpcResponse> => {
+      requestSeq += 1;
+      const id = `smoke-${RUN}-${requestSeq}`;
+      socket.send(
+        JSON.stringify({
+          type: 'req',
+          protocolVersion: PROTOCOL_VERSION,
+          id,
+          path,
+          data: body,
+        }),
+      );
+      const frame = await waitFor((item) => item.type === 'res' && item.id === id);
+      assert.equal(frame.protocolVersion, PROTOCOL_VERSION);
+      return frame as unknown as RpcResponse;
+    };
+
+    const call = async <T>(
+      path: string,
+      body: Record<string, unknown> = {},
+    ): Promise<T> => {
+      const response = await request(path, body);
+      if (response.code !== 200) {
+        throw new Error(`${path} 失败: code=${response.code} msg=${response.msg}`);
+      }
+      return response.data as T;
+    };
+
+    const expectCode = async (
+      path: string,
+      body: Record<string, unknown>,
+      expected: number,
+    ): Promise<void> => {
+      const response = await request(path, body);
+      assert.equal(
+        response.code,
+        expected,
+        `${path} 期望 code=${expected}，实际 ${response.code} ${response.msg}`,
+      );
+    };
+
     socket.on('open', () => {
-      socket.send(JSON.stringify({ type: 'auth', protocolVersion: 2, token }));
+      if (token) {
+        socket.send(JSON.stringify({ type: 'auth', protocolVersion: PROTOCOL_VERSION, token }));
+      } else {
+        finish();
+      }
     });
     socket.on('message', (raw) => {
       const frame = JSON.parse(String(raw)) as Record<string, unknown>;
       frames.push(frame);
-      if (frame.type === 'authOk') {
-        clearTimeout(authTimer);
-        resolve({
-          socket,
-          waitFor,
-          close: () => socket.close(),
-        });
-      }
+      if (frame.type === 'authOk') finish();
       for (let i = waiters.length - 1; i >= 0; i -= 1) {
         const waiter = waiters[i];
         if (waiter && waiter.predicate(frame)) {
           waiters.splice(i, 1);
+          clearTimeout(waiter.timer);
           waiter.resolve(frame);
         }
       }
     });
     socket.on('error', (error) => {
+      if (!settled) {
+        settled = true;
+        clearTimeout(authTimer);
+        reject(error);
+      }
+    });
+    socket.on('close', () => {
       clearTimeout(authTimer);
+    });
+  });
+}
+
+function expectClose(frame: Record<string, unknown>, expected: number): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const socket = new WebSocket(WS_URL);
+    const timer = setTimeout(() => {
+      socket.terminate();
+      reject(new Error('等待 WebSocket 关闭超时'));
+    }, 5_000);
+    socket.on('open', () => socket.send(JSON.stringify(frame)));
+    socket.on('close', (code) => {
+      clearTimeout(timer);
+      try {
+        assert.equal(code, expected);
+        resolve();
+      } catch (error) {
+        reject(error);
+      }
+    });
+    socket.on('error', (error) => {
+      clearTimeout(timer);
       reject(error);
     });
   });
@@ -279,8 +342,15 @@ async function main(): Promise<void> {
         `mock:${ids.outsider}`,
       ],
     );
+
+    const publicSocket = await openSocket();
+    sockets.push(publicSocket);
+    await expectClose({ type: 'auth', protocolVersion: 2, token: 'old' }, 4402);
+    await expectClose({ type: 'auth', protocolVersion: PROTOCOL_VERSION, token: 'bad' }, 4401);
+    await publicSocket.expectCode('/live/getRooms', {}, 202);
+
     const login = async (id: string): Promise<string> => {
-      const data = await call<{ jwttoken: string }>('/user/login', { code: id });
+      const data = await publicSocket.call<{ jwttoken: string }>('/user/login', { code: id });
       return data.jwttoken;
     };
     const admin = await login(ids.admin);
@@ -289,71 +359,78 @@ async function main(): Promise<void> {
     const u3 = await login(ids.u3);
     const outsider = await login(ids.outsider);
 
-    await expectCode('/live/startRoom', { roomNo: 1 }, 201, u1);
-    const started = await call<{ gameId: string; roomNo: number; revision: string }>(
+    const openAuthed = async (token: string): Promise<SocketHarness> => {
+      const harness = await openSocket(token);
+      sockets.push(harness);
+      return harness;
+    };
+    const adminClient = await openAuthed(admin);
+    const u1Client = await openAuthed(u1);
+    const u2Client = await openAuthed(u2);
+    const u3Client = await openAuthed(u3);
+    const outsiderClient = await openAuthed(outsider);
+
+    await u1Client.expectCode('/live/startRoom', { roomNo: 1 }, 201);
+    const started = await adminClient.call<{ gameId: string; roomNo: number; revision: string }>(
       '/live/startRoom',
       { roomNo: 1 },
-      admin,
     );
     assert.equal(started.revision, '1');
-    for (const token of [admin, u1, u2, u3]) {
-      const joined = await call<{ gameId: string; status: number }>(
-        '/live/join',
-        { gameId: started.gameId },
-        token,
-      );
+    for (const client of [adminClient, u1Client, u2Client, u3Client]) {
+      const joined = await client.call<{ gameId: string; status: number }>('/live/join', {
+        gameId: started.gameId,
+      });
       assert.equal(joined.gameId, started.gameId);
     }
 
-    const roomVoices = await call<{
+    const roomVoices = await u1Client.call<{
       voiceVersion: string;
       members: Array<{ userId: string; nameHash: string; available: boolean }>;
-    }>('/voice/getRoomVoices', { gameId: started.gameId, dialect: 'putonghua' }, u1);
+    }>('/voice/getRoomVoices', { gameId: started.gameId, dialect: 'putonghua' });
     assert.equal(typeof roomVoices.voiceVersion, 'string');
     assert.ok(roomVoices.members.some((member) => member.userId === ids.u1));
-    await expectCode(
+    await outsiderClient.expectCode(
       '/voice/getRoomVoices',
       { gameId: started.gameId, dialect: 'putonghua' },
       205,
-      outsider,
     );
-    await expectCode(
+    await u1Client.expectCode(
       '/voice/getRoomVoices',
       { gameId: started.gameId, dialect: 'unknown' },
       201,
-      u1,
     );
 
-    const wsU1 = await openSocket(u1);
-    sockets.push(wsU1);
-    const wsU3 = await openSocket(u3);
-    sockets.push(wsU3);
+    const wsU1 = u1Client;
+    const wsU3 = u3Client;
     assert.equal(
       (await wsU1.waitFor((frame) => frame.type === 'authOk')).protocolVersion,
-      2,
+      PROTOCOL_VERSION,
     );
 
-    const kick = await call<{ revision: string }>(
-      '/live/kickMembers',
-      { gameId: started.gameId, kickIdArr: [ids.u3] },
-      admin,
+    const invite = await adminClient.call<unknown>('/live/getInviteCode', { roomNo: 1 });
+    assert.equal(typeof invite, 'string');
+    assert.ok((invite as string).length > 0);
+    const inviteResFrame = await adminClient.waitFor(
+      (frame) => frame.type === 'res' && frame.encoding === 'base64',
     );
+    assert.equal(inviteResFrame.code, 200);
+
+    const kick = await adminClient.call<{ revision: string }>('/live/kickMembers', {
+      gameId: started.gameId,
+      kickIdArr: [ids.u3],
+    });
     const kicked = await wsU3.waitFor(
       (frame) => frame.type === 'live.kicked' && frame.gameId === started.gameId,
     );
     assert.equal(kicked.revision, kick.revision);
-    assert.equal(kicked.protocolVersion, 2);
+    assert.equal(kicked.protocolVersion, PROTOCOL_VERSION);
 
     const opId = `smoke-give-${RUN}`;
-    const given = await call<{
+    const given = await adminClient.call<{
       revision: string;
       change: { kind: string; record?: { recordId: string } };
       scores: Array<{ userId: string; totalScore: number }>;
-    }>(
-      '/live/giveScore',
-      { gameId: started.gameId, receiverId: ids.u1, score: 10, opId },
-      admin,
-    );
+    }>('/live/giveScore', { gameId: started.gameId, receiverId: ids.u1, score: 10, opId });
     const scoreFrame = await wsU1.waitFor(
       (frame) =>
         frame.type === 'live.scores' &&
@@ -364,27 +441,24 @@ async function main(): Promise<void> {
     assert.deepEqual(scoreFrame.scores, given.scores);
     assert.equal(given.scores.find((item) => item.userId === ids.u1)?.totalScore, 10);
 
-    const duplicate = await call<{ duplicate: boolean; revision: string }>(
+    const duplicate = await adminClient.call<{ duplicate: boolean; revision: string }>(
       '/live/giveScore',
       { gameId: started.gameId, receiverId: ids.u1, score: 10, opId },
-      admin,
     );
     assert.equal(duplicate.duplicate, true);
     assert.equal(duplicate.revision, given.revision);
-    await expectCode(
+    await adminClient.expectCode(
       '/live/giveScore',
       { gameId: started.gameId, receiverId: ids.u1, score: 100, opId },
       201,
-      admin,
     );
 
     const recordId = given.change.record?.recordId ?? '';
     assert.ok(recordId);
-    const refunded = await call<{ revision: string; scores: Array<{ userId: string; totalScore: number }> }>(
-      '/live/refundScore',
-      { gameId: started.gameId, recordId },
-      admin,
-    );
+    const refunded = await adminClient.call<{
+      revision: string;
+      scores: Array<{ userId: string; totalScore: number }>;
+    }>('/live/refundScore', { gameId: started.gameId, recordId });
     const refundFrame = await wsU1.waitFor(
       (frame) =>
         frame.type === 'live.scores' &&
@@ -394,18 +468,17 @@ async function main(): Promise<void> {
     assert.equal(refundFrame.cause, 'refund');
     assert.equal(refunded.scores.find((item) => item.userId === ids.u1)?.totalScore, 0);
 
-    const snapshot = await call<{
+    const snapshot = await u1Client.call<{
       revision: string;
       members: Array<{ userId: string }>;
       recordsLength: number;
-    }>('/live/getSnapshot', { gameId: started.gameId }, u1);
+    }>('/live/getSnapshot', { gameId: started.gameId });
     assert.equal(snapshot.revision, refunded.revision);
     assert.equal(snapshot.recordsLength, 1);
 
-    const ended = await call<{ revision: string; completionSeq: string }>(
+    const ended = await adminClient.call<{ revision: string; completionSeq: string }>(
       '/live/endGame',
       { gameId: started.gameId },
-      admin,
     );
     const endedFrame = await wsU1.waitFor(
       (frame) => frame.type === 'live.gameEnded' && frame.gameId === started.gameId,
@@ -414,73 +487,68 @@ async function main(): Promise<void> {
     assert.equal(endedFrame.revision, ended.revision);
     assert.equal(endedFrame.completionSeq, ended.completionSeq);
 
-    await expectCode('/live/giveScore', { gameId: started.gameId, receiverId: ids.u1, score: 1, opId: `late-${RUN}` }, 205, admin);
-    await expectCode('/live/endGame', { gameId: started.gameId }, 201, u1);
+    await adminClient.expectCode(
+      '/live/giveScore',
+      { gameId: started.gameId, receiverId: ids.u1, score: 1, opId: `late-${RUN}` },
+      205,
+    );
+    await u1Client.expectCode('/live/endGame', { gameId: started.gameId }, 201);
 
-    const synced = await call<{
+    const synced = await u1Client.call<{
       snapshotCursor: string;
       events: Array<{ eventType: string; payload: { contentHash?: string } }>;
-    }>('/history/sync', { cursor: '0' }, u1);
+    }>('/history/sync', { cursor: '0' });
     const completed = synced.events.find((event) => event.eventType === 'game_completed');
     assert.ok(completed?.payload.contentHash);
-    const detail = await call<{ contentHash: string; participantCount: number }>(
+    const detail = await u1Client.call<{ contentHash: string; participantCount: number }>(
       '/history/getGame',
       { gameId: started.gameId },
-      u1,
     );
     assert.equal(detail.participantCount, 4);
     assert.equal(detail.contentHash, completed.payload.contentHash);
-    await expectCode('/history/getGame', { gameId: started.gameId }, 205, outsider);
-    await expectCode(
+    await outsiderClient.expectCode('/history/getGame', { gameId: started.gameId }, 205);
+    await outsiderClient.expectCode(
       '/history/setVisibility',
       { gameId: started.gameId, visible: false },
       205,
-      outsider,
     );
 
-    const adminList = await call<{ items: Array<{ gameId: string }> }>(
+    const adminList = await adminClient.call<{ items: Array<{ gameId: string }> }>(
       '/admin/history/list',
       { roomNo: 1 },
-      admin,
     );
     assert.equal(adminList.items[0]?.gameId, started.gameId);
-    const hidden = await call<{ visible: boolean }>(
-      '/history/setVisibility',
-      { gameId: started.gameId, visible: false },
-      u1,
-    );
+    const hidden = await u1Client.call<{ visible: boolean }>('/history/setVisibility', {
+      gameId: started.gameId,
+      visible: false,
+    });
     assert.equal(hidden.visible, false);
-    const afterHide = await call<{ events: Array<{ eventType: string }> }>(
+    const afterHide = await u1Client.call<{ events: Array<{ eventType: string }> }>(
       '/history/sync',
       { cursor: synced.snapshotCursor },
-      u1,
     );
     assert.ok(afterHide.events.some((event) => event.eventType === 'history_hidden'));
-    const adminStillSees = await call<{ items: Array<{ gameId: string }> }>(
+    const adminStillSees = await adminClient.call<{ items: Array<{ gameId: string }> }>(
       '/admin/history/list',
       { roomNo: 1, userId: ids.u1 },
-      admin,
     );
     assert.equal(adminStillSees.items[0]?.gameId, started.gameId);
-    await expectCode('/admin/history/list', {}, 201, u1);
+    await u1Client.expectCode('/admin/history/list', {}, 201);
 
-    const emptyRoom = await call<{ gameId: string }>('/live/startRoom', { roomNo: 2 }, admin);
-    const emptyEnded = await call<{ completionSeq: string | null }>(
-      '/live/endGame',
-      { gameId: emptyRoom.gameId },
-      admin,
-    );
+    const emptyRoom = await adminClient.call<{ gameId: string }>('/live/startRoom', { roomNo: 2 });
+    const emptyEnded = await adminClient.call<{ completionSeq: string | null }>('/live/endGame', {
+      gameId: emptyRoom.gameId,
+    });
     assert.equal(emptyEnded.completionSeq, null);
-    await expectCode('/live/getSnapshot', { gameId: emptyRoom.gameId }, 205, admin);
-    const emptyHistory = await call<{ items: Array<{ gameId: string }> }>(
+    await adminClient.expectCode('/live/getSnapshot', { gameId: emptyRoom.gameId }, 205);
+    const emptyHistory = await adminClient.call<{ items: Array<{ gameId: string }> }>(
       '/admin/history/list',
       { roomNo: 2 },
-      admin,
     );
     assert.equal(emptyHistory.items.some((item) => item.gameId === emptyRoom.gameId), false);
 
     await db.query(`UPDATE desk.users SET role = 'user' WHERE id = $1`, [ids.admin]);
-    await expectCode('/admin/history/list', {}, 201, admin);
+    await adminClient.expectCode('/admin/history/list', {}, 201);
 
     await smokeAdminPanel(ids.u1);
 
@@ -491,7 +559,7 @@ async function main(): Promise<void> {
     );
     assert.equal(outbox.rows[0]?.undelivered, '0');
 
-    console.log('smoke ok: Live revision v2, History hash/sync, Outbox, permissions, hidden visibility');
+    console.log('smoke ok: WebSocket v3 RPC, Live revision, History hash/sync, Outbox, permissions, hidden visibility');
   } finally {
     for (const harness of sockets) harness.close();
     await db.end();

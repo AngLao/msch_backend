@@ -11,7 +11,6 @@ import {
 } from '../domain.js';
 import { BizError, CODE_BUSINESS, CODE_UNREGISTERED } from '../errors.js';
 import { newId } from '../ids.js';
-import { hub } from '../realtime/hub.js';
 import type { UserRole, UserRow } from '../types.js';
 import { isUniqueViolation, requireUser } from './common.js';
 import { scheduleUserVoice } from './voice.js';
@@ -181,7 +180,6 @@ export async function logOff(userId: string): Promise<Record<string, never>> {
     [userId, `deleted:${userId}`],
   );
   await removeAvatarFile(user.avatar_url);
-  hub.closeUser(userId);
   return {};
 }
 

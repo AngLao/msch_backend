@@ -2,7 +2,7 @@ import { pool } from '../db.js';
 import type { LiveScoreChange, LiveScoreEntry } from '../types.js';
 import { hub } from './hub.js';
 
-export const WS_PROTOCOL_VERSION = 2;
+export const WS_PROTOCOL_VERSION = 3;
 
 export async function activeRecipientIds(gameId: string): Promise<string[]> {
   const res = await pool.query<{ user_id: string }>(

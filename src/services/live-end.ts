@@ -1,4 +1,5 @@
 import { withTransaction } from '../db.js';
+import { WS_PROTOCOL_VERSION } from '../realtime/notify.js';
 import type {
   HistoryDetailMember,
   HistoryDetailRecord,
@@ -147,7 +148,7 @@ export async function endGame(userId: string, gameId: string): Promise<LiveEndRe
       gameId: detail.gameId,
       revision: detail.finalRevision,
       completionSeq: detail.completionSeq,
-      protocolVersion: 2,
+      protocolVersion: WS_PROTOCOL_VERSION,
     });
     const outboxRows = detail.members
       .filter((member) => member.isParticipant)

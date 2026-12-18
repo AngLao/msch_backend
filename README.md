@@ -22,8 +22,8 @@ msch_backend 仓库根
 │  ├─ domain/                      # canonical JSON、SHA-256、历史完整性/账本、用户规则
 │  ├─ services/                    # live-* / history-* / admin-history / outbox / legacy-migration / voice
 │  ├─ tts/                         # Edge TTS 请求、音色表、静音裁剪与规范化
-│  ├─ realtime/                    # Hub、WS v2、按用户推送
-│  ├─ routes.ts / schemas.ts       # 新 HTTP 契约与 zod 校验
+│  ├─ realtime/                    # Hub、WS v3、按用户推送
+│  ├─ routes.ts / schemas.ts       # WebSocket RPC 方法表与 zod 校验
 │  └─ db.ts / auth.ts / config.ts
 ├─ scripts/
 │  ├─ migrate.ts                   # DDL 迁移执行器
@@ -31,7 +31,7 @@ msch_backend 仓库根
 │  ├─ migrate-data-import.ts       # 旧数据导入（需 --confirm）
 │  ├─ migrate-data-verify.ts       # 导入后校验（只读）
 │  ├─ admin-password.ts            # 管理台密码哈希生成（隐藏输入/标准输入）
-│  └─ smoke.ts                     # HTTP + WS 冒烟，可选管理台冒烟
+│  └─ smoke.ts                     # WebSocket v3 RPC 冒烟，可选管理台冒烟
 ├─ admin/                          # 管理台静态页面（无构建步骤、无外部 CDN）
 └─ test/                           # 领域单测 + 真实 PostgreSQL 17 集成测试
 ```
@@ -78,11 +78,11 @@ npm run dev
 npm run smoke
 ```
 
-`npm run smoke` 要求测试库无进行中场次，脚本会用 mock 微信身份创建临时用户并走完：固定房间开局/加入/踢人、Live HTTP 与 WS v2 同 revision、给分幂等、退分、结束 Outbox、个人历史同步/哈希、隐藏可见性、权限与管理员角色实时撤销。设置 `SMOKE_ADMIN_ORIGIN`、`SMOKE_ADMIN_USERNAME`、`SMOKE_ADMIN_PASSWORD` 后还会验证管理台登录、Cookie 安全属性、CSRF、数据库查询、禁止字段写入以及（开启编辑时）白名单修改与审计；普通测试环境未启用管理台时可省略这些变量。
+`npm run smoke` 要求测试库无进行中场次，脚本会用 mock 微信身份创建临时用户并走完：WebSocket v3 连接与 `req`/`res` 帧、未认证连接、固定房间开局/加入/踢人、Live RPC 与实时推送同 revision、给分幂等、退分、结束 Outbox、个人历史同步/哈希、隐藏可见性、权限与管理员角色实时撤销。设置 `SMOKE_ADMIN_ORIGIN`、`SMOKE_ADMIN_USERNAME`、`SMOKE_ADMIN_PASSWORD` 后还会验证管理台登录、Cookie 安全属性、CSRF、数据库查询、禁止字段写入以及（开启编辑时）白名单修改与审计；普通测试环境未启用管理台时可省略这些变量。
 
 ## 管理台（仅局域网）
 
-管理台是独立进程，不在公网 API 的 `/api/v1` 路由中，也不经过公网 Caddy。Compose 使用 `admin` profile 启动 `admin`、`caddy-admin` 与 `sysmon`：`admin` 只在 Docker 内网监听 3200，`caddy-admin` 是把管理端口绑定到宿主机局域网地址的独立 TLS 入口。未设置 `ADMIN_BIND_IP` 时只绑定 `127.0.0.1`；完整启用、DNS 和防火墙步骤见 [SERVER.md](SERVER.md)。
+管理台是独立进程，不在公网 API 进程的路由中，也不经过公网 Caddy。Compose 使用 `admin` profile 启动 `admin`、`caddy-admin` 与 `sysmon`：`admin` 只在 Docker 内网监听 3200，`caddy-admin` 是把管理端口绑定到宿主机局域网地址的独立 TLS 入口。未设置 `ADMIN_BIND_IP` 时只绑定 `127.0.0.1`；完整启用、DNS 和防火墙步骤见 [SERVER.md](SERVER.md)。
 
 - 入口：`https://<ADMIN_DOMAIN>:<ADMIN_PUBLIC_PORT>/admin/`，只提供 HTTPS。凭据由 `ADMIN_USERNAME` 与 `ADMIN_PASSWORD_HASH` 配置，独立于小程序 JWT；哈希由 `npm run admin:password:prod` 生成。
 - 认证：登录后的随机会话只保存在管理进程内存，重启即失效；Cookie 为 `HttpOnly`、`Secure`、`SameSite=Strict`，30 分钟空闲过期、8 小时绝对过期。所有修改请求同时校验 HTTPS 同源 Origin、会话和 `x-admin-csrf` 请求头。登录失败限速，失败不写数据库。管理接口使用独立 JSON 和真实 HTTP 状态码，不使用小程序统一信封。
@@ -93,48 +93,57 @@ npm run smoke
 - 语音缓存检查只返回聚合统计和方言名，不返回昵称、用户 ID、文件名或音频；校验路径位于 `STATIC_DIR/voice` 内、不跟随符号链接，不提供试听、下载、删除或重建。
 - 主机指标由只读 `sysmon` 进程读取宿主机 `/proc` 后经共享卷 Unix Socket 提供；公网 API 的只读指标 Socket 只提供连接数等聚合值，不新增监听端口。采集器或指标 Socket 不可用时对应区块显示不可用，登录和数据库功能不受影响。
 
-## 接口契约（v2）
+## 接口契约（WebSocket v3）
 
-- 业务 POST 路径仍为 `/api/v1/<domain>/<action>`，请求头 `jwttoken`，响应 `{code,msg,data}`，HTTP 恒 200（二进制二维码除外）。
-- 业务码：`200` 成功、`201` 业务失败、`202` 登录失效、`203` 未注册、`205` 对局不存在/已结束/无权访问、`206` 业务拒绝。
+- **破坏性变更**：所有业务方法统一经唯一 WebSocket `/ws` 的 `req`/`res` 帧调用（`protocolVersion: 3`），`req.path` 为业务方法路径（如 `/live/giveScore`，以 `/` 开头、无旧 `/api/v1` 前缀），`req.data` 为请求体；HTTP 仅保留 `/healthz` 与 `/static/avatars/*` 静态资源。前后端必须同步发布。
+- 响应 `res` 帧的 `code` / `msg` / `data` 语义与旧信封一致：`200` 成功、`201` 业务失败（`msg` 可直接展示）、`202` 登录失效、`203` 未注册、`205` 对局不存在/已结束/无权访问、`206` 业务拒绝；`data` 失败时为 `null`。
+- 二进制方法（`/live/getInviteCode`、`/voice/getClip`）成功时返回 `code: 200`、`encoding: 'base64'` 且 `data` 为 base64 字符串；失败时返回普通错误 `res`（`data: null`，无 `encoding`）。
 - 版本类 BIGINT（`revision`、`completionSeq`、`eventSeq`、游标）在 JSON 中均为十进制字符串。
+
+### User
+
+- `/user/login`（公开）、`/user/register`（公开）、`/user/closeRecover`（公开，当前返回 `201`「当前版本不支持账号找回」）。
+- `/user/getUserInfo`、`/user/updateUserInfo`、`/user/uploadAvatar`（`req.data.data` 为 base64，可带 data URL 前缀；服务端单帧上限 12 MiB）、`/user/logOff`（成功响应送达后服务端关闭该用户已认证 WebSocket 连接，客户端以未认证连接重连常驻）。
 
 ### Live
 
-`POST /api/v1/live/*`：`getSnapshot`、`getCurrent`、`getRooms`（管理员）、`startRoom`（管理员）、`join`、`giveScore`（`opId` 幂等）、`refundScore`、`endGame`、`renameGame`、`shiftMaster`、`setOnlookers`、`kickMembers`、`addTaiBan`、`closeTaiBan`、`getInviteCode`（管理员，PNG 二进制）。
+`req.path`：`/live/getSnapshot`、`/live/getCurrent`、`/live/getRooms`（管理员）、`/live/startRoom`（管理员）、`/live/join`、`/live/giveScore`（`opId` 幂等）、`/live/refundScore`、`/live/endGame`、`/live/renameGame`、`/live/shiftMaster`、`/live/setOnlookers`、`/live/kickMembers`、`/live/addTaiBan`、`/live/closeTaiBan`、`/live/getInviteCode`（管理员，PNG 以 base64 返回）。
 
-- `live/endGame` 结束时若没有任何真实用户成员（仅有台板/虚拟成员也算空房间）且没有给分流水，会删除该 `live_games` 记录且不生成历史，返回的 `completionSeq` 为 `null`。
+- `/live/endGame` 结束时若没有任何真实用户成员（仅有台板/虚拟成员也算空房间）且没有给分流水，会删除该 `live_games` 记录且不生成历史，返回的 `completionSeq` 为 `null`。
 
 - 所有写操作在事务中锁定 `live_games` 行、校验管理员/成员权限、修改成员/流水并递增 `revision`；结束后拒绝任何 Live 写操作。
-- `live/getSnapshot` 在 `REPEATABLE READ READ ONLY` 单事务内读取对局、成员、流水、角色，避免跨快照版本不一致。
+- `/live/getSnapshot` 在 `REPEATABLE READ READ ONLY` 单事务内读取对局、成员、流水、角色，避免跨快照版本不一致。
 - 管理员身份每次请求从 `desk.users.role` 读取，不信任 token 内角色。
 
 ### History
 
-- `POST /api/v1/history/sync`：请求 `{cursor, snapshotCursor?, limit?}`，返回 `{schemaVersion, snapshotCursor, nextCursor, hasMore, resetRequired, events}`。同一轮分页固定 `snapshotCursor`；`resetRequired` 要求客户端从游标 0 重建本地索引。
-- `POST /api/v1/history/getGame`：仅参与者可读；服务端校验 schema、哈希、排序、退款一致性、成员账本净额与总分和为 0。
-- `POST /api/v1/history/setVisibility`：只允许参与者隐藏/恢复自己的历史，写入可见性状态并生成个人事件，不改历史快照。
+- `/history/sync`：请求 `{cursor, snapshotCursor?, limit?}`，返回 `{schemaVersion, snapshotCursor, nextCursor, hasMore, resetRequired, events}`。同一轮分页固定 `snapshotCursor`；`resetRequired` 要求客户端从游标 0 重建本地索引。
+- `/history/getGame`：仅参与者可读；服务端校验 schema、哈希、排序、退款一致性、成员账本净额与总分和为 0。
+- `/history/setVisibility`：只允许参与者隐藏/恢复自己的历史，写入可见性状态并生成个人事件，不改历史快照。
 
 ### Admin History（独立入口）
 
-- `POST /api/v1/admin/history/list`：支持 `roomNo/endedFrom/endedTo/userId/minScore/maxScore/beforeCompletionSeq/limit`，使用 `completionSeq` 键集分页，禁止 OFFSET；不读取个人隐藏状态。每项附带 `startedAt`（原场次开始时间，旧数据回退到最早成员加入时间）和当前展示用非旁观成员 `members`（含最终分数）。
-- `POST /api/v1/admin/history/getGame`：管理员在线获取任意历史详情，并附带 `startedAt`。
-- `POST /api/v1/admin/history/users`：管理员用户目录（按创建时间键集分页）。
+- `/admin/history/list`：支持 `roomNo/endedFrom/endedTo/userId/minScore/maxScore/beforeCompletionSeq/limit`，使用 `completionSeq` 键集分页，禁止 OFFSET；不读取个人隐藏状态。每项附带 `startedAt`（原场次开始时间，旧数据回退到最早成员加入时间）和当前展示用非旁观成员 `members`（含最终分数）。
+- `/admin/history/getGame`：管理员在线获取任意历史详情，并附带 `startedAt`。
+- `/admin/history/users`：管理员用户目录（按创建时间键集分页）。
 - 管理员角色被撤销后，下一次管理员请求立即返回业务失败；普通历史接口仍要求参与者关系。
 
 ### Voice（昵称语音缓存）
 
-- `POST /api/v1/voice/getRoomVoices`：鉴权；请求 `{ gameId, dialect }`，校验调用者可访问该场次，返回 `{ voiceVersion, members: [{ userId, nameHash, available }] }`（在座且可计分的普通成员；台板/虚拟/旁观不生成）。
-- `POST /api/v1/voice/getClip`：鉴权，二进制返回 mp3；请求 `{ gameId, userId, dialect }`，仅当该用户当前注册昵称的缓存已生成（`status=ready`、哈希与版本匹配）时返回，否则错误信封（HTTP 400/201 语义）由客户端回退默认无名播报。
+- `/voice/getRoomVoices`：鉴权；请求 `{ gameId, dialect }`，校验调用者可访问该场次，返回 `{ voiceVersion, members: [{ userId, nameHash, available }] }`（在座且可计分的普通成员；台板/虚拟/旁观不生成）。
+- `/voice/getClip`：鉴权，返回 `encoding: 'base64'` 的 MP3 base64；请求 `{ gameId, userId, dialect }`，仅当该用户当前注册昵称的缓存已生成（`status=ready`、哈希与版本匹配）时返回，否则错误 `res`（`code: 201`，`data: null`）由客户端回退默认无名播报。
 - 用户注册与改名后异步触发：昵称清洗只保留中文、英文、数字，按 4 种音色（普通话、东北话、陕西话、粤语）用 Edge TTS 生成片段，写入 `STATIC_DIR/voice/<dialect>/<userId>.mp3` 与 `desk.user_voice_clips`；改名先删除旧文件/记录再生成，清洗后为空则只删除。失败记录为 `failed`，房间查询会再次排队生成。
 - 配置见 `.env.example` 的 `TTS_*` 与 `FFMPEG_PATH`；`TTS_MOCK=1` 仅用于测试/冒烟，生产拒绝启动。昵称片段不通过公开静态路由暴露。
 
-### WebSocket v2
+### WebSocket v3
 
-- 路径 `/ws`；首帧必须 `{type:'auth', protocolVersion:2, token}`；协议不匹配以 `4402` 关闭，未认证/无效 token 以 `4401` 关闭，10 秒认证超时。
-- 服务端帧：`authOk`、`ping`、`pong`、`live.scores`、`live.structureChanged`、`live.gameEnded`、`live.kicked`；所有帧带 `protocolVersion:2`。
-- WebSocket 不传历史详情；客户端仅用 `live.gameEnded` 触发个人历史同步，最终可通过事件流恢复。
-- 客户端按 `structureRevision/structureTargetRevision`、`scoresRevision`、`lifecycleRevision` 分切片合并；HTTP 响应与 WS 帧携带相同 `revision`。
+- 路径 `/ws`；所有客户端与服务端帧均携带 `protocolVersion: 3`，版本不匹配以 `4402` 关闭（客户端停止重连）。服务器单帧上限 12 MiB。
+- 连接建立后保持常驻（不因未认证或 10 秒未发送 `auth` 关闭）；有 token 时发送 `{type:'auth', protocolVersion, token}`，`auth` 可在任意时刻再次发送以绑定或刷新连接身份，成功返回 `authOk`；token 无效/过期以 `4401` 关闭连接，客户端清空认证状态并保持未认证重连。公开方法可在未认证连接调用，受保护方法返回 `code: 202` 且不关闭连接。
+- 业务请求帧 `{type:'req', protocolVersion:3, id, path, data}`（`id` 满足 `/^[A-Za-z0-9_-]{1,64}$/`，同连接内唯一）；服务端对每个 `id` 至多返回一个 `res` 帧，未知 `path` 返回 `201`「接口不存在」；并发请求可乱序响应。
+- 服务端帧：`authOk`、`ping`、`pong`、`res`、`live.scores`、`live.structureChanged`、`live.gameEnded`、`live.kicked`；所有帧带 `protocolVersion: 3`，其中 `authOk`/`ping`/`pong`/`res` 带 `serverTime`。服务端每 30 秒向所有打开连接发送 `ping`，收到 `ping` 回复 `pong`。
+- `live.scores` 以绝对总分 + `revision` 合并，给分/退分响应的 `revision` 与推送相同；`live.structureChanged` 仅作为刷新信号；WebSocket 不传历史详情，`live.gameEnded` 只触发个人历史同步；`live.kicked` 要求被踢者离开房间。
+- 客户端请求超时（默认 10 秒、`/user/login` 20 秒、`/user/uploadAvatar` 30 秒）由客户端本地处理，服务端保证每个 `id` 至多一次 `res`。
+- 前端需同步发布：旧 HTTP `/api/v1` 业务接口与 WebSocket v2 帧不再可用；新前端必须使用 `protocolVersion: 3` 与 `req`/`res` 帧。
 
 ## 旧数据迁移（生产必须走维护窗口）
 
@@ -159,5 +168,6 @@ npm run migrate:data:verify
 ## 已知验证边界
 
 - 当前仓库已在本机真实 PostgreSQL 17.6 上验证 DDL、并发、触发器、事件序号、同步分页、Outbox、权限、迁移导入/校验和冒烟；验证环境不是 Docker Compose/Caddy。
+- WebSocket v3 协议层（协议版本、鉴权、未认证连接、`req`/`res`、业务码、重复 `id` 去重）由 `test/ws-protocol.test.ts` 覆盖；依赖 PostgreSQL 的业务链路以 `test/integration.test.ts` 与 `npm run smoke` 为准。
 - 管理台改动在开发机通过类型检查、构建和不依赖数据库的管理单元测试；开发机没有 PostgreSQL、Docker 和 Node 26，数据库集成测试、完整 `npm test`、`npm run smoke` 以及局域网 Compose/Caddy 部署仍需在测试服务器按 `RELEASE.md` 验证。
 - 微信开发者工具编译、真机离线文件 API/存储预算、真实微信 `jscode2session` 与官方小程序码未在本机验证，发布前必须人工完成。

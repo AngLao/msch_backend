@@ -1,6 +1,6 @@
 # 陌上茶话 · 后端开发规范（AGENTS.md）
 
-本文件定义 `msch_backend` 仓库（原合并仓库的 `backend/`）的开发约束与规范。本仓库与前端仓库 `msch_frontend` 只通过 HTTP API 与 WebSocket 契约交互，各自独立演进；服务器部署与运维见 [SERVER.md](SERVER.md)，发布记录见 [RELEASE.md](RELEASE.md)。未被本文件覆盖的情况按「类型安全、职责单一、可测试、不引入遗留」的原则处理。
+本文件定义 `msch_backend` 仓库（原合并仓库的 `backend/`）的开发约束与规范。本仓库与前端仓库 `msch_frontend` 只通过唯一 WebSocket `/ws`（`protocolVersion: 3`）与静态资源 HTTP 契约交互，各自独立演进；服务器部署与运维见 [SERVER.md](SERVER.md)，发布记录见 [RELEASE.md](RELEASE.md)。未被本文件覆盖的情况按「类型安全、职责单一、可测试、不引入遗留」的原则处理。
 
 ## 2.0 会话工作边界
 
@@ -12,19 +12,21 @@
 ## 2.1 技术栈与结构
 
 - Node 26、TypeScript（strict）、ESM、Fastify 5、PostgreSQL 17、WebSocket（`@fastify/websocket` + `ws`）；`jose` 签发/校验 JWT；`zod` 用于入参校验。
-- 分层：`routes.ts`（路由表与统一鉴权/异常包装）→ `services/*`（业务与事务）→ `db.ts`（连接池、事务、行锁）；`realtime/*` 负责 WS 连接与推送；`tts/*` 封装外部语音合成与音色表；`wechat.ts` 封装微信开放接口；`config.ts` 集中环境变量。
-- 禁止在路由层写业务逻辑；禁止在服务层拼接 HTTP 响应；禁止引入未使用依赖。
+- 分层：`routes.ts`（WebSocket RPC 方法表、统一鉴权/异常包装与 `req`/`res` 分发）→ `services/*`（业务与事务）→ `db.ts`（连接池、事务、行锁）；`realtime/*` 负责 WS 连接、`req`/`res` 帧与推送；`tts/*` 封装外部语音合成与音色表；`wechat.ts` 封装微信开放接口；`config.ts` 集中环境变量。
+- 禁止在路由/RPC 方法表层写业务逻辑；禁止在服务层拼接 WS 响应帧；禁止引入未使用依赖。
 - 数据库对象统一位于 `desk` schema；所有变更必须有顺序迁移文件 `migrations/00N_*.sql`。
 
 ## 2.2 接口契约与错误
 
-- 业务接口统一 `POST /api/v1/<domain>/<action>`，请求头 `jwttoken`（JWT），响应 `{ code, msg, data }`，HTTP 状态码恒 200；除明确的契约升级外不得破坏。
-- 响应码语义固定：`200` 成功、`201` 业务失败（`msg` 可直接展示）、`202` token 失效、`203` 未注册、`205` 牌局不存在/已结束、`206` 业务拒绝（如人数上限）。
-- 框架层异常也必须返回统一信封；5xx 细节只进日志，不返回给客户端。
+- 全部业务方法统一经 WebSocket `/ws` 的 `req`/`res` 帧调用（`protocolVersion: 3`）：客户端 `{ type:'req', protocolVersion:3, id, path, data }`，服务端 `{ type:'res', protocolVersion:3, id, code, msg, data, encoding?, serverTime }`；`path` 为业务方法路径（如 `/live/giveScore`，以 `/` 开头、不含旧 `/api/v1` 前缀），`data` 为请求体。除明确的契约升级外不得破坏。
+- HTTP 仅保留 `/healthz`、静态头像 `/static/avatars/*` 与独立管理台进程；不得新增业务 HTTP 路由。
+- 响应码语义固定：`200` 成功、`201` 业务失败（`msg` 可直接展示）、`202` token 失效/连接未认证、`203` 未注册、`205` 牌局不存在/已结束/无权访问、`206` 业务拒绝（如人数上限）；失败时 `data` 为 `null`。
+- 框架层异常也必须返回统一 `res` 信封；5xx 细节只进日志，不返回给客户端；未知 `path` 返回 `201`「接口不存在」，且业务错误不得关闭连接。
 - 入参必须校验（zod 或显式校验函数）；非法输入返回 `201` 与可读文案。
-- 需要登录的接口在进入业务逻辑前统一认证；注册门槛（昵称非空）在服务端强制校验。
-- 不得保留无实现的占位接口；无法支持的操作返回明确错误码。
-- 语音接口：`POST /api/v1/voice/getRoomVoices`（JSON）返回 `voiceVersion` 与当前在座成员的 `nameHash/available`；`POST /api/v1/voice/getClip`（二进制 mp3，错误返回 JSON 信封与非 2xx）只返回已生成的注册昵称缓存，两者均须校验调用者可访问该场次；`dialect` 必须属于 `tts/voices.ts` 的音色表。
+- 公开方法（`/user/login`、`/user/register`、`/user/closeRecover`）可在未认证连接调用；其余方法在进入业务逻辑前统一认证，未认证返回 `202` 且不关闭连接。
+- 二进制方法（`/live/getInviteCode`、`/voice/getClip`）成功时返回 `code:200`、`encoding:'base64'` 且 `data` 为 base64 字符串；失败时返回普通错误 `res`（`data:null`，无 `encoding`）。`/user/uploadAvatar` 仍以 base64 放在 `data`，服务端单帧上限不小于 12 MiB。
+- 注册门槛（昵称非空）在服务端强制校验；不得保留无实现的占位接口；无法支持的操作返回明确错误码。
+- 语音接口：`/voice/getRoomVoices` 返回 `voiceVersion` 与当前在座成员的 `nameHash/available`；`/voice/getClip`（base64 mp3）只返回已生成的注册昵称缓存，两者均须校验调用者可访问该场次；`dialect` 必须属于 `tts/voices.ts` 的音色表。
 
 ## 2.3 业务与并发规则
 
@@ -41,13 +43,16 @@
 
 ## 2.4 WebSocket 规范
 
-- 路径 `/ws`；客户端连接后首帧发送 `{"type":"auth","protocolVersion":2,"token":"..."}`；协议不匹配以 `4402` 关闭，未认证/无效 token 以 `4401` 关闭，10 秒内未认证也以 `4401` 关闭；token 不得放入 URL。
-- 只按用户维度维护连接（Hub），不按房间广播；一个用户可有多端连接。
-- 服务端帧固定为 `authOk`、`ping`、`pong`、`live.scores`、`live.structureChanged`、`live.gameEnded`、`live.kicked`，均携带 `protocolVersion:2`。
+- 路径 `/ws`；所有客户端与服务端帧必须携带 `protocolVersion: 3`，版本不匹配以 `4402` 关闭（客户端停止重连）；token 不得放入 URL。
+- 连接建立后保持常驻，不因未认证或未发送 `auth` 而关闭；客户端有 token 时发送 `{"type":"auth","protocolVersion":3,"token":"..."}`，`auth` 可在任意时刻再次发送以绑定或刷新连接身份，成功返回 `authOk`；token 无效/过期以 `4401` 关闭连接，并解除该连接的已认证绑定。
+- 只按用户维度维护连接（Hub），不按房间广播；一个用户可有多端连接；未认证连接不进入 Hub 但持续接收心跳。
+- 服务端帧固定为 `authOk`、`ping`、`pong`、`res`、`live.scores`、`live.structureChanged`、`live.gameEnded`、`live.kicked`，均携带 `protocolVersion:3`，其中 `authOk`/`ping`/`pong`/`res` 带 `serverTime`。
+- `req` 帧：`id` 满足 `/^[A-Za-z0-9_-]{1,64}$/` 且同连接唯一，服务端对每个 `id` 必须且只能返回一个 `res` 帧，重复 `id` 忽略；并发请求可乱序完成；响应与推送业务语义共用 `services/*`。`/live/endGame` 的 Outbox `live.gameEnded` 帧同样使用 `protocolVersion:3`。
+- 服务端每 30 秒向所有打开连接发送 `ping`，任一端收到 `ping` 回复 `pong`；业务代码禁止在日志中输出 token。
 - 分数变动推送绝对总分快照 + `revision` + 必要聚合字段；客户端据此幂等合并；给分类接口的响应体与推送使用同一份增量数据。
 - 结构性写操作只推送刷新信号 `live.structureChanged`；`live.gameEnded` 只触发客户端历史同步，`live.kicked` 要求被踢者离开房间。
-- 心跳每 30 秒发送 `ping`；业务代码禁止在日志中输出 token。
-- 连接关闭/出错必须清理 Hub 映射；服务停止时正确关闭连接与连接池。
+- `/user/logOff` 成功响应送达后关闭该用户已认证的 WebSocket 连接；其余业务失败与框架异常统一以 `res` 业务码返回，不关闭连接。
+- 连接关闭/出错必须清理 Hub 映射；服务停止时正确关闭所有连接（含未认证连接）与连接池。
 
 ## 2.5 安全与数据
 
