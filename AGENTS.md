@@ -15,6 +15,8 @@
 - 分层：`routes.ts`（TCP RPC 方法表、统一鉴权/异常包装与 `req`/`res` 分发）→ `services/*`（业务与事务）→ `db.ts`（连接池、事务、行锁）；`realtime/*` 负责 TCP 连接、行分帧、`req`/`res` 帧与推送；`ingress.ts` 负责公网同端口 TLS/原始 TCP 首字节分流；`tts/*` 封装外部语音合成与音色表；`wechat.ts` 封装微信开放接口；`config.ts` 集中环境变量。
 - 禁止在路由/RPC 方法表层写业务逻辑；禁止在服务层拼接 TCP 响应帧；禁止引入未使用依赖。
 - 数据库对象统一位于 `desk` schema；所有变更必须有顺序迁移文件 `migrations/00N_*.sql`。
+- 数据库命名规则：生产数据库固定为 `moshang`，测试使用独立数据库 `moshang_test`（通过 `TEST_DATABASE_URL` 指定，禁止指向生产）；表名统一小写 snake_case 并按领域加前缀（`live_*`、`history_*`、`outbox_*`、`user_*`、`admin_*`），索引使用 `idx_<表名>_<用途>`、唯一索引使用 `uq_<表名>_<用途>`；迁移文件按 `migrations/00N_snake_case.sql` 顺序命名，已应用迁移不得修改；历史旧表已由 `009_drop_legacy_tables.sql` 删除，不得重新引入 legacy 表或依赖旧表的迁移脚本。
+- 数据库自动备份由 `compose.yaml` 的 `backup` 服务执行：每 12 小时（`43200` 秒）用 `pg_dump -Fc` 导出并在校验后写入 `backups` 卷，文件名固定为 `moshang-YYYYMMDDTHHMMSSZ.dump`（UTC），仅保留最近 3 份；自动备份只覆盖本机卷，异地复制与恢复演练仍由运维执行。
 
 ## 2.2 接口契约与错误
 

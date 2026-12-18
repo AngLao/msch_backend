@@ -14,13 +14,14 @@ msch_backend 仓库根
 │  ├─ 005_drop_empty_histories.sql # 清理空房间历史
 │  ├─ 006_user_voice_clips.sql     # 注册用户昵称语音缓存元数据
 │  ├─ 007_remove_voice_dialects.sql # 删除已停用方言的昵称语音缓存记录
-│  └─ 008_admin_audit_log.sql      # 管理台数据修改审计（不记录字段值）
+│  ├─ 008_admin_audit_log.sql      # 管理台数据修改审计（不记录字段值）
+│  └─ 009_drop_legacy_tables.sql   # 删除已稳定的历史旧表 desks/desk_members/score_records/hidden_desks
 ├─ src/
 │  ├─ admin/                       # 独立管理进程：认证、数据库浏览器、指标与缓存检查
 │  ├─ monitor/                     # 主机指标解析、只读 Unix Socket 客户端与 API 指标
 │  ├─ sysmon/                      # 宿主机只读指标采集进程
 │  ├─ domain/                      # canonical JSON、SHA-256、历史完整性/账本、用户规则
-│  ├─ services/                    # live-* / history-* / admin-history / outbox / legacy-migration / voice
+│  ├─ services/                    # live-* / history-* / admin-history / outbox / voice
 │  ├─ tts/                         # Edge TTS 请求、音色表、静音裁剪与规范化
 │  ├─ realtime/                    # Hub、TCP v4 行协议连接、按用户推送
 │  ├─ ingress.ts                   # 公网 35338 同端口 TLS/原始 TCP 首字节分流
@@ -28,16 +29,14 @@ msch_backend 仓库根
 │  └─ db.ts / auth.ts / config.ts
 ├─ scripts/
 │  ├─ migrate.ts                   # DDL 迁移执行器
-│  ├─ migrate-data-preflight.ts    # 旧数据预检（只读）
-│  ├─ migrate-data-import.ts       # 旧数据导入（需 --confirm）
-│  ├─ migrate-data-verify.ts       # 导入后校验（只读）
+│  ├─ backup-db.sh                 # backup 容器每 12 小时自动备份数据库并保留最近 3 份
 │  ├─ admin-password.ts            # 管理台密码哈希生成（隐藏输入/标准输入）
 │  └─ smoke.ts                     # TCP v4 RPC 冒烟，可选管理台冒烟
 ├─ admin/                          # 管理台静态页面（无构建步骤、无外部 CDN）
 └─ test/                           # 领域单测 + 真实 PostgreSQL 17 集成测试
 ```
 
-- 旧表 `desks/desk_members/score_records/hidden_desks` 仅用于数据迁移，不再被新接口读写；生产旧表在主链路稳定前不得删除。
+- 历史旧表 `desks/desk_members/score_records/hidden_desks` 已由 `009_drop_legacy_tables.sql` 删除；旧数据导入脚本同步移除，当前业务只读写 Live/History/Outbox 等表。
 - 历史表 `history_games/history_members/history_records/history_feed_events` 通过触发器拒绝 `UPDATE/DELETE/TRUNCATE`；`history_visibility` 与 `history_stream_state` 可更新。
 - `history_stream_state` 单行锁负责 `completionSeq` 与 `eventSeq`；历史事件序号由触发器串行分配，提交前对外不可见。
 - 对局结束在同一事务内生成不可变历史、每个参与者的 `game_completed` 事件和 Outbox 消息；Outbox Worker 在 API 进程内以租约、退避、`FOR UPDATE SKIP LOCKED` 投递，不等待客户端 ACK。
@@ -55,7 +54,7 @@ npm test             # 默认 TEST_DATABASE_URL=postgresql://moshang@127.0.0.1:5
 npm run smoke        # 需要另行启动 API，且目标是独立测试库
 ```
 
-集成测试每个用例会重建 `desk` schema（`001`→`008`），请只把 `TEST_DATABASE_URL` 指向一次性测试库。可用 `docker compose -f compose.dev.yaml up -d` 或本机 PostgreSQL 17，端口不同时设置 `TEST_DATABASE_URL`。管理台相关单元测试不依赖数据库。
+集成测试每个用例会重建 `desk` schema（`001`→`009`），请只把 `TEST_DATABASE_URL` 指向一次性测试库。可用 `docker compose -f compose.dev.yaml up -d` 或本机 PostgreSQL 17，端口不同时设置 `TEST_DATABASE_URL`。管理台相关单元测试不依赖数据库。
 
 本地启动 API（`WX_MOCK=1` 仅用于测试）：
 
@@ -148,25 +147,11 @@ npm run smoke
 - 客户端请求超时（默认 10 秒、`/user/login` 20 秒、`/user/uploadAvatar` 30 秒）由客户端本地处理，服务端保证每个 `id` 至多一次 `res`。
 - 前端需同步发布：旧 HTTP `/api/v1` 业务接口、WebSocket `/ws` 与 v3 帧不再可用；新前端必须使用 `protocolVersion: 4` 的 TCP 行协议与 `req`/`res` 帧，并在微信公众平台服务器域名配置 `anglaoworkshop.xyz`（不填端口）。
 
-## 旧数据迁移（生产必须走维护窗口）
+## 数据库命名与自动备份
 
-DDL 迁移 `003_live_history.sql` 与 Node 数据脚本分离，历史规范化、账本校验与 SHA-256 均在 Node 侧完成：
-
-```bash
-# 先只读预检：输出旧对局/成员/流水/退款/隐藏映射问题和具体 ID
-npm run migrate:data:preflight
-
-# 停止旧系统写入、备份并确认无在途事务后（必须显式 --confirm）
-npm run migrate:data:import -- --confirm
-
-# 导入后只读校验数量、账本、哈希、事件、隐藏状态与不可变触发器
-npm run migrate:data:verify
-```
-
-- 预检不会自动修平任何数据；存在 `unmapped_room`（旧自由桌无 1–3 房间号）、`hidden_for_active_game`、账本不一致、重复记录、不支持的 cause 等问题时预检非零退出，导入拒绝执行，必须由业务确认处理规则。
-- 已结束旧对局生成 `history_games/members/records`、`game_completed` 事件与旧隐藏映射；进行中旧对局导入 `live_games/live_members/live_records`。旧表在验证通过前保留。
-- 导入后历史 `finalRevision` 初始化为 `'1'`，`completionSeq` 按旧 `end_time`、`create_time`、`id` 顺序分配；`hidden_desks` 映射为 `history_visibility.visible=false` 和 `history_hidden` 事件。
-- 生产脚本镜像入口：`migrate:data:preflight:prod`、`migrate:data:import:prod`、`migrate:data:verify:prod`。
+- 数据库命名：生产库固定 `moshang`，测试库使用独立 `moshang_test`（`TEST_DATABASE_URL`），禁止把测试指向生产库。对象统一位于 `desk` schema，表名小写 snake_case 并按领域前缀（`live_*`、`history_*`、`outbox_*`、`user_*`、`admin_*`），索引 `idx_<表名>_<用途>`、唯一索引 `uq_<表名>_<用途>`，迁移文件按 `migrations/00N_snake_case.sql` 顺序编号且已应用迁移不可修改。
+- 自动备份：`compose.yaml` 的 `backup` 服务使用 PostgreSQL 17 客户端每 12 小时（`BACKUP_INTERVAL_SECONDS=43200`）执行一次 `pg_dump -Fc`，校验通过后写入命名卷 `backups`；文件名为 `moshang-YYYYMMDDTHHMMSSZ.dump`（UTC），只保留最近 3 份（`BACKUP_KEEP=3`），失败时保留已有备份并在日志中记录。
+- 迁移 `009_drop_legacy_tables.sql` 会删除历史旧表，执行前必须先完成数据库备份；备份卷与恢复步骤、异地保存要求见 [SERVER.md](SERVER.md) 第 5 节。
 
 ## 已知验证边界
 

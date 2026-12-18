@@ -14,7 +14,6 @@ type AdminHistory = typeof import('../src/services/admin-history.js');
 type Outbox = typeof import('../src/services/outbox.js');
 type HistoryDomain = typeof import('../src/domain/history.js');
 type HistoryCore = typeof import('../src/services/history-core.js');
-type LegacyMigration = typeof import('../src/services/legacy-migration.js');
 type RealtimeModule = typeof import('../src/realtime/tcp.js');
 type ErrorsModule = typeof import('../src/errors.js');
 type VoiceService = typeof import('../src/services/voice.js');
@@ -30,7 +29,6 @@ let adminHistory: AdminHistory;
 let outbox: Outbox;
 let historyDomain: HistoryDomain;
 let historyCore: HistoryCore;
-let migration: LegacyMigration;
 let realtimeModule: RealtimeModule;
 let errors: ErrorsModule;
 let voiceService: VoiceService;
@@ -44,6 +42,7 @@ const MIGRATIONS = [
   '006_user_voice_clips.sql',
   '007_remove_voice_dialects.sql',
   '008_admin_audit_log.sql',
+  '009_drop_legacy_tables.sql',
 ];
 
 async function resetDatabase(): Promise<void> {
@@ -162,7 +161,6 @@ before(async () => {
   outbox = await import('../src/services/outbox.js');
   historyDomain = await import('../src/domain/history.js');
   historyCore = await import('../src/services/history-core.js');
-  migration = await import('../src/services/legacy-migration.js');
   realtimeModule = await import('../src/realtime/tcp.js');
   errors = await import('../src/errors.js');
   voiceService = await import('../src/services/voice.js');
@@ -1039,144 +1037,36 @@ test('getSnapshot 使用单一 REPEATABLE READ 快照，不混用提交后的版
   assert.equal(current.members.find((member) => member.userId === 'admin')?.totalScore, -10);
 });
 
-test('旧数据导入副本：预检、原子导入、历史哈希/事件/隐藏映射与 Live 进行中对局校验', async () => {
-  await setupUsers();
-  await pool.query(
-    `INSERT INTO desk.desks
-       (id, mode, status, desk_name, master_id, room_no, create_time, end_time, scores_at)
-     VALUES ('old-ended', 1, 2, '旧茶局', 'admin', 1, $1, $2, $2),
-            ('old-live', 1, 1, '2号桌', 'admin', 2, $3, NULL, $3)`,
-    ['2026-01-01T10:00:00.000Z', '2026-01-01T12:00:00.000Z', '2026-01-02T10:00:00.000Z'],
-  );
-  await pool.query(
-    `INSERT INTO desk.desk_members
-       (desk_id, user_id, name, avatar_url, color, total_score, is_onlooker,
-        is_virtual, is_tai_ban, joined_at)
-     VALUES
-       ('old-ended', 'admin', '管理员', NULL, '#2563EB', -10, false, false, false, $1),
-       ('old-ended', 'u1', '阿茶', NULL, '#16A34A', 10, false, false, false, $1),
-       ('old-ended', '888888888888888888888888', '台板', NULL, '#F59E0B', 0, false, false, true, $1),
-       ('old-live', 'admin', '管理员', NULL, '#2563EB', 5, false, false, false, $2),
-       ('old-live', 'u2', '茶友乙', NULL, '#0EA5E9', -5, false, false, false, $2)`,
-    ['2026-01-01T10:00:00.000Z', '2026-01-02T10:00:00.000Z'],
-  );
-  await pool.query(
-    `INSERT INTO desk.score_records
-       (id, desk_id, sender_id, receiver_id, score, sbs, sas, rbs, ras, cause,
-        op_id, is_refunded, create_time)
-     VALUES
-       ('old-rec-1', 'old-ended', 'admin', 'u1', 10, 0, -10, 0, 10, 'give', 'op-old-1', false, $1),
-       ('old-rec-2', 'old-live', 'u2', 'admin', 5, 0, -5, 0, 5, 'give', 'op-old-2', false, $2)`,
-    ['2026-01-01T11:00:00.000Z', '2026-01-02T10:30:00.000Z'],
-  );
-  await pool.query(
-    `INSERT INTO desk.hidden_desks (user_id, desk_id, hidden_at)
-     VALUES ('u1', 'old-ended', $1)`,
-    ['2026-01-01T12:30:00.000Z'],
-  );
-
-  const preflight = await migration.preflightLegacy(pool);
-  assert.equal(preflight.ok, true);
-  assert.deepEqual(preflight.counts, {
-    desks: 2,
-    ongoingDesks: 1,
-    endedDesks: 1,
-    deskMembers: 5,
-    scoreRecords: 2,
-    refundedRecords: 0,
-    hiddenDesks: 1,
-  });
-  const imported = await migration.importLegacy(pool);
-  assert.deepEqual(imported, {
-    endedGames: 1,
-    ongoingGames: 1,
-    historyMembers: 3,
-    historyRecords: 1,
-    historyEvents: 3,
-    visibilityRows: 1,
-    liveMembers: 2,
-    liveRecords: 1,
-  });
-
-  const state = await pool.query<{ last_completion_seq: string; last_event_seq: string }>(
-    'SELECT last_completion_seq, last_event_seq FROM desk.history_stream_state WHERE id = 1',
-  );
-  assert.equal(state.rows[0]?.last_completion_seq, '1');
-  assert.equal(state.rows[0]?.last_event_seq, '3');
-  const feed = await pool.query<{ event_type: string; user_id: string }>(
-    'SELECT event_type, user_id FROM desk.history_feed_events ORDER BY event_seq',
-  );
-  assert.deepEqual(feed.rows, [
-    { event_type: 'game_completed', user_id: 'admin' },
-    { event_type: 'game_completed', user_id: 'u1' },
-    { event_type: 'history_hidden', user_id: 'u1' },
-  ]);
-  const detail = await historyService.getHistoryGame('admin', 'old-ended');
-  assert.equal(detail.finalRevision, '1');
-  assert.equal(detail.participantCount, 2);
-  assert.equal(detail.recordCount, 1);
-  assert.equal(detail.contentHash, historyDomain.hashHistoryContent(detail));
-  const visibility = await historyService.syncHistory('u1', { cursor: '0' });
-  assert.deepEqual(
-    visibility.events.map((event) => event.eventType),
-    ['game_completed', 'history_hidden'],
-  );
-  const liveSnapshot = await liveQuery.getSnapshot('admin', 'old-live');
-  assert.equal(liveSnapshot.status, 1);
-  assert.equal(liveSnapshot.members.find((member) => member.userId === 'admin')?.totalScore, 5);
-  assert.equal(liveSnapshot.members.find((member) => member.userId === 'u2')?.totalScore, -5);
-  assert.equal(liveSnapshot.records.length, 1);
-
-  const verified = await migration.verifyLegacy(pool);
-  assert.equal(verified.ok, true, JSON.stringify(verified.issues));
-  assert.deepEqual(verified.counts, {
-    endedDesks: 1,
-    historyGames: 1,
-    ongoingDesks: 1,
-    liveGames: 1,
-    historyEvents: 3,
-    visibilityRows: 1,
-  });
-});
-
-test('旧数据无固定房间号或进行中隐藏记录时预检阻断且不写入目标表', async () => {
-  await setupUsers();
-  await pool.query(
-    `INSERT INTO desk.desks
-       (id, mode, status, desk_name, master_id, room_no, create_time, end_time, scores_at)
-     VALUES ('old-no-room', 1, 2, '旧自由桌', 'admin', NULL, $1, $2, $2),
-            ('old-active', 1, 1, '1号桌', 'admin', 1, $3, NULL, $3)`,
-    ['2026-01-01T10:00:00.000Z', '2026-01-01T12:00:00.000Z', '2026-01-02T10:00:00.000Z'],
-  );
-  await pool.query(
-    `INSERT INTO desk.desk_members
-       (desk_id, user_id, name, total_score, joined_at)
-     VALUES
-       ('old-no-room', 'admin', '管理员', 0, $1),
-       ('old-active', 'admin', '管理员', 0, $2),
-       ('old-active', 'u1', '阿茶', 0, $2)`,
-    ['2026-01-01T10:00:00.000Z', '2026-01-02T10:00:00.000Z'],
-  );
-  await pool.query(
-    `INSERT INTO desk.hidden_desks (user_id, desk_id, hidden_at)
-     VALUES ('u1', 'old-active', $1)`,
-    ['2026-01-02T10:05:00.000Z'],
-  );
-  const preflight = await migration.preflightLegacy(pool);
-  assert.equal(preflight.ok, false);
-  assert.ok(preflight.issues.some((issue) => issue.code === 'unmapped_room'));
-  assert.ok(preflight.issues.some((issue) => issue.code === 'hidden_for_active_game'));
-  await assert.rejects(
-    migration.importLegacy(pool),
-    (error: unknown) =>
-      error instanceof migration.LegacyMigrationError && error.report.issues.length > 0,
-  );
-  const target = await pool.query<{ history: string; live: string }>(
+test('迁移 009 已清理历史旧表且保留当前业务表', async () => {
+  const legacy = await pool.query<{
+    desks: string | null;
+    desk_members: string | null;
+    score_records: string | null;
+    hidden_desks: string | null;
+  }>(
     `SELECT
-       (SELECT count(*)::text FROM desk.history_games) AS history,
-       (SELECT count(*)::text FROM desk.live_games) AS live`,
+       to_regclass('desk.desks')::text AS desks,
+       to_regclass('desk.desk_members')::text AS desk_members,
+       to_regclass('desk.score_records')::text AS score_records,
+       to_regclass('desk.hidden_desks')::text AS hidden_desks`,
   );
-  assert.deepEqual(target.rows[0], { history: '0', live: '0' });
+  assert.deepEqual(legacy.rows[0], {
+    desks: null,
+    desk_members: null,
+    score_records: null,
+    hidden_desks: null,
+  });
+  const current = await pool.query<{ users: string | null; live_games: string | null; history_games: string | null }>(
+    `SELECT
+       to_regclass('desk.users')::text AS users,
+       to_regclass('desk.live_games')::text AS live_games,
+       to_regclass('desk.history_games')::text AS history_games`,
+  );
+  assert.deepEqual(current.rows[0], {
+    users: 'desk.users',
+    live_games: 'desk.live_games',
+    history_games: 'desk.history_games',
+  });
 });
 
 test('TCP v4 RPC 与实时推送保持相同 revision，覆盖鉴权、给分、退分、结束、踢人与权限实时校验', async () => {

@@ -23,6 +23,9 @@ api（Node 26 + Fastify + node:net，HTTP 与 TCP 长连接同进程）
    │ Docker 内网 5432
    ▼
 db（PostgreSQL 17）
+   ▲
+   │ Docker 内网 5432
+backup（PostgreSQL 17 客户端，每 12 小时 pg_dump 到 backups 卷）
 ```
 
 以下可选链路只在使用 `admin` profile 时启动，与公网入口完全分离：
@@ -51,7 +54,8 @@ sysmon（宿主机网络命名空间、只读根文件系统、非 root、无发
 | 反向代理与分流 | `api` 将容器内 `35338` 发布到宿主机，按连接首字节分流：TLS 转发到 `caddy:3443`，其余进入本机业务 TCP 端口 `3101`。Caddy 不再发布宿主机端口，只在 Docker 内网监听 `{$DOMAIN}:3443` 并反代到 `api:3100` |
 | 证书 | 通过 `github.com/caddy-dns/alidns` 做 DNS-01 验证，不依赖 80/443 入站，也不需要手工创建 TXT 记录；`DOMAIN` 的 DNS 必须托管在阿里云云解析 |
 | API 配置 | `compose.yaml` 固定 `NODE_ENV=production`、`WX_MOCK=0`、`PORT=3100`、`TCP_PORT=3101`、`INGRESS_PORT=35338`、`INGRESS_TLS_TARGET=caddy:3443`、`STATIC_DIR=/data/static`，并从 `POSTGRES_PASSWORD` 生成 `DATABASE_URL`。API 进程的 HTTP、公网入口与业务 TCP 均监听 IPv6 双栈 `::` |
-| 数据卷 | `pgdata`（数据库）、`static`（上传头像）、`caddy_data`（证书与 ACME 状态）、`caddy_config`；实际卷名带 Compose 项目名前缀，操作时不要依赖手写卷名 |
+| 数据卷 | `pgdata`（数据库）、`backups`（数据库自动备份，最多 3 份）、`static`（上传头像）、`caddy_data`（证书与 ACME 状态）、`caddy_config`；实际卷名带 Compose 项目名前缀，操作时不要依赖手写卷名 |
+| 数据库命名与备份 | 生产库固定 `moshang`、生产角色 `moshang`，测试库使用独立 `moshang_test`；`backup` 服务每 12 小时执行一次 `pg_dump -Fc` 并校验，文件名为 `moshang-YYYYMMDDTHHMMSSZ.dump`（UTC），只保留最近 3 份；自动备份只保存到本机 `backups` 卷，异地复制仍需人工执行 |
 | 配置文件 | `Caddyfile` 以只读方式挂载；`.env` 只存在于服务器并被 Git 忽略，权限设为 `600` |
 | 管理台（可选） | 使用 Compose `admin` profile 时才启动管理进程与宿主机指标采集器；管理端口只绑定宿主机回环地址，通过本机浏览器或 SSH 端口转发访问，不需要管理域名或管理员 TLS 证书。公网 Caddy 不代理管理路径 |
 
@@ -59,7 +63,7 @@ sysmon（宿主机网络命名空间、只读根文件系统、非 root、无发
 
 - 前端地址固定在前端仓库 `msch_frontend` 的 `miniprogram/config/env.ts` 生产配置中；更换域名或端口时，必须同步该文件、微信公众平台的 request/socket/downloadFile 合法域名并重新发布小程序。
 - 业务 TCP 长连接监听使用 IPv6 套接字族（`::` 双栈，`ipv6Only: false`）；服务器或容器若禁用 IPv6，入口与业务 TCP 将无法启动，需先在操作系统/Docker 层启用 IPv6 套接字支持。
-- `compose.yaml` 没有自动备份任务、外部监控告警和日志轮转配置。第 5 节的备份是人工流程，需要另配定时任务与异地复制。
+- `compose.yaml` 的 `backup` 服务每 12 小时自动备份一次数据库并保留最近 3 份，但没有异地复制、外部监控告警和日志轮转配置。第 5 节的异地复制与恢复演练仍需人工执行。
 - 健康检查用于启动顺序和状态展示；容器进入 `unhealthy` 不会自动重启，需要按本文人工处理。
 - 生产镜像由 Docker 构建并按 Compose 服务名管理，没有按 Git 提交保留的镜像标签；代码回滚靠重新构建稳定提交，不能假设旧镜像仍在本地可用。
 - 管理台默认关闭，且公网 Caddy 没有管理台路由；启用后只把端口发布到宿主机回环地址 `127.0.0.1`，由本机或 SSH 隧道访问。管理台不是公网小程序接口的一部分。
@@ -143,11 +147,13 @@ docker compose up -d
 docker compose ps
 docker compose logs --tail=100 api
 docker compose logs --tail=100 caddy
+docker compose logs --tail=100 backup
 ```
 
 - 首次 `docker compose build` 会构建 `api` 和内置阿里云 DNS 插件的 Caddy 镜像，后者要拉取 Go 模块，可能较慢。中途失败先检查出站网络和 Docker 构建日志。
 - 生产镜像构建不复制 `test/`（`.dockerignore` 已排除测试目录），测试通过本地或 CI 的 `npm test` 执行。不要在 `Dockerfile` 中恢复 `COPY test ./test`，否则构建上下文缺少该目录时会报 `"/test": not found`。
 - 迁移由 `desk.schema_migrations` 记录，只执行尚未应用的迁移文件；不要手工删除该表记录来“重跑迁移”。
+- 新增迁移 `009_drop_legacy_tables.sql` 会永久删除历史旧表 `desks/desk_members/score_records/hidden_desks`，执行前必须确认已有可用备份（见第 5 节）；首次启动后 `backup` 服务会立即生成第一份备份，之后每 12 小时一次。
 - `db` 与 `caddy` 不发布宿主机端口；只有 `api` 发布 35338（公网入口，容器内再由 TLS/原始 TCP 分流）。
 - Caddy 首次申请证书需要一段时间，失败时看 `docker compose logs caddy`，确认 DNS、RAM 权限、AccessKey 和出站网络。
 
@@ -215,6 +221,7 @@ docker compose ps
 docker compose logs --tail=100 api
 docker compose logs --tail=100 caddy
 docker compose logs --tail=100 db
+docker compose logs --tail=100 backup
 ```
 
 正常状态为 `db` 与 `api` 均 `healthy`、`caddy` 正在运行；随后再用 `curl -fsS https://anglaoworkshop.xyz:35338/healthz` 确认一次。日志检查无需常驻 `-f`，只有排查问题时才跟随输出，避免终端断开后留下无用会话。
@@ -230,6 +237,7 @@ docker compose logs --tail=100 db
 - 修改 `.env` 后，按受影响服务重建：`JWT_SECRET`、`WX_APPID`、`WX_SECRET`、`PUBLIC_BASE_URL` 用 `docker compose up -d api`；`DOMAIN` 或阿里云 AccessKey 用 `docker compose up -d caddy`。重建前确认变更后的值仍然有效。
 - 定期确认磁盘余量、容器重启次数和证书自动续期日志。Caddy 正常会自动续期；持续报阿里云 DNS 验证失败时，先修复 AccessKey 权限或有效性。
 - `compose.yaml` 自身没有声明日志轮转。定期执行 `df -h` 和 `docker system df` 检查占用；宿主机是否限制 Docker 日志大小以 Docker daemon 配置为准。不要在未确认卷用途时执行清理卷或 `docker compose down -v`。
+- 自动备份由 `backup` 服务执行；用 `docker compose logs --tail=100 backup` 确认最近一次备份成功，用 `docker compose exec backup ls -lh /backups` 查看当前最多 3 份备份。只留在 `backups` 卷中的备份与数据库在同一台服务器，仍需按第 5.2 节复制到异地。
 
 ### 3.1 本机管理台（可选）
 
@@ -298,7 +306,7 @@ ss -ltn | grep ':9443'
 
 迁移 `002_roles_and_fixed_rooms.sql` 是业务规则升级：新增用户角色与固定房间编号，并会把升级前仍在进行的自由开桌统一结束（成员、分数和流水保留，不删除数据）。从旧版本升级时必须先备份，再执行迁移；升级后由管理员在「我的 → 房间管理」重新开始固定房间并分享新入口。
 
-迁移 `003_live_history.sql` 新增 Live/History/Outbox 表、事件序号触发器与不可变触发器，本身不搬运旧数据。升级含旧数据时必须在维护窗口停止旧写入并备份后依次执行 `migrate:prod`、`migrate:data:preflight`、确认预检无阻塞问题后 `migrate:data:import:prod -- --confirm`、`migrate:data:verify:prod`；分析和回滚边界见 `RELEASE.md` 与 `README.md`。预检发现问题时不得跳过或自动修平。
+迁移 `003_live_history.sql` 新增 Live/History/Outbox 表、事件序号触发器与不可变触发器。生产旧数据导入与校验脚本已随旧表清理一并移除；当前版本不再提供 `migrate:data:*` 脚本，也不得对已上线数据重新执行旧导入。迁移 `009_drop_legacy_tables.sql` 在确认当前版本数据稳定后删除历史旧表，执行前必须先备份，执行后不可通过旧表回退，只能按第 5 节用备份恢复。
 
 ```bash
 cd /home/anglao/moshang_backend
@@ -314,6 +322,7 @@ docker compose build api
 # Dockerfile.caddy 或 Caddy 插件定义有变化时再执行；否则复用已有镜像：
 # docker compose build caddy
 
+# 先按第 5.1 节做一次数据库备份（009 会删除历史旧表，不可逆）
 # 先迁移，再启动新代码；迁移失败时不要继续 up -d
 docker compose run --rm --no-deps api npm run migrate:prod
 docker compose up -d
@@ -323,6 +332,7 @@ docker compose exec caddy caddy reload --config /etc/caddy/Caddyfile
 
 docker compose ps
 docker compose logs --tail=100 api
+docker compose logs --tail=100 backup
 curl -fsS https://anglaoworkshop.xyz:35338/healthz
 ```
 
@@ -336,7 +346,7 @@ curl -fsS https://anglaoworkshop.xyz:35338/healthz
 - 生产环境不要运行 `npm run smoke` 或修改 `WX_MOCK`。冒烟脚本依赖 mock 微信身份，只适用于本地/独立测试环境。
 - 发布后用真实小程序走一遍关键链路（登录、开桌/加入、给分、退分、TCP v4 同步、历史记录/离线缓存、隐藏恢复、管理员历史、头像），再观察一段日志。`/healthz` 只代表 API 与数据库连接正常，不代表业务功能已验证。本次为 TCP v4 行协议破坏性契约升级，必须与前端 `msch_frontend` 同步发布，并确认旧版 WebSocket `/ws`、`protocolVersion: 3` 与 HTTP `/api/v1` 已不再被调用。
 - 启用管理台 profile 时，除公网检查外，还应在本机或 SSH 端口转发后打开 `http://127.0.0.1:9443/admin/` 验证登录、指标和数据库页；用 `ss -ltn` 确认管理端口只绑定 `127.0.0.1`。迁移 `008_admin_audit_log.sql` 只新增只读审计元数据表，不改业务数据；不要在未备份时跳过迁移。
-- 旧表 `desks/desk_members/score_records/hidden_desks` 在迁移后仅保留作核对与回退依据，不得在切换稳定前删除；删除旧表必须是后续单独迁移。
+- 旧表 `desks/desk_members/score_records/hidden_desks` 已由 `009_drop_legacy_tables.sql` 删除，不再保留；升级后确认 `to_regclass` 均为空，并用 `docker compose logs --tail=100 backup` 确认自动备份服务已生成第一份 `moshang-*.dump`。
 
 ### 回退上一版应用
 
@@ -364,19 +374,44 @@ git pull --ff-only origin main
 
 ## 5. 备份与恢复
 
-当前 Compose 没有自动备份任务。以下命令需要人工执行或另行配置定时任务；仓库不包含已启用的定时备份服务。数据库备份、头像备份和异地复制都应以实际执行和验证结果为准。
+`compose.yaml` 内置 `backup` 服务：`db` 健康后容器启动即执行一次备份，之后每 12 小时（`BACKUP_INTERVAL_SECONDS=43200`）执行一次。它使用与 `db` 同版本的 PostgreSQL 17 `pg_dump -Fc` 导出 `moshang`，经 `pg_restore --list` 校验后写入命名卷 `backups` 的 `/backups`，文件名固定为 `moshang-YYYYMMDDTHHMMSSZ.dump`（UTC，按名称排序即时间顺序），仅保留最近 3 份（`BACKUP_KEEP=3`）；失败时删除临时文件、保留已有备份并继续下一周期。`backups` 卷与数据库位于同一台服务器同一块盘，不等同于异地备份。
 
-### 5.1 数据库备份
+### 5.1 自动备份与手动备份
 
-先创建只有部署用户可访问的备份目录，备份文件不要放在仓库目录里：
+日常查看自动备份状态、日志和文件：
+
+```bash
+cd /home/anglao/moshang_backend
+docker compose ps backup
+docker compose logs --tail=100 backup
+docker compose exec backup ls -lh /backups
+```
+
+需要立即补做一次自动备份（不等待下一个 12 小时周期）：
+
+```bash
+cd /home/anglao/moshang_backend
+docker compose exec backup /bin/sh /usr/local/bin/backup-db.sh --once
+docker compose logs --tail=50 backup
+```
+
+需要按同样命名规则手工导出一份到宿主机（例如迁移前或异地复制前）：
 
 ```bash
 install -d -m 700 /home/anglao/moshang-backups
 cd /home/anglao/moshang_backend
-backup="/home/anglao/moshang-backups/moshang-$(date +%F-%H%M%S).dump"
+backup="/home/anglao/moshang-backups/moshang-$(date -u +%Y%m%dT%H%M%SZ).dump"
 docker compose exec -T db pg_dump -U moshang -d moshang -Fc > "$backup"
 docker compose exec -T db pg_restore --list < "$backup" > /dev/null
 ls -lh "$backup"
+```
+
+从自动备份卷复制最近一份到宿主机目录：
+
+```bash
+cd /home/anglao/moshang_backend
+latest="$(docker compose exec -T backup sh -c 'ls -1t /backups/moshang-*.dump | head -n 1' | tr -d '\r')"
+docker compose cp "backup:$latest" /home/anglao/moshang-backups/
 ```
 
 `pg_restore --list` 能读取备份且目录命令成功返回，只能说明文件可解析，不等于恢复演练已完成。不要用宿主机上直接复制运行中的 `pgdata` 卷代替 `pg_dump`。
@@ -391,14 +426,14 @@ docker compose cp api:/data/static "/home/anglao/moshang-backups/static-$(date +
 
 ### 5.2 异地保存与保留
 
-- 至少每天备份一次数据库，并在另一台机器或对象存储保留副本；只存在同一台服务器同一块盘上不算可用备份。
-- 建议保留 7 份日备和 4 份周备，定期清理过期文件；具体保留量按可接受的数据丢失窗口调整。
+- 自动备份每 12 小时一份、只保留最近 3 份，本地覆盖约 24 小时（3 份 × 12 小时间隔）；必须在另一台机器或对象存储保留副本，只存在同一台服务器同一块盘上不算可用备份。异地副本的长期保留策略由运维按可接受的数据丢失窗口确定。
+- 不要把仓库内置保留数改大来替代异地归档；服务器磁盘余量按 `df -h` 与 `docker system df` 定期检查。
 - 备份包含用户数据和业务流水，属于敏感数据：限制目录权限，传输时使用受控通道；`.env`、GitHub 凭据、阿里云 AccessKey、微信 AppSecret 不随数据库备份复制，如需保存应单独加密。
-- 异地复制与定时任务需要在服务器 cron/运维平台中实际配置并验证成功，不能只写在本文件里。
+- 异地复制需要在服务器 cron/运维平台中实际配置并验证成功，不能只写在本文件里；恢复演练应采用实际复制出的备份文件。
 
 ### 5.3 从备份恢复数据库
 
-恢复会覆盖当前数据库。先确认目标备份文件、停止写入，并在当前数据库仍可访问时另存一份恢复前快照，避免误操作后连现状也无法保留。建议先在独立测试环境做一次恢复演练，确认备份可用后再操作生产。
+恢复会覆盖当前数据库。先确认目标备份文件、停止写入，并在当前数据库仍可访问时另存一份恢复前快照，避免误操作后连现状也无法保留。建议先在独立测试环境做一次恢复演练，确认备份可用后再操作生产。目标备份在 `backups` 卷中时，先按 5.1 节复制到宿主机 `/home/anglao/moshang-backups/`。
 
 ```bash
 cd /home/anglao/moshang_backend
@@ -407,8 +442,13 @@ cd /home/anglao/moshang_backend
 docker compose exec -T db pg_restore --list \
   < /home/anglao/moshang-backups/<目标备份>.dump > /dev/null
 
-# 2. 停止所有写入口；db 保持运行
-docker compose stop api caddy
+# 2. 停止所有写入口和自动备份；db 保持运行
+docker compose stop api caddy backup
+
+# 2.1 在当前数据库仍可访问时保存恢复前快照
+pre_restore="/home/anglao/moshang-backups/moshang-pre-restore-$(date -u +%Y%m%dT%H%M%SZ).dump"
+docker compose exec -T db pg_dump -U moshang -d moshang -Fc > "$pre_restore"
+docker compose exec -T db pg_restore --list < "$pre_restore" > /dev/null
 
 # 3. 删除并重建空数据库（会清空当前库，只在确认恢复目标后执行）
 docker compose exec -T db psql -U moshang -d postgres -v ON_ERROR_STOP=1 \
@@ -425,10 +465,11 @@ docker compose exec -T db pg_restore -U moshang -d moshang \
 docker compose run --rm --no-deps api npm run migrate:prod
 docker compose up -d
 docker compose ps
+docker compose logs --tail=100 backup
 curl -fsS https://anglaoworkshop.xyz:35338/healthz
 ```
 
-恢复完成后先核对关键业务数据（用户、牌桌、给分流水、历史记录），再看服务日志。恢复前生成的备份文件不要立即删除，直到确认恢复结果和数据完整性。
+恢复完成后确认 `backup` 容器已重新启动并生成新的 `moshang-*.dump`，再核对关键业务数据（用户、牌桌、给分流水、历史记录），最后看服务日志。恢复前生成的备份文件不要立即删除，直到确认恢复结果和数据完整性。
 
 如需恢复头像，把对应的 `static-*` 备份放回 `static` 数据卷，并保持 API 容器用户 `node` 对头像目录可写；恢复头像不影响数据库恢复。不要为了清空目录而运行 `docker compose down -v`，那会同时删除数据库和证书等全部卷。
 
@@ -438,7 +479,7 @@ curl -fsS https://anglaoworkshop.xyz:35338/healthz
 - 入站仅保留 35338 和受控 SSH；不要临时开放 80/443、5432、3100、3101 来绕过证书或连接问题。Caddy 的 DNS-01 设计不依赖 80/443。
 - 阿里云 RAM 子账号只授予云解析 DNS 所需权限；AccessKey 泄露时先在阿里云禁用/轮换，再更新服务器 `.env`，不要等证书到期才处理。
 - 定期更新操作系统安全补丁与 Docker Engine，关注 Caddy 与 Node 基础镜像的安全更新；升级 PostgreSQL 大版本不能只改镜像标签，需按独立迁移方案备份后再做。
-- 备份目录和备份文件按敏感数据管理；服务器账号使用 SSH 密钥而非共享密码，离职或不再使用的凭据及时撤销。
+- `backups` 卷、备份目录和备份文件按敏感数据管理；服务器账号使用 SSH 密钥而非共享密码，离职或不再使用的凭据及时撤销。
 
 ### 轮换凭据
 
@@ -461,7 +502,8 @@ curl -fsS https://anglaoworkshop.xyz:35338/healthz
 | 迁移失败或新版本启动失败 | 迁移命令输出、`docker compose logs api`、发布前备份是否可用 | 不要继续启动新版本或手工改 `desk.schema_migrations` 掩盖失败。根据错误修复；必要时回退应用，数据库不兼容时按第 5 节恢复备份并接受备份后的数据丢失 |
 | 小程序能打开但业务请求/推送失败或 TCP 不更新/不重连 | 前端仓库 `msch_frontend` 的 `miniprogram/config/env.ts`、微信后台服务器域名 `anglaoworkshop.xyz`、`docker compose logs api`、`ss -ltn` 是否监听 35338 与容器内 3101 | 确认前端已升级到 `protocolVersion: 4` 并只经 TCP 长连接（`TCP_HOST:TCP_PORT`）调用业务方法；确认入口分流正常、`api` 日志无启动错误、IPv6 套接字可用；协议不匹配会收到 `close` 帧 `4402` 且客户端不再重连，token 无效收到 `4401` 后重登；`/healthz` 正常不代表 TCP 业务链路正常 |
 | 头像无法加载或上传后丢了 | `PUBLIC_BASE_URL`、域名/端口是否和前端一致、`static` 卷是否仍存在 | 修正对外地址并重建 API；确认没有误删 `static` 卷。恢复备份前先确认文件在卷内，而不是只在宿主机临时目录 |
-| 磁盘被日志或备份写满 | `df -h`、`docker system df`、`/home/anglao/moshang-backups` 大小 | 清理过期备份前确认保留量；检查容器日志与 Docker daemon 日志限制。不要用删除数据卷的方式释放空间 |
+| 自动备份没有新文件或 `backup` 容器反复重启 | `docker compose ps backup`、`docker compose logs --tail=100 backup`、`POSTGRES_PASSWORD` 是否与当前数据库角色密码一致 | 自动备份每 12 小时执行一次，失败会清理临时文件并保留已有备份；确认 `db` 健康后执行 `docker compose exec backup /bin/sh /usr/local/bin/backup-db.sh --once` 定位错误。不要删除 `backups` 卷作为排查手段 |
+| 磁盘被日志或备份写满 | `df -h`、`docker system df`、`docker compose exec backup du -sh /backups`、`/home/anglao/moshang-backups` 大小 | 自动备份最多保留最近 3 份；清理手工或异地备份前确认保留量，检查容器日志与 Docker daemon 日志限制。不要用删除数据卷的方式释放空间 |
 | 管理台本机地址打不开 | `docker compose --profile admin ps`、`admin` 日志、是否已执行 `docker compose --profile admin up -d`、`ADMIN_LOCAL_PORT` 是否冲突 | 在服务器本机请求 `http://127.0.0.1:<端口>/admin/`；远程访问需保持 SSH 端口转发。确认 `ss -ltn` 中端口只绑定 `127.0.0.1`，不要把管理端口改为局域网或公网绑定 |
 | 管理台提示来源无效或无法登录 | 浏览器地址是否是当前转发的本机地址，是否混用了 `localhost` 与 `127.0.0.1` 或不同端口 | 使用页面实际来源的完整地址；管理接口只接受 Origin 与 Host 一致的同源请求，拒绝跨源和非 HTTP(S) 来源。登录失败次数过多会暂时限速，稍后重试 |
 | 管理台主机或连接指标不可用 | `docker compose --profile admin logs sysmon`、API 日志、`monitor` 卷是否存在 | 停止 `sysmon` 或 API 时对应区块显示不可用，其余页面仍可使用；确认 `sysmon` 以管理员启动的 profile 运行且没有挂载 Docker Socket。在线用户与流量区块不可用时，确认管理台与 API 共用 `monitor` 卷、API 为包含流量统计的新镜像；累计传输量在 API 容器重建或进程重启后归零属于预期行为。不要用放宽权限到宿主机根目录的方式修复 |
@@ -475,5 +517,6 @@ docker compose ps
 docker compose config --services
 docker compose logs --tail=200 api
 docker compose logs --tail=200 caddy
+docker compose logs --tail=200 backup
 curl -fsS https://anglaoworkshop.xyz:35338/healthz
 ```

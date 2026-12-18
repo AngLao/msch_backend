@@ -18,6 +18,28 @@ services:
     networks:
       - internal
 
+  backup:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    entrypoint: ["/bin/sh", "/usr/local/bin/backup-db.sh"]
+    environment:
+      PGHOST: db
+      PGPORT: "5432"
+      PGDATABASE: moshang
+      PGUSER: moshang
+      PGPASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      BACKUP_DIR: /backups
+      BACKUP_INTERVAL_SECONDS: "43200"
+      BACKUP_KEEP: "3"
+    volumes:
+      - ./scripts/backup-db.sh:/usr/local/bin/backup-db.sh:ro
+      - backups:/backups
+    depends_on:
+      db:
+        condition: service_healthy
+    networks:
+      - internal
+
   api:
     build: .
     restart: unless-stopped
@@ -140,6 +162,7 @@ services:
 
 volumes:
   pgdata:
+  backups:
   static:
   monitor:
   caddy_data:
