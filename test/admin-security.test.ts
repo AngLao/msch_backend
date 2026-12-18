@@ -141,6 +141,16 @@ test('管理台前端不硬编码已删除的用户字段与旧表名', () => {
   for (const content of [html, script]) {
     assert.doesNotMatch(content, forbidden);
   }
+  for (const endpoint of [
+    '/admin/api/overview',
+    '/admin/api/sessions',
+    '/admin/api/users',
+    '/admin/api/data-flow',
+  ]) {
+    assert.ok(script.includes(endpoint), `管理台前端未调用 ${endpoint}`);
+  }
+  assert.match(html, /对局与账本/);
+  assert.match(html, /数据流/);
 });
 
 test('只读 Unix Socket 只提供聚合指标并可正常关闭清理', { skip: process.platform === 'win32' }, async () => {
@@ -639,6 +649,37 @@ test('管理接口拒绝跨站来源、缺少 CSRF 的修改和无会话访问',
       headers: { host: '127.0.0.1:9443' },
     });
     assert.equal(unauthorizedLogs.statusCode, 401);
+
+    for (const url of [
+      '/admin/api/overview',
+      '/admin/api/sessions',
+      '/admin/api/sessions/abc',
+      '/admin/api/users',
+      '/admin/api/users/u1',
+      '/admin/api/data-flow',
+    ]) {
+      const guarded = await app.inject({
+        method: 'GET',
+        url,
+        headers: { host: '127.0.0.1:9443' },
+      });
+      assert.equal(guarded.statusCode, 401, url);
+    }
+
+    const httpsLogin = await app.inject({
+      method: 'POST',
+      url: '/admin/api/login',
+      headers: {
+        host: 'anglaoworkshop.xyz:35338',
+        origin: 'https://anglaoworkshop.xyz:35338',
+        'x-forwarded-proto': 'https',
+      },
+      payload: { username: 'admin', password: 'correct horse battery staple' },
+    });
+    assert.equal(httpsLogin.statusCode, 200);
+    const httpsCookie = httpsLogin.headers['set-cookie'];
+    assert.equal(typeof httpsCookie, 'string');
+    assert.match(String(httpsCookie), /(?:^|;\s*)Secure(?:;|$)/i);
 
     const session = await app.inject({
       method: 'GET',

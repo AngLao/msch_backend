@@ -60,7 +60,7 @@ services:
       TTS_VOICE_VERSION: ${TTS_VOICE_VERSION:-edge-1}
       TTS_TIMEOUT_MS: ${TTS_TIMEOUT_MS:-60000}
       FFMPEG_PATH: ${FFMPEG_PATH:-ffmpeg}
-      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-https://anglaoworkshop.xyz}
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-https://anglaoworkshop.xyz:35338}
       STATIC_DIR: /data/static
       API_METRICS_SOCKET: /data/monitor/api.sock
     volumes:
@@ -120,8 +120,6 @@ services:
       interval: 10s
       timeout: 5s
       retries: 10
-    ports:
-      - "127.0.0.1:${ADMIN_LOCAL_PORT:-9443}:3200"
     networks:
       - internal
 
@@ -157,8 +155,6 @@ services:
     depends_on:
       api:
         condition: service_healthy
-    ports:
-      - "443:443"
     networks:
       - internal
 

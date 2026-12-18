@@ -8,6 +8,7 @@ import type { AdminConfig } from './config.js';
 import { collectConnectionLogs } from './connection-logs.js';
 import { DatabaseBrowser } from './database-browser.js';
 import { AdminHttpError } from './errors.js';
+import { DomainExplorer } from './explorer.js';
 import { collectMetrics } from './metrics.js';
 import { constantTimeEqual, verifyPassword } from './password.js';
 import { csrfMatches, SessionStore } from './session.js';
@@ -72,12 +73,18 @@ function cookieValue(header: string | undefined, name: string): string | null {
   return null;
 }
 
-function sessionCookie(token: string): string {
-  return `${SESSION_COOKIE}=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=28800`;
+function isHttpsRequest(request: FastifyRequest): boolean {
+  const forwarded = request.headers['x-forwarded-proto'];
+  const first = (Array.isArray(forwarded) ? forwarded[0] : forwarded)?.split(',')[0]?.trim();
+  return first?.toLowerCase() === 'https' || request.protocol === 'https';
 }
 
-function clearedSessionCookie(): string {
-  return `${SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0`;
+function sessionCookie(token: string, secure: boolean): string {
+  return `${SESSION_COOKIE}=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=28800${secure ? '; Secure' : ''}`;
+}
+
+function clearedSessionCookie(secure: boolean): string {
+  return `${SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0${secure ? '; Secure' : ''}`;
 }
 
 function sessionOf(request: FastifyRequest, sessions: SessionStore) {
@@ -93,6 +100,38 @@ function requireCsrf(request: FastifyRequest, csrfToken: string): void {
   if (typeof provided !== 'string' || !csrfMatches(csrfToken, provided)) {
     throw new AdminHttpError(403, 'CSRF_FAILED', '请求校验失败，请刷新页面后重试');
   }
+}
+
+function queryText(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
+function queryInteger(
+  value: unknown,
+  name: string,
+  min: number,
+  max: number,
+): number | undefined {
+  const text = queryText(value);
+  if (text === undefined) return undefined;
+  if (!/^[0-9]{1,6}$/.test(text)) {
+    throw new AdminHttpError(422, 'INVALID_QUERY', `${name} 必须是整数`);
+  }
+  const parsed = Number(text);
+  if (!Number.isInteger(parsed) || parsed < min || parsed > max) {
+    throw new AdminHttpError(422, 'INVALID_QUERY', `${name} 超出允许范围`);
+  }
+  return parsed;
+}
+
+function queryBoolean(value: unknown, fallback: boolean): boolean {
+  const text = queryText(value);
+  if (text === undefined) return fallback;
+  if (text === '1' || text.toLowerCase() === 'true') return true;
+  if (text === '0' || text.toLowerCase() === 'false') return false;
+  throw new AdminHttpError(422, 'INVALID_QUERY', '布尔参数格式无效');
 }
 
 function sameOrigin(request: FastifyRequest): void {
@@ -198,6 +237,7 @@ export function buildAdminApp(options: AdminAppOptions): FastifyInstance {
   const sessions = options.sessions ?? new SessionStore(now);
   const limiter = new LoginLimiter(now);
   const browser = new DatabaseBrowser(pool, config.dbWrites);
+  const explorer = new DomainExplorer(pool);
   const voiceCache = new VoiceCacheInspector(config, pool);
 
   app.addHook('onSend', async (_request, reply, payload) => {
@@ -276,7 +316,7 @@ export function buildAdminApp(options: AdminAppOptions): FastifyInstance {
     limiter.recordSuccess(limiterKey);
     const created = sessions.create(config.username);
     request.log.info('admin login succeeded');
-    reply.header('set-cookie', sessionCookie(created.token));
+    reply.header('set-cookie', sessionCookie(created.token, isHttpsRequest(request)));
     return {
       username: created.session.username,
       csrfToken: created.session.csrfToken,
@@ -297,8 +337,52 @@ export function buildAdminApp(options: AdminAppOptions): FastifyInstance {
     const { token, session } = sessionOf(request, sessions);
     requireCsrf(request, session.csrfToken);
     sessions.destroy(token);
-    reply.header('set-cookie', clearedSessionCookie());
+    reply.header('set-cookie', clearedSessionCookie(isHttpsRequest(request)));
     return { ok: true };
+  });
+
+  app.get('/admin/api/overview', async (request) => {
+    sessionOf(request, sessions);
+    return explorer.overview();
+  });
+
+  app.get('/admin/api/sessions', async (request) => {
+    sessionOf(request, sessions);
+    const query = request.query as Record<string, unknown>;
+    return explorer.listSessions({
+      roomNo: queryInteger(query.roomNo, 'roomNo', 1, 32767),
+      userId: queryText(query.userId),
+      search: queryText(query.search),
+      beforeCompletionSeq: queryText(query.beforeCompletionSeq),
+      limit: queryInteger(query.limit, 'limit', 1, 100),
+    });
+  });
+
+  app.get<{ Params: { id: string } }>('/admin/api/sessions/:id', async (request) => {
+    sessionOf(request, sessions);
+    return explorer.getSession(request.params.id);
+  });
+
+  app.get('/admin/api/users', async (request) => {
+    sessionOf(request, sessions);
+    const query = request.query as Record<string, unknown>;
+    return explorer.listUsers({
+      search: queryText(query.search),
+      includeDeleted: queryBoolean(query.includeDeleted, true),
+      limit: queryInteger(query.limit, 'limit', 1, 100),
+      offset: queryInteger(query.offset, 'offset', 0, 10_000),
+    });
+  });
+
+  app.get<{ Params: { id: string } }>('/admin/api/users/:id', async (request) => {
+    sessionOf(request, sessions);
+    return explorer.getUser(request.params.id);
+  });
+
+  app.get('/admin/api/data-flow', async (request) => {
+    sessionOf(request, sessions);
+    const query = request.query as Record<string, unknown>;
+    return explorer.dataFlow(queryInteger(query.limit, 'limit', 1, 200));
   });
 
   app.get('/admin/api/metrics', async (request) => {

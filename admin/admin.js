@@ -12,11 +12,49 @@ let csrfToken = '';
 let currentUsername = '';
 let capabilities = { dbWrites: false };
 let pollTimer = null;
+let sessionDetailSeq = 0;
+let userDetailSeq = 0;
 
 const state = {
   activeTab: 'overview',
   overviewLoading: false,
   lastMetricsAt: '',
+  overviewData: null,
+  sessions: {
+    loading: false,
+    detailLoading: false,
+    rooms: [],
+    active: [],
+    history: [],
+    filters: { roomNo: '', userId: '', search: '', limit: 20 },
+    nextBeforeCompletionSeq: null,
+    hasMore: false,
+    selectedId: null,
+    detail: null,
+    updatedAt: '',
+    error: '',
+  },
+  users: {
+    loading: false,
+    detailLoading: false,
+    items: [],
+    total: 0,
+    limit: 25,
+    offset: 0,
+    hasMore: false,
+    search: '',
+    includeDeleted: true,
+    selectedId: null,
+    detail: null,
+    updatedAt: '',
+    error: '',
+  },
+  flow: {
+    loading: false,
+    data: null,
+    updatedAt: '',
+    error: '',
+  },
   tables: [],
   tableFilter: '',
   selectedTable: null,
@@ -184,6 +222,42 @@ function clearSensitiveView() {
     keyword: '',
     error: '',
   };
+  state.overviewData = null;
+  state.sessions = {
+    loading: false,
+    detailLoading: false,
+    rooms: [],
+    active: [],
+    history: [],
+    filters: { roomNo: '', userId: '', search: '', limit: 20 },
+    nextBeforeCompletionSeq: null,
+    hasMore: false,
+    selectedId: null,
+    detail: null,
+    updatedAt: '',
+    error: '',
+  };
+  state.users = {
+    loading: false,
+    detailLoading: false,
+    items: [],
+    total: 0,
+    limit: 25,
+    offset: 0,
+    hasMore: false,
+    search: '',
+    includeDeleted: true,
+    selectedId: null,
+    detail: null,
+    updatedAt: '',
+    error: '',
+  };
+  state.flow = {
+    loading: false,
+    data: null,
+    updatedAt: '',
+    error: '',
+  };
   for (const id of [
     'rows-head',
     'rows-body',
@@ -193,6 +267,22 @@ function clearSensitiveView() {
     'edit-fields',
     'online-users-table',
     'logs-body',
+    'rooms-table',
+    'sessions-active-body',
+    'sessions-history-body',
+    'detail-members-body',
+    'detail-events-body',
+    'detail-feed-body',
+    'detail-visibility-body',
+    'detail-outbox-body',
+    'users-body',
+    'user-voice-body',
+    'user-sessions-body',
+    'user-feed-body',
+    'flow-outbox-body',
+    'flow-feed-body',
+    'flow-visibility-body',
+    'flow-events-body',
   ]) {
     $(id)?.replaceChildren();
   }
@@ -212,9 +302,113 @@ function clearSensitiveView() {
     'cache-free',
     'logs-updated',
     'logs-summary',
+    'overview-updated',
+    'data-detail',
+    'sessions-updated',
+    'sessions-active-summary',
+    'sessions-history-summary',
+    'session-detail-title',
+    'session-detail-meta',
+    'sessions-error',
+    'users-updated',
+    'users-page-info',
+    'users-error',
+    'user-detail-title',
+    'user-detail-meta',
+    'user-detail-error',
+    'flow-updated',
+    'flow-error',
+    'stat-active-sessions',
+    'stat-active-rooms',
+    'stat-ended-sessions',
+    'stat-users-active',
+    'stat-users-total',
+    'stat-admin-users',
+    'stat-rooms-enabled',
+    'stat-rooms-total',
+    'stat-score-events',
+    'stat-feed-events',
+    'stat-outbox-pending',
+    'stat-outbox-detail',
+    'stat-outbox-failed',
+    'stat-outbox-total',
+    'stat-hidden-visibility',
+    'stat-visibility-total',
+    'stat-voice-ready',
+    'stat-voice-failed',
+    'stat-schema-version',
+    'stat-schema-applied',
+    'detail-revision',
+    'detail-completion-seq',
+    'detail-event-count',
+    'detail-give-refund',
+    'detail-unrefunded-give',
+    'detail-participants',
+    'detail-taiban',
+    'detail-member-count',
+    'user-total-num',
+    'user-total-score',
+    'user-active-sessions',
+    'user-last-played',
+    'user-voice-summary',
+    'user-voice-bytes',
+    'user-created',
+    'user-updated',
+    'user-version',
+    'user-deleted-at',
+    'flow-last-completion-seq',
+    'flow-last-event-seq',
+    'flow-latest-completion-seq',
+    'flow-latest-event-seq',
+    'flow-feed-total',
+    'flow-visibility-total',
+    'flow-outbox-total',
+    'flow-outbox-delivered',
+    'flow-outbox-pending',
+    'flow-outbox-failed',
+    'flow-score-events-total',
   ]) {
     setText(id, '');
   }
+  for (const id of [
+    'data-state',
+    'flow-state',
+    'session-detail-state',
+    'user-detail-role',
+  ]) {
+    setBadge(id, '', '');
+  }
+  $('session-detail').hidden = true;
+  $('user-detail').hidden = true;
+  $('sessions-active-empty').hidden = true;
+  $('sessions-history-empty').hidden = true;
+  $('rooms-empty').hidden = true;
+  $('users-empty').hidden = true;
+  $('detail-members-empty').hidden = true;
+  $('detail-events-empty').hidden = true;
+  $('detail-feed-empty').hidden = true;
+  $('detail-visibility-empty').hidden = true;
+  $('detail-outbox-empty').hidden = true;
+  $('user-voice-empty').hidden = true;
+  $('user-sessions-empty').hidden = true;
+  $('user-feed-empty').hidden = true;
+  $('flow-outbox-empty').hidden = true;
+  $('flow-feed-empty').hidden = true;
+  $('flow-visibility-empty').hidden = true;
+  $('flow-events-empty').hidden = true;
+  $('sessions-more').hidden = true;
+  $('session-detail-error').hidden = true;
+  $('user-detail-error').hidden = true;
+  $('sessions-error').hidden = true;
+  $('users-error').hidden = true;
+  $('flow-error').hidden = true;
+  if ($('sessions-room')) $('sessions-room').value = '';
+  if ($('sessions-user')) $('sessions-user').value = '';
+  if ($('sessions-search')) $('sessions-search').value = '';
+  if ($('sessions-limit')) $('sessions-limit').value = '20';
+  if ($('users-search')) $('users-search').value = '';
+  if ($('users-include-deleted')) $('users-include-deleted').checked = true;
+  if ($('users-page-size')) $('users-page-size').value = '25';
   $('db-content').hidden = true;
   $('db-empty').hidden = false;
   $('table-search').value = '';
@@ -248,6 +442,7 @@ function enterApp(session) {
 function clearOverviewData() {
   state.history = { cpu: [], rx: [], tx: [] };
   state.lastMetricsAt = '';
+  state.overviewData = null;
   for (const id of [
     'load-one',
     'load-five',
@@ -280,17 +475,41 @@ function clearOverviewData() {
     'online-traffic-current-detail',
     'online-traffic-total',
     'online-traffic-total-detail',
+    'overview-updated',
+    'data-detail',
+    'stat-active-sessions',
+    'stat-active-rooms',
+    'stat-ended-sessions',
+    'stat-users-active',
+    'stat-users-total',
+    'stat-admin-users',
+    'stat-rooms-enabled',
+    'stat-rooms-total',
+    'stat-score-events',
+    'stat-feed-events',
+    'stat-outbox-pending',
+    'stat-outbox-detail',
+    'stat-outbox-failed',
+    'stat-outbox-total',
+    'stat-hidden-visibility',
+    'stat-visibility-total',
+    'stat-voice-ready',
+    'stat-voice-failed',
+    'stat-schema-version',
+    'stat-schema-applied',
   ]) {
     setText(id, '—');
   }
+  $('rooms-table')?.replaceChildren();
+  $('rooms-empty').hidden = true;
   $('online-users-table')?.replaceChildren();
   $('online-users-empty').hidden = true;
-  for (const id of ['host-state', 'network-state', 'api-state', 'pg-state', 'online-state', 'cache-state']) {
+  for (const id of ['host-state', 'network-state', 'api-state', 'pg-state', 'online-state', 'cache-state', 'data-state']) {
     setBadge(id, '读取中', '');
   }
   $('cpu-bar').style.width = '0%';
   $('cpu-bar-label').textContent = '—';
-  $('metrics-updated').textContent = '';
+  $('overview-updated').textContent = '';
   drawChart($('cpu-chart'), []);
   drawChart($('network-chart'), []);
 }
@@ -300,7 +519,7 @@ function switchTab(tab) {
   for (const button of document.querySelectorAll('.tab')) {
     button.classList.toggle('is-active', button.dataset.tab === tab);
   }
-  for (const name of ['overview', 'logs', 'database', 'audit']) {
+  for (const name of ['overview', 'sessions', 'users', 'flow', 'logs', 'database', 'audit']) {
     $(`tab-${name}`).hidden = name !== tab;
   }
   showError('global-error', '');
@@ -321,11 +540,20 @@ function switchTab(tab) {
     void loadAudit();
   } else if (tab === 'logs') {
     void loadLogs();
+  } else if (tab === 'sessions') {
+    void loadSessions();
+  } else if (tab === 'users') {
+    void loadUsers();
+  } else if (tab === 'flow') {
+    void loadFlow();
   }
 }
 
 function loadCurrentTab() {
   if (state.activeTab === 'overview') void loadOverview();
+  else if (state.activeTab === 'sessions') void loadSessions();
+  else if (state.activeTab === 'users') void loadUsers();
+  else if (state.activeTab === 'flow') void loadFlow();
   else if (state.activeTab === 'logs') void loadLogs();
   else if (state.activeTab === 'database') void loadTables(true);
   else void loadAudit();
@@ -336,9 +564,10 @@ async function loadOverview() {
   state.overviewLoading = true;
   const requestToken = csrfToken;
   try {
-    const [metricsResult, cacheResult] = await Promise.allSettled([
+    const [metricsResult, cacheResult, dataResult] = await Promise.allSettled([
       api('/admin/api/metrics'),
       api('/admin/api/voice-cache'),
+      api('/admin/api/overview'),
     ]);
     if (csrfToken !== requestToken || !requestToken) return;
     if (metricsResult.status === 'fulfilled') {
@@ -359,6 +588,13 @@ async function loadOverview() {
     } else if (cacheResult.reason instanceof ApiFailure && cacheResult.reason.status !== 401) {
       setBadge('cache-state', '不可用', 'error');
       setText('cache-detail', cacheResult.reason.message);
+    }
+    if (dataResult.status === 'fulfilled') {
+      renderDataOverview(dataResult.value);
+    } else if (dataResult.reason instanceof ApiFailure && dataResult.reason.status !== 401) {
+      setBadge('data-state', '不可用', 'error');
+      setText('data-detail', dataResult.reason.message);
+      showError('global-error', dataResult.reason.message);
     }
   } finally {
     state.overviewLoading = false;
@@ -476,7 +712,7 @@ function renderMetrics(metrics) {
     pushHistory(state.history.rx, network ? network.rxBytesPerSec : null);
     pushHistory(state.history.tx, network ? network.txBytesPerSec : null);
   }
-  setText('metrics-updated', `更新于 ${formatTime(metrics.capturedAt)}`);
+  setText('overview-updated', `指标更新于 ${formatTime(metrics.capturedAt)}`);
   if (state.activeTab === 'overview' && document.visibilityState === 'visible') {
     drawChart($('cpu-chart'), [
       { values: state.history.cpu, color: '#176b5b' },
@@ -635,6 +871,904 @@ function renderVoiceCache(cache) {
     }
     body.append(tr);
   }
+}
+
+const memberKindLabels = {
+  player: '玩家',
+  onlooker: '旁观',
+  taiban: '台板',
+  virtual: '虚拟',
+};
+
+const memberStateLabels = {
+  active: '在座',
+  left: '已离桌',
+  kicked: '被踢',
+};
+
+const sessionStatusLabels = { 1: '进行中', 2: '已结束' };
+const eventKindLabels = { give: '给分', refund: '退分' };
+const feedTypeLabels = {
+  game_completed: '对局完成',
+  history_hidden: '隐藏历史',
+  history_restored: '恢复历史',
+};
+const outboxStatusLabels = {
+  pending: { text: '待投递', kind: 'warn' },
+  locked: { text: '投递中', kind: 'warn' },
+  delivered: { text: '已投递', kind: 'ok' },
+  failed: { text: '失败', kind: 'error' },
+};
+const roleLabels = { user: '普通用户', admin: '管理员' };
+
+function td(text, className) {
+  const cell = document.createElement('td');
+  if (className) cell.className = className;
+  cell.textContent = text === null || text === undefined || text === '' ? '—' : String(text);
+  return cell;
+}
+
+function tdSub(main, sub) {
+  const cell = document.createElement('td');
+  const primary = document.createElement('div');
+  primary.textContent = main === null || main === undefined || main === '' ? '—' : String(main);
+  cell.append(primary);
+  if (sub !== null && sub !== undefined && sub !== '') {
+    const secondary = document.createElement('small');
+    secondary.className = 'cell-sub';
+    secondary.textContent = String(sub);
+    cell.append(secondary);
+  }
+  return cell;
+}
+
+function badgeElement(text, kind) {
+  const badge = document.createElement('span');
+  badge.className = `badge${kind ? ` ${kind}` : ''}`;
+  badge.textContent = text;
+  return badge;
+}
+
+function tdBadge(text, kind) {
+  const cell = document.createElement('td');
+  cell.append(badgeElement(text, kind));
+  return cell;
+}
+
+function tdJson(value) {
+  const cell = document.createElement('td');
+  cell.className = 'cell-payload';
+  if (value === null || value === undefined) {
+    cell.textContent = '—';
+    return cell;
+  }
+  let text;
+  try {
+    text = JSON.stringify(value, null, 2);
+  } catch {
+    text = String(value);
+  }
+  const details = document.createElement('details');
+  const summary = document.createElement('summary');
+  summary.textContent = '展开 JSON';
+  const pre = document.createElement('pre');
+  pre.textContent = text;
+  details.append(summary, pre);
+  cell.append(details);
+  return cell;
+}
+
+function actionCell(label, handler, title) {
+  const cell = document.createElement('td');
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'button row-action';
+  button.textContent = label;
+  if (title) button.title = title;
+  button.addEventListener('click', handler);
+  cell.append(button);
+  return cell;
+}
+
+function buttonTab(label, handler, title) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'link-button';
+  button.textContent = label;
+  if (title) button.title = title;
+  button.addEventListener('click', handler);
+  return button;
+}
+
+function sessionButtonCell(sessionId, sessionName) {
+  const cell = document.createElement('td');
+  cell.append(
+    buttonTab(sessionName || sessionId, () => openSession(sessionId), `打开对局 ${sessionId}`),
+  );
+  if (sessionName) {
+    const small = document.createElement('small');
+    small.className = 'cell-sub';
+    small.textContent = sessionId;
+    cell.append(small);
+  }
+  return cell;
+}
+
+function userLabelCell(nickname, userId) {
+  if (!userId) return td('—');
+  return tdSub(nickname || userId, nickname ? userId : '');
+}
+
+function formatSigned(value) {
+  if (value === null || value === undefined || !Number.isFinite(value)) return '—';
+  return value > 0 ? `+${value}` : String(value);
+}
+
+function formatDurationRange(startIso, endIso) {
+  if (!startIso || !endIso) return '—';
+  const start = Date.parse(startIso);
+  const end = Date.parse(endIso);
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) return '—';
+  const seconds = Math.floor((end - start) / 1000);
+  return formatDuration(seconds);
+}
+
+function setEmptyState(id, isEmpty, text) {
+  const node = $(id);
+  if (!node) return;
+  node.hidden = !isEmpty;
+  if (isEmpty && text) node.textContent = text;
+}
+
+function openSession(sessionId) {
+  if (!sessionId) return;
+  if (state.activeTab !== 'sessions') switchTab('sessions');
+  selectSession(sessionId);
+}
+
+function openUser(userId) {
+  if (!userId) return;
+  if (state.activeTab !== 'users') switchTab('users');
+  selectUser(userId);
+}
+
+function renderDataOverview(data) {
+  state.overviewData = data;
+  const counts = data.counts;
+  setBadge('data-state', '正常', 'ok');
+  setText('stat-active-sessions', `${counts.sessionsActive} 场`);
+  const activeRoomCount = data.rooms.filter((room) => room.active).length;
+  setText('stat-active-rooms', `${activeRoomCount} 个房间进行中`);
+  setText('stat-ended-sessions', `${counts.sessionsEnded} 场`);
+  setText('stat-users-active', `${counts.usersActive} 人`);
+  setText(
+    'stat-users-total',
+    `已注销 ${Math.max(0, counts.usersTotal - counts.usersActive)} · 总计 ${counts.usersTotal}`,
+  );
+  setText('stat-admin-users', `${counts.adminUsers} 人`);
+  setText('stat-rooms-enabled', `${counts.roomsEnabled} 个`);
+  setText('stat-rooms-total', `全部 ${counts.roomsTotal} 个`);
+  setText('stat-score-events', `${counts.scoreEventsTotal} 条`);
+  setText('stat-feed-events', `${counts.feedEventsTotal} 条`);
+  setText('stat-outbox-pending', `${counts.outboxPending} 条`);
+  setText('stat-outbox-detail', `已投递 ${counts.outboxDelivered} · 失败 ${counts.outboxFailed}`);
+  setText('stat-outbox-failed', `${counts.outboxFailed} 条`);
+  setText('stat-outbox-total', `总计 ${counts.outboxTotal} 条`);
+  setText('stat-hidden-visibility', `${counts.visibilityHidden} 条`);
+  setText('stat-visibility-total', `可见性总计 ${counts.visibilityTotal} 条`);
+  setText('stat-voice-ready', `${counts.voiceReady} 条`);
+  setText('stat-voice-failed', `失败 ${counts.voiceFailed} 条`);
+  setText('stat-schema-version', data.schema ? `v${data.schema.version}` : '—');
+  setText(
+    'stat-schema-applied',
+    data.schema ? `应用 ${formatDateTime(data.schema.appliedAt)}` : 'schema_meta 缺失',
+  );
+  const detailParts = [
+    `stream lastCompletionSeq=${data.stream.lastCompletionSeq}`,
+    `lastEventSeq=${data.stream.lastEventSeq}`,
+  ];
+  if (data.stream.latestCompletionSeq !== null) {
+    detailParts.push(`最新 completionSeq=${data.stream.latestCompletionSeq}`);
+  }
+  if (data.stream.latestEventSeq !== null) {
+    detailParts.push(`最新 eventSeq=${data.stream.latestEventSeq}`);
+  }
+  if (data.schema) detailParts.push(`校验和 ${data.schema.checksum.slice(0, 16)}…`);
+  setText('data-detail', detailParts.join(' · '));
+  setText('overview-updated', `业务数据更新于 ${formatTime(data.capturedAt)}`);
+
+  const body = $('rooms-table');
+  body.replaceChildren();
+  for (const room of data.rooms) {
+    const tr = document.createElement('tr');
+    tr.append(tdSub(`${room.roomNo} 号桌`, room.label));
+    const enabledCell = document.createElement('td');
+    enabledCell.append(
+      badgeElement(room.enabled ? '启用' : '停用', room.enabled ? 'ok' : 'warn'),
+    );
+    tr.append(enabledCell);
+    if (room.active) {
+      tr.append(tdSub(room.active.gameName, room.active.gameId));
+      tr.append(tdSub(room.active.masterNickname, room.active.masterId));
+      tr.append(td(room.active.revision, 'mono'));
+      tr.append(
+        tdSub(
+          `${room.active.activeMemberCount} 在座`,
+          `成员 ${room.active.memberCount} · 参与 ${room.active.participantCount}`,
+        ),
+      );
+      tr.append(td(String(room.active.eventCount)));
+      tr.append(td(formatDateTime(room.active.startedAt)));
+      tr.append(
+        actionCell('查看对局', () => openSession(room.active.gameId), room.active.gameId),
+      );
+    } else {
+      tr.append(td('空闲'));
+      tr.append(td('—'));
+      tr.append(td('—'));
+      tr.append(td('—'));
+      tr.append(td('—'));
+      tr.append(td('—'));
+      tr.append(td('—'));
+      tr.append(td('—'));
+    }
+    body.append(tr);
+  }
+  setEmptyState('rooms-empty', data.rooms.length === 0, '暂无房间数据');
+}
+
+function renderRoomOptions() {
+  const select = $('sessions-room');
+  if (!select) return;
+  const current = state.sessions.filters.roomNo;
+  select.replaceChildren();
+  const all = document.createElement('option');
+  all.value = '';
+  all.textContent = '全部房间';
+  select.append(all);
+  for (const room of state.sessions.rooms) {
+    const option = document.createElement('option');
+    option.value = String(room.roomNo);
+    option.textContent = `${room.roomNo} 号桌 · ${room.label}${room.enabled ? '' : '（停用）'}`;
+    select.append(option);
+  }
+  select.value = current;
+  if (select.value !== current) select.value = '';
+}
+
+function statusBadgeCell(status) {
+  const label = sessionStatusLabels[status] || String(status);
+  return tdBadge(label, status === 1 ? 'ok' : '');
+}
+
+function sessionMembersSummary(members) {
+  if (!Array.isArray(members) || members.length === 0) return '—';
+  return members
+    .map(
+      (member) =>
+        `${member.name}（${memberKindLabels[member.kind] || member.kind}·${
+          memberStateLabels[member.state] || member.state
+        }·${formatSigned(member.score)}）`,
+    )
+    .join('、');
+}
+
+function renderSessions() {
+  const sessions = state.sessions;
+  setText(
+    'sessions-updated',
+    sessions.updatedAt ? `更新于 ${formatTime(sessions.updatedAt)}` : '',
+  );
+  const activeBody = $('sessions-active-body');
+  activeBody.replaceChildren();
+  for (const session of sessions.active) {
+    const tr = document.createElement('tr');
+    tr.append(tdSub(`${session.roomNo} 号桌`, session.roomLabel));
+    tr.append(td(session.gameId, 'mono'));
+    tr.append(td(session.gameName));
+    tr.append(statusBadgeCell(session.status));
+    tr.append(tdSub(session.masterNickname, session.masterId));
+    tr.append(td(session.revision, 'mono'));
+    tr.append(
+      tdSub(
+        `${session.activeMemberCount} 在座`,
+        `成员 ${session.memberCount} · 参与 ${session.participantCount}`,
+      ),
+    );
+    tr.append(td(String(session.eventCount)));
+    tr.append(td(formatDateTime(session.startedAt)));
+    tr.append(actionCell('查看', () => selectSession(session.gameId), session.gameId));
+    activeBody.append(tr);
+  }
+  setEmptyState('sessions-active-empty', sessions.active.length === 0, '当前没有进行中的对局');
+  setText('sessions-active-summary', `${sessions.active.length} 场`);
+
+  const historyBody = $('sessions-history-body');
+  historyBody.replaceChildren();
+  for (const session of sessions.history) {
+    const tr = document.createElement('tr');
+    tr.append(td(session.completionSeq, 'mono'));
+    tr.append(tdSub(`${session.roomNo} 号桌`, session.roomLabel));
+    tr.append(td(session.gameId, 'mono'));
+    tr.append(td(session.gameName));
+    tr.append(tdSub(session.masterNickname, session.masterId));
+    tr.append(td(String(session.participantCount)));
+    tr.append(td(String(session.eventCount)));
+    tr.append(td(session.revision, 'mono'));
+    tr.append(td(formatDateTime(session.startedAt)));
+    tr.append(
+      tdSub(
+        formatDateTime(session.endedAt),
+        formatDurationRange(session.startedAt, session.endedAt),
+      ),
+    );
+    const memberCell = td(sessionMembersSummary(session.members), 'cell-wrap');
+    tr.append(memberCell);
+    tr.append(actionCell('查看', () => selectSession(session.gameId), session.gameId));
+    historyBody.append(tr);
+  }
+  setEmptyState(
+    'sessions-history-empty',
+    sessions.history.length === 0,
+    '没有匹配的历史对局',
+  );
+  setText(
+    'sessions-history-summary',
+    `显示 ${sessions.history.length} 条${sessions.hasMore ? '（还有更多）' : ''}`,
+  );
+  $('sessions-more').hidden = !sessions.hasMore;
+}
+
+async function loadSessions(append = false) {
+  if (state.sessions.loading) return;
+  if (append && !state.sessions.nextBeforeCompletionSeq) return;
+  state.sessions.loading = true;
+  const requestToken = csrfToken;
+  const filters = state.sessions.filters;
+  const params = new URLSearchParams();
+  if (filters.roomNo) params.set('roomNo', filters.roomNo);
+  if (filters.userId.trim()) params.set('userId', filters.userId.trim());
+  if (filters.search.trim()) params.set('search', filters.search.trim());
+  params.set('limit', String(filters.limit));
+  if (append && state.sessions.nextBeforeCompletionSeq) {
+    params.set('beforeCompletionSeq', state.sessions.nextBeforeCompletionSeq);
+  }
+  try {
+    const result = await api(`/admin/api/sessions?${params.toString()}`);
+    if (csrfToken !== requestToken || !requestToken) return;
+    state.sessions.rooms = Array.isArray(result.rooms) ? result.rooms : [];
+    state.sessions.active = Array.isArray(result.active) ? result.active : [];
+    const history = result.history ?? { items: [], hasMore: false, nextBeforeCompletionSeq: null };
+    state.sessions.history = append
+      ? [...state.sessions.history, ...(history.items ?? [])]
+      : (history.items ?? []);
+    state.sessions.hasMore = Boolean(history.hasMore);
+    state.sessions.nextBeforeCompletionSeq = history.nextBeforeCompletionSeq ?? null;
+    state.sessions.updatedAt = result.capturedAt ?? '';
+    state.sessions.error = '';
+    showError('sessions-error', '');
+    renderRoomOptions();
+    renderSessions();
+    if (state.sessions.selectedId) {
+      void loadSessionDetail(state.sessions.selectedId, true);
+    }
+  } catch (error) {
+    if (csrfToken !== requestToken || !requestToken) return;
+    if (error instanceof ApiFailure && error.status !== 401) {
+      state.sessions.error = error.message;
+      showError('sessions-error', error.message);
+    }
+  } finally {
+    state.sessions.loading = false;
+  }
+}
+
+function selectSession(sessionId) {
+  state.sessions.selectedId = sessionId;
+  $('session-detail').hidden = false;
+  showError('session-detail-error', '');
+  void loadSessionDetail(sessionId);
+}
+
+async function loadSessionDetail(sessionId, quiet = false) {
+  const seq = ++sessionDetailSeq;
+  const requestToken = csrfToken;
+  state.sessions.detailLoading = true;
+  if (!quiet) {
+    $('session-detail-loading').hidden = false;
+    $('session-detail-content').hidden = true;
+  }
+  try {
+    const detail = await api(`/admin/api/sessions/${encodeURIComponent(sessionId)}`);
+    if (seq !== sessionDetailSeq || csrfToken !== requestToken || !requestToken) return;
+    state.sessions.detail = detail;
+    showError('session-detail-error', '');
+    renderSessionDetail(detail);
+  } catch (error) {
+    if (seq !== sessionDetailSeq || csrfToken !== requestToken || !requestToken) return;
+    if (error instanceof ApiFailure && error.status !== 401) {
+      showError('session-detail-error', error.message);
+      $('session-detail-content').hidden = false;
+    }
+  } finally {
+    if (seq === sessionDetailSeq) {
+      state.sessions.detailLoading = false;
+      $('session-detail-loading').hidden = true;
+      $('session-detail-content').hidden = false;
+    }
+  }
+}
+
+function eventRefundStatus(event) {
+  if (event.kind === 'refund') {
+    return event.refundOf ? `退分事件（原事件 ${event.refundOf}）` : '退分事件';
+  }
+  return event.refundedBy ? `已退分（退分事件 ${event.refundedBy}）` : '未退分';
+}
+
+function appendEventCells(tr, event, withSession) {
+  tr.append(td(event.eventId, 'mono'));
+  if (withSession) {
+    tr.append(sessionButtonCell(event.sessionId, event.sessionName));
+  }
+  tr.append(tdBadge(eventKindLabels[event.kind] || event.kind, event.kind === 'refund' ? 'warn' : 'ok'));
+  tr.append(td(formatDateTime(event.createdAt)));
+  tr.append(tdSub(event.fromName || event.fromMemberId, event.fromName ? event.fromMemberId : ''));
+  tr.append(tdSub(event.toName || event.toMemberId, event.toName ? event.toMemberId : ''));
+  tr.append(td(String(event.amount)));
+  tr.append(td(event.refundOf ?? '—', 'mono'));
+  tr.append(td(eventRefundStatus(event)));
+  tr.append(tdSub(event.actorNickname || event.actorUserId, event.actorNickname ? event.actorUserId : ''));
+  tr.append(td(event.opId, 'mono'));
+}
+
+function fillFeedTable(tbodyId, emptyId, items, mode) {
+  const body = $(tbodyId);
+  body.replaceChildren();
+  for (const event of items) {
+    const tr = document.createElement('tr');
+    tr.append(td(event.eventSeq, 'mono'));
+    tr.append(td(feedTypeLabels[event.eventType] || event.eventType));
+    if (mode !== 'user') {
+      tr.append(userLabelCell(event.nickname, event.userId));
+    }
+    if (mode !== 'session') {
+      tr.append(sessionButtonCell(event.sessionId, event.sessionName));
+    }
+    tr.append(td(String(event.schemaVersion)));
+    tr.append(td(formatDateTime(event.createdAt)));
+    tr.append(td(event.dedupeKey, 'mono'));
+    tr.append(tdJson(event.payload));
+    body.append(tr);
+  }
+  setEmptyState(emptyId, items.length === 0, '暂无个人事件');
+}
+
+function fillVisibilityTable(tbodyId, emptyId, items, withSession) {
+  const body = $(tbodyId);
+  body.replaceChildren();
+  for (const item of items) {
+    const tr = document.createElement('tr');
+    tr.append(userLabelCell(item.nickname, item.ownerUserId));
+    tr.append(td(item.ownerUserId, 'mono'));
+    if (withSession) {
+      tr.append(sessionButtonCell(item.sessionId, item.sessionName));
+      tr.append(td(item.roomLabel ? `${item.roomNo ?? ''} ${item.roomLabel}` : '—'));
+    }
+    tr.append(tdBadge(item.visible ? '可见' : '已隐藏', item.visible ? 'ok' : 'warn'));
+    tr.append(td(formatDateTime(item.hiddenAt)));
+    tr.append(td(formatDateTime(item.updatedAt)));
+    body.append(tr);
+  }
+  setEmptyState(emptyId, items.length === 0, '暂无可见性记录');
+}
+
+function fillOutboxTable(tbodyId, emptyId, items, withSession) {
+  const body = $(tbodyId);
+  body.replaceChildren();
+  for (const item of items) {
+    const tr = document.createElement('tr');
+    tr.append(td(item.id, 'mono'));
+    const status = outboxStatusLabels[item.status] || { text: item.status, kind: '' };
+    tr.append(tdBadge(status.text, status.kind));
+    tr.append(td(item.topic));
+    tr.append(userLabelCell(item.nickname, item.recipientUserId));
+    if (withSession) {
+      tr.append(sessionButtonCell(item.sessionId, item.sessionName));
+    }
+    tr.append(td(item.completionSeq, 'mono'));
+    tr.append(td(String(item.attempts)));
+    tr.append(td(formatDateTime(item.availableAt)));
+    tr.append(td(formatDateTime(item.lockedUntil)));
+    tr.append(td(formatDateTime(item.deliveredAt)));
+    tr.append(td(formatDateTime(item.failedAt)));
+    tr.append(td(item.lastError ?? '—', 'cell-log-message'));
+    tr.append(td(item.dedupeKey, 'mono'));
+    tr.append(tdJson(item.payload));
+    body.append(tr);
+  }
+  setEmptyState(emptyId, items.length === 0, '暂无 Outbox 消息');
+}
+
+function memberFlags(member) {
+  const flags = [];
+  if (member.isMaster) flags.push('房主');
+  if (member.isAdmin) flags.push('管理员');
+  if (member.isOnlooker) flags.push('旁观');
+  if (member.isTaiBan) flags.push('台板');
+  if (member.isVirtual) flags.push('虚拟');
+  if (member.isActive) flags.push('在座');
+  if (member.isParticipant) flags.push('参与者');
+  return flags.join(' · ') || '—';
+}
+
+function renderSessionDetail(detail) {
+  const session = detail.session;
+  $('session-detail').hidden = false;
+  setText('session-detail-title', `${session.gameName}`);
+  setText(
+    'session-detail-meta',
+    `${session.roomNo} 号桌 · ${session.roomLabel} · 对局 ID ${session.gameId} · 房主 ${session.masterNickname}（${session.masterId}） · 开始 ${formatDateTime(session.startedAt)}${session.endedAt ? ` · 结束 ${formatDateTime(session.endedAt)}` : ''}`,
+  );
+  setBadge(
+    'session-detail-state',
+    sessionStatusLabels[session.status] || String(session.status),
+    session.status === 1 ? 'ok' : '',
+  );
+  setText('detail-revision', session.revision);
+  setText('detail-completion-seq', session.completionSeq ?? '—');
+  setText('detail-event-count', `${detail.stats.giveCount + detail.stats.refundCount} 条`);
+  setText('detail-give-refund', `${detail.stats.giveCount} / ${detail.stats.refundCount}`);
+  setText('detail-unrefunded-give', `${detail.stats.unrefundedGiveCount} 条`);
+  setText(
+    'detail-participants',
+    `${session.participantCount} / ${session.activeMemberCount}`,
+  );
+  setText('detail-taiban', detail.stats.taiBanHadEvent ? '有' : '无');
+  setText('detail-member-count', `${session.memberCount} 行`);
+
+  const membersBody = $('detail-members-body');
+  membersBody.replaceChildren();
+  for (const member of session.members) {
+    const tr = document.createElement('tr');
+    tr.append(tdSub(member.name, member.memberId));
+    tr.append(td(member.memberId, 'mono'));
+    tr.append(td(member.userId ?? '—', 'mono'));
+    tr.append(td(memberKindLabels[member.kind] || member.kind));
+    tr.append(
+      tdBadge(
+        memberStateLabels[member.state] || member.state,
+        member.state === 'active' ? 'ok' : member.state === 'kicked' ? 'error' : 'warn',
+      ),
+    );
+    tr.append(td(formatSigned(member.score)));
+    tr.append(td(memberFlags(member), 'cell-wrap'));
+    tr.append(td(formatDateTime(member.joinedAt)));
+    tr.append(td(formatDateTime(member.leftAt)));
+    membersBody.append(tr);
+  }
+  setEmptyState('detail-members-empty', session.members.length === 0, '暂无成员');
+
+  const eventsBody = $('detail-events-body');
+  eventsBody.replaceChildren();
+  for (const event of detail.events) {
+    const tr = document.createElement('tr');
+    appendEventCells(tr, event, false);
+    eventsBody.append(tr);
+  }
+  setEmptyState('detail-events-empty', detail.events.length === 0, '暂无计分事件');
+
+  fillFeedTable('detail-feed-body', 'detail-feed-empty', detail.feedEvents, 'session');
+  fillVisibilityTable(
+    'detail-visibility-body',
+    'detail-visibility-empty',
+    detail.visibility,
+    false,
+  );
+  fillOutboxTable('detail-outbox-body', 'detail-outbox-empty', detail.outbox, false);
+}
+
+function updateUsersPagination() {
+  const users = state.users;
+  $('users-prev').disabled = users.loading || users.offset === 0;
+  $('users-next').disabled = users.loading || !users.hasMore;
+  const page = Math.floor(users.offset / users.limit) + 1;
+  setText(
+    'users-page-info',
+    `第 ${page} 页 · 本页 ${users.items.length} 人 · 共 ${users.total} 人`,
+  );
+}
+
+function renderUsers() {
+  const users = state.users;
+  setText('users-updated', users.updatedAt ? `更新于 ${formatTime(users.updatedAt)}` : '');
+  const body = $('users-body');
+  body.replaceChildren();
+  for (const user of users.items) {
+    const tr = document.createElement('tr');
+    tr.append(td(user.nickname));
+    tr.append(td(user.id, 'mono'));
+    tr.append(
+      tdBadge(roleLabels[user.role] || user.role, user.role === 'admin' ? 'warn' : ''),
+    );
+    tr.append(tdBadge(user.deletedAt ? '已注销' : '正常', user.deletedAt ? 'error' : 'ok'));
+    tr.append(td(String(user.totalNum)));
+    tr.append(td(formatSigned(user.totalScore)));
+    tr.append(td(String(user.activeSessions)));
+    tr.append(
+      tdSub(
+        `${user.voiceReady} / ${user.voiceFailed}`,
+        formatBytes(user.voiceBytes),
+      ),
+    );
+    tr.append(td(formatDateTime(user.lastPlayedAt)));
+    tr.append(td(formatDateTime(user.createdAt)));
+    const actionTd = document.createElement('td');
+    actionTd.className = 'cell-actions';
+    const viewButton = document.createElement('button');
+    viewButton.type = 'button';
+    viewButton.className = 'button row-action';
+    viewButton.textContent = '查看';
+    viewButton.addEventListener('click', () => selectUser(user.id));
+    actionTd.append(viewButton);
+    if (capabilities.dbWrites && !user.deletedAt) {
+      const editButton = document.createElement('button');
+      editButton.type = 'button';
+      editButton.className = 'button row-action';
+      editButton.textContent = '改名';
+      editButton.addEventListener('click', () =>
+        openNicknameEdit(user, async () => {
+          await loadUsers();
+          if (state.users.selectedId === user.id) await loadUserDetail(user.id, true);
+        }),
+      );
+      actionTd.append(editButton);
+    }
+    tr.append(actionTd);
+    body.append(tr);
+  }
+  setEmptyState('users-empty', users.items.length === 0, '没有匹配的用户');
+  updateUsersPagination();
+}
+
+async function loadUsers() {
+  if (state.users.loading) return;
+  state.users.loading = true;
+  const requestToken = csrfToken;
+  const params = new URLSearchParams({
+    limit: String(state.users.limit),
+    offset: String(state.users.offset),
+    includeDeleted: state.users.includeDeleted ? '1' : '0',
+  });
+  if (state.users.search.trim()) params.set('search', state.users.search.trim());
+  updateUsersPagination();
+  try {
+    const result = await api(`/admin/api/users?${params.toString()}`);
+    if (csrfToken !== requestToken || !requestToken) return;
+    state.users.items = Array.isArray(result.items) ? result.items : [];
+    state.users.total = Number.isFinite(result.total) ? result.total : state.users.items.length;
+    state.users.hasMore = Boolean(result.hasMore);
+    state.users.updatedAt = result.capturedAt ?? '';
+    state.users.error = '';
+    showError('users-error', '');
+    renderUsers();
+  } catch (error) {
+    if (csrfToken !== requestToken || !requestToken) return;
+    if (error instanceof ApiFailure && error.status !== 401) {
+      state.users.error = error.message;
+      showError('users-error', error.message);
+    }
+  } finally {
+    state.users.loading = false;
+    updateUsersPagination();
+  }
+}
+
+function selectUser(userId) {
+  state.users.selectedId = userId;
+  $('user-detail').hidden = false;
+  showError('user-detail-error', '');
+  void loadUserDetail(userId);
+}
+
+async function loadUserDetail(userId, quiet = false) {
+  const seq = ++userDetailSeq;
+  const requestToken = csrfToken;
+  state.users.detailLoading = true;
+  if (!quiet) {
+    $('user-detail-loading').hidden = false;
+    $('user-detail-content').hidden = true;
+  }
+  try {
+    const detail = await api(`/admin/api/users/${encodeURIComponent(userId)}`);
+    if (seq !== userDetailSeq || csrfToken !== requestToken || !requestToken) return;
+    state.users.detail = detail;
+    showError('user-detail-error', '');
+    renderUserDetail(detail);
+  } catch (error) {
+    if (seq !== userDetailSeq || csrfToken !== requestToken || !requestToken) return;
+    if (error instanceof ApiFailure && error.status !== 401) {
+      showError('user-detail-error', error.message);
+      $('user-detail-content').hidden = false;
+    }
+  } finally {
+    if (seq === userDetailSeq) {
+      state.users.detailLoading = false;
+      $('user-detail-loading').hidden = true;
+      $('user-detail-content').hidden = false;
+    }
+  }
+}
+
+function renderUserDetail(detail) {
+  const user = detail.user;
+  $('user-detail').hidden = false;
+  setText('user-detail-title', user.nickname);
+  setText(
+    'user-detail-meta',
+    `用户 ID ${user.id} · 创建 ${formatDateTime(user.createdAt)} · 更新 ${formatDateTime(user.updatedAt)}${user.deletedAt ? ` · 注销 ${formatDateTime(user.deletedAt)}` : ''}`,
+  );
+  setBadge(
+    'user-detail-role',
+    roleLabels[user.role] || user.role,
+    user.role === 'admin' ? 'warn' : '',
+  );
+  $('user-detail-edit').disabled = !capabilities.dbWrites || Boolean(user.deletedAt);
+  $('user-detail-edit').title = user.deletedAt
+    ? '已注销用户不允许修改'
+    : capabilities.dbWrites
+      ? '修改用户昵称'
+      : '管理台编辑未开启';
+  setText('user-total-num', `${user.totalNum} 场`);
+  setText('user-total-score', formatSigned(user.totalScore));
+  setText('user-active-sessions', `${user.activeSessions} 场`);
+  setText('user-last-played', formatDateTime(user.lastPlayedAt));
+  setText('user-voice-summary', `${user.voiceReady} / ${user.voiceFailed}`);
+  setText('user-voice-bytes', `共 ${formatBytes(user.voiceBytes)}`);
+  setText('user-created', formatDateTime(user.createdAt));
+  setText('user-updated', formatDateTime(user.updatedAt));
+  setText('user-version', user.version);
+  setText('user-deleted-at', user.deletedAt ? `注销于 ${formatDateTime(user.deletedAt)}` : '未注销');
+
+  const voiceBody = $('user-voice-body');
+  voiceBody.replaceChildren();
+  for (const clip of detail.voiceClips) {
+    const tr = document.createElement('tr');
+    tr.append(td(clip.dialect));
+    tr.append(
+      tdBadge(clip.status === 'ready' ? 'ready' : clip.status, clip.status === 'ready' ? 'ok' : 'error'),
+    );
+    tr.append(td(clip.sanitized_name));
+    tr.append(td(clip.voice_version));
+    tr.append(td(formatBytes(clip.bytes)));
+    tr.append(td(formatDateTime(clip.updated_at)));
+    tr.append(td(clip.path, 'mono cell-wrap'));
+    voiceBody.append(tr);
+  }
+  setEmptyState('user-voice-empty', detail.voiceClips.length === 0, '暂无语音缓存记录');
+
+  const sessionsBody = $('user-sessions-body');
+  sessionsBody.replaceChildren();
+  for (const session of detail.sessions) {
+    const tr = document.createElement('tr');
+    tr.append(tdSub(`${session.roomNo} 号桌`, session.roomLabel));
+    tr.append(tdSub(session.sessionName, session.sessionId));
+    tr.append(statusBadgeCell(session.status));
+    tr.append(
+      tdSub(
+        `${memberKindLabels[session.memberKind] || session.memberKind} / ${
+          memberStateLabels[session.memberState] || session.memberState
+        }`,
+        session.memberName,
+      ),
+    );
+    tr.append(td(formatSigned(session.memberScore)));
+    tr.append(td(session.memberId, 'mono'));
+    tr.append(td(session.completionSeq ?? '—', 'mono'));
+    tr.append(td(formatDateTime(session.startedAt)));
+    tr.append(td(formatDateTime(session.endedAt)));
+    tr.append(
+      actionCell('查看对局', () => openSession(session.sessionId), session.sessionId),
+    );
+    sessionsBody.append(tr);
+  }
+  setEmptyState('user-sessions-empty', detail.sessions.length === 0, '暂无参与场次');
+  fillFeedTable('user-feed-body', 'user-feed-empty', detail.feedEvents, 'user');
+}
+
+async function loadFlow() {
+  if (state.flow.loading) return;
+  state.flow.loading = true;
+  const requestToken = csrfToken;
+  try {
+    const result = await api('/admin/api/data-flow?limit=200');
+    if (csrfToken !== requestToken || !requestToken) return;
+    state.flow.data = result;
+    state.flow.updatedAt = result.capturedAt ?? '';
+    state.flow.error = '';
+    showError('flow-error', '');
+    renderFlow(result);
+  } catch (error) {
+    if (csrfToken !== requestToken || !requestToken) return;
+    if (error instanceof ApiFailure && error.status !== 401) {
+      state.flow.error = error.message;
+      showError('flow-error', error.message);
+    }
+  } finally {
+    state.flow.loading = false;
+  }
+}
+
+function renderFlow(data) {
+  const stream = data.stream;
+  const summary = data.summary;
+  setText(
+    'flow-updated',
+    `更新于 ${formatTime(data.capturedAt)}`,
+  );
+  const consistent =
+    (stream.latestCompletionSeq === null ||
+      stream.latestCompletionSeq === stream.lastCompletionSeq) &&
+    (stream.latestEventSeq === null || stream.latestEventSeq === stream.lastEventSeq);
+  setBadge('flow-state', consistent ? '流状态一致' : '流状态滞后', consistent ? 'ok' : 'warn');
+  setText('flow-last-completion-seq', stream.lastCompletionSeq);
+  setText('flow-last-event-seq', stream.lastEventSeq);
+  setText('flow-latest-completion-seq', stream.latestCompletionSeq ?? '—');
+  setText('flow-latest-event-seq', stream.latestEventSeq ?? '—');
+  setText('flow-feed-total', `${summary.feedEventsTotal} 条`);
+  setText(
+    'flow-visibility-total',
+    `${summary.visibilityRows} 条 / 隐藏 ${summary.visibilityHidden}`,
+  );
+  setText('flow-outbox-total', `${summary.outboxTotal} 条`);
+  setText('flow-outbox-delivered', `${summary.outboxDelivered} 条`);
+  setText('flow-outbox-pending', `${summary.outboxPending} 条`);
+  setText('flow-outbox-failed', `${summary.outboxFailed} 条`);
+  setText('flow-score-events-total', `${summary.scoreEventsTotal} 条`);
+
+  fillOutboxTable('flow-outbox-body', 'flow-outbox-empty', data.outbox, true);
+  fillFeedTable('flow-feed-body', 'flow-feed-empty', data.feedEvents, 'flow');
+  fillVisibilityTable('flow-visibility-body', 'flow-visibility-empty', data.visibility, true);
+  const eventsBody = $('flow-events-body');
+  eventsBody.replaceChildren();
+  for (const event of data.recentEvents) {
+    const tr = document.createElement('tr');
+    appendEventCells(tr, event, true);
+    eventsBody.append(tr);
+  }
+  setEmptyState('flow-events-empty', data.recentEvents.length === 0, '暂无计分事件');
+}
+
+function openNicknameEdit(user, afterSave) {
+  state.editContext = {
+    table: 'users',
+    primaryKey: ['id'],
+    version: user.version,
+    row: { values: { id: user.id, nickname: user.nickname } },
+    fields: ['nickname'],
+    afterSave,
+  };
+  setText(
+    'edit-pk',
+    `主键 id = ${user.id} · 行版本 ${user.version} · 当前昵称 ${user.nickname}`,
+  );
+  const container = $('edit-fields');
+  container.replaceChildren();
+  const wrapper = document.createElement('label');
+  wrapper.className = 'edit-field';
+  const title = document.createElement('span');
+  title.textContent = 'nickname';
+  wrapper.append(title);
+  const input = document.createElement('input');
+  input.type = 'text';
+  input.value = user.nickname;
+  input.dataset.field = 'nickname';
+  input.maxLength = 32;
+  wrapper.append(input);
+  container.append(wrapper);
+  showError('edit-error', '');
+  $('edit-dialog').showModal();
+  setTimeout(() => input.focus(), 0);
 }
 
 function drawChart(canvas, series) {
@@ -1074,8 +2208,10 @@ async function saveEdit() {
         changes,
       },
     });
+    const afterSave = context.afterSave;
     closeEdit();
-    await loadRows();
+    if (typeof afterSave === 'function') await afterSave();
+    else await loadRows();
   } catch (error) {
     if (error instanceof ApiFailure && error.status !== 401) {
       showError(
@@ -1325,9 +2461,94 @@ function bindEvents() {
 
   $('refresh-button').addEventListener('click', () => {
     if (state.activeTab === 'overview') void loadOverview();
+    else if (state.activeTab === 'sessions') void loadSessions();
+    else if (state.activeTab === 'users') {
+      void loadUsers();
+      if (state.users.selectedId) void loadUserDetail(state.users.selectedId, true);
+    }
+    else if (state.activeTab === 'flow') void loadFlow();
     else if (state.activeTab === 'logs') void loadLogs();
     else if (state.activeTab === 'database') void loadTables(true);
     else void loadAudit();
+  });
+
+  const applySessionFilters = () => {
+    state.sessions.filters = {
+      roomNo: $('sessions-room').value,
+      userId: $('sessions-user').value,
+      search: $('sessions-search').value,
+      limit: Number($('sessions-limit').value) || 20,
+    };
+    state.sessions.history = [];
+    state.sessions.nextBeforeCompletionSeq = null;
+    state.sessions.hasMore = false;
+    showError('sessions-error', '');
+    void loadSessions();
+  };
+  $('sessions-apply').addEventListener('click', applySessionFilters);
+  $('sessions-room').addEventListener('change', applySessionFilters);
+  $('sessions-user').addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') applySessionFilters();
+  });
+  $('sessions-search').addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') applySessionFilters();
+  });
+  $('sessions-reset').addEventListener('click', () => {
+    $('sessions-room').value = '';
+    $('sessions-user').value = '';
+    $('sessions-search').value = '';
+    $('sessions-limit').value = '20';
+    applySessionFilters();
+  });
+  $('sessions-more').addEventListener('click', () => void loadSessions(true));
+  $('session-detail-refresh').addEventListener('click', () => {
+    if (state.sessions.selectedId) void loadSessionDetail(state.sessions.selectedId);
+  });
+  $('session-detail-close').addEventListener('click', () => {
+    state.sessions.selectedId = null;
+    state.sessions.detail = null;
+    sessionDetailSeq += 1;
+    $('session-detail').hidden = true;
+  });
+
+  const applyUserFilters = () => {
+    state.users.search = $('users-search').value;
+    state.users.includeDeleted = $('users-include-deleted').checked;
+    state.users.limit = Number($('users-page-size').value) || 25;
+    state.users.offset = 0;
+    showError('users-error', '');
+    void loadUsers();
+  };
+  $('users-apply').addEventListener('click', applyUserFilters);
+  $('users-search').addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') applyUserFilters();
+  });
+  $('users-include-deleted').addEventListener('change', applyUserFilters);
+  $('users-page-size').addEventListener('change', applyUserFilters);
+  $('users-prev').addEventListener('click', () => {
+    if (state.users.loading || state.users.offset === 0) return;
+    state.users.offset = Math.max(0, state.users.offset - state.users.limit);
+    void loadUsers();
+  });
+  $('users-next').addEventListener('click', () => {
+    if (state.users.loading || !state.users.hasMore) return;
+    state.users.offset += state.users.limit;
+    void loadUsers();
+  });
+  $('user-detail-close').addEventListener('click', () => {
+    state.users.selectedId = null;
+    state.users.detail = null;
+    userDetailSeq += 1;
+    $('user-detail').hidden = true;
+  });
+  $('user-detail-edit').addEventListener('click', () => {
+    const detail = state.users.detail;
+    if (!detail?.user) return;
+    if (!capabilities.dbWrites || detail.user.deletedAt) return;
+    openNicknameEdit(detail.user, async () => {
+      await loadUsers();
+      if (state.users.selectedId === detail.user.id) await loadUserDetail(detail.user.id, true);
+    });
   });
 
   $('logs-category').addEventListener('change', (event) => {
@@ -1375,10 +2596,16 @@ function bindEvents() {
 
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') {
-      if (state.activeTab === 'overview') void loadOverview();
-      else if (state.activeTab === 'logs') void loadLogs();
+      refreshActiveTabForPoll();
     }
   });
+}
+
+function refreshActiveTabForPoll() {
+  if (state.activeTab === 'overview') void loadOverview();
+  else if (state.activeTab === 'logs') void loadLogs();
+  else if (state.activeTab === 'sessions') void loadSessions();
+  else if (state.activeTab === 'flow') void loadFlow();
 }
 
 async function initialize() {
@@ -1386,11 +2613,9 @@ async function initialize() {
   pollTimer = window.setInterval(() => {
     if (
       document.visibilityState === 'visible' &&
-      !$('app-view').hidden &&
-      (state.activeTab === 'overview' || state.activeTab === 'logs')
+      !$('app-view').hidden
     ) {
-      if (state.activeTab === 'overview') void loadOverview();
-      else void loadLogs();
+      refreshActiveTabForPoll();
     }
   }, 5000);
   try {

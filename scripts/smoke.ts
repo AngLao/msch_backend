@@ -716,7 +716,11 @@ async function smokeAdminPanel(userId: string): Promise<void> {
   assert.equal(login.status, 200, '管理台登录失败');
   const setCookie = login.headers.get('set-cookie') ?? '';
   assert.match(setCookie, /HttpOnly/);
-  assert.doesNotMatch(setCookie, /(?:^|;\s*)Secure(?:;|$)/i);
+  if (origin.startsWith('https://')) {
+    assert.match(setCookie, /(?:^|;\s*)Secure(?:;|$)/i, 'HTTPS 管理台 Cookie 必须带 Secure');
+  } else {
+    assert.doesNotMatch(setCookie, /(?:^|;\s*)Secure(?:;|$)/i);
+  }
   assert.match(setCookie, /SameSite=Strict/);
   cookie = setCookie.split(';')[0] ?? '';
   assert.ok(cookie.length > 20);
@@ -762,6 +766,37 @@ async function smokeAdminPanel(userId: string): Promise<void> {
     typeof totalTraffic === 'number' && totalTraffic > 0,
     '管理台缺少业务 TCP 累计传输数据量',
   );
+
+  const overview = await request('/admin/api/overview');
+  assert.equal(overview.status, 200, '管理台业务总览接口失败');
+  assert.equal(typeof overview.payload.counts, 'object', '管理台业务总览缺少计数');
+  assert.ok(Array.isArray(overview.payload.rooms), '管理台业务总览缺少房间列表');
+  assert.equal(typeof overview.payload.stream, 'object', '管理台业务总览缺少 stream 状态');
+
+  const sessions = await request('/admin/api/sessions?limit=10');
+  assert.equal(sessions.status, 200, '管理台对局列表接口失败');
+  assert.ok(Array.isArray(sessions.payload.active), '管理台对局列表缺少进行中对局');
+  const history = sessions.payload.history as
+    | { items?: unknown; hasMore?: unknown }
+    | undefined;
+  assert.ok(Array.isArray(history?.items), '管理台对局列表缺少历史对局');
+
+  const directory = await request(`/admin/api/users?search=${encodeURIComponent(userId)}`);
+  assert.equal(directory.status, 200, '管理台用户目录接口失败');
+  assert.ok(Array.isArray(directory.payload.items), '管理台用户目录缺少用户列表');
+  assert.ok(
+    (directory.payload.items as Array<Record<string, unknown>>).some(
+      (item) => item.id === userId,
+    ),
+    '管理台用户目录缺少当前冒烟用户',
+  );
+
+  const flow = await request('/admin/api/data-flow?limit=10');
+  assert.equal(flow.status, 200, '管理台数据流接口失败');
+  assert.equal(typeof flow.payload.stream, 'object', '管理台数据流缺少 stream 状态');
+  assert.ok(Array.isArray(flow.payload.feedEvents), '管理台数据流缺少 feed 事件');
+  assert.ok(Array.isArray(flow.payload.outbox), '管理台数据流缺少 Outbox 消息');
+  assert.ok(Array.isArray(flow.payload.recentEvents), '管理台数据流缺少计分事件');
 
   const logs = await request('/admin/api/connection-logs?limit=200');
   assert.equal(logs.status, 200, '管理台连接日志接口失败');
@@ -887,7 +922,9 @@ async function smokeAdminPanel(userId: string): Promise<void> {
       '管理台修改未写入审计记录',
     );
   }
-  console.log('smoke ok: admin auth, CSRF, database query and controlled update boundary');
+  console.log(
+    'smoke ok: admin auth, CSRF, v5 data views, database query and controlled update boundary',
+  );
 }
 
 async function main(): Promise<void> {

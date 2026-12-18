@@ -11,7 +11,7 @@ msch_backend 仓库根
 ├─ db/
 │  └─ schema.sql                    # 唯一 DDL 基线：desk schema、表、索引、不可变触发器与初始房间/台板/流状态
 ├─ src/
-│  ├─ admin/                        # 独立管理进程：认证、数据库浏览器、指标与缓存检查
+│  ├─ admin/                        # 独立管理进程：认证、v5 业务数据浏览（对局/用户/数据流）、数据库浏览器、指标与缓存检查
 │  ├─ monitor/                      # 主机指标解析、只读 Unix Socket 客户端与 API 指标
 │  ├─ sysmon/                       # 宿主机只读指标采集进程
 │  ├─ domain/                       # 共享领域规则与校验（含历史 schema 2 的成员/事件账本校验）
@@ -82,13 +82,14 @@ npm run smoke
 
 `npm run smoke` 要求测试环境为独立测试库且无进行中场次，脚本默认连接 TCP `::1:3101`（可用 `SMOKE_TCP_HOST`、`SMOKE_TCP_PORT` 覆盖）、HTTP `http://127.0.0.1:3100` 与 WebSocket `ws://127.0.0.1:3100/ws`（可用 `SMOKE_HTTP_BASE_URL`、`SMOKE_WS_URL` 覆盖），会用 mock 微信身份创建临时用户并走完：TCP/WebSocket `v5` 连接与 `req`/`res` 帧、`close` 帧 `4401/4402`、未认证连接、HTTP 回退信封与 Bearer 鉴权、事件轮询、头像上传与返回 URL、房间开局/加入/踢人、Live RPC 与实时推送同 revision、给分/退分 `opId` 幂等与反向事件、结束 Outbox、个人历史同步（schema 2）、隐藏可见性、权限与管理员角色实时撤销。设置 `SMOKE_ADMIN_ORIGIN`、`SMOKE_ADMIN_USERNAME`、`SMOKE_ADMIN_PASSWORD` 后还会验证管理台登录、Cookie 属性、CSRF、数据库查询、禁止字段写入以及（开启编辑时）白名单修改与审计；普通测试环境未启用管理台时可省略这些变量，设置时 `SMOKE_ADMIN_ORIGIN` 使用 `http://127.0.0.1:<端口>`。
 
-## 管理台（仅服务器本机）
+## Web 管理台（经唯一入站 35338）
 
-管理台是独立进程，不在公网 API 进程的路由中，也不经过公网 Caddy。Compose 使用 `admin` profile 启动 `admin` 与 `sysmon`；`admin` 在 Docker 内网监听 3200，只把宿主机端口发布到 `127.0.0.1:${ADMIN_LOCAL_PORT:-9443}`，不需要管理域名或 TLS 证书。远程使用时通过 SSH 端口转发，不能从局域网或公网直接访问。完整步骤见 [SERVER.md](SERVER.md)。
+管理台是独立进程，不占用 API 进程路由，也不发布宿主机端口。Compose 使用 `admin` profile 启动 `admin` 与 `sysmon`；`admin` 在 Docker 内网监听 3200，Caddy 经公网唯一入站端口 35338 的 HTTPS 路径 `/admin*` 反代到 `admin:3200`，不需要单独管理域名或管理员 TLS 证书。未启用 profile 时 `/admin*` 无上游，小程序接口不受影响。完整步骤见 [SERVER.md](SERVER.md)。
 
-- 入口：`http://127.0.0.1:9443/admin/`（端口由 `ADMIN_LOCAL_PORT` 指定）。凭据由 `ADMIN_USERNAME` 与 `ADMIN_PASSWORD_HASH` 配置，独立于小程序 JWT；哈希由 `npm run admin:password:prod` 生成。
-- 远程访问：在管理终端执行 `ssh -N -L 9443:127.0.0.1:9443 anglao@服务器`，再打开本机 `http://127.0.0.1:9443/admin/`。也可在服务器本机用浏览器访问。
-- 认证：登录后的随机会话只保存在管理进程内存，重启即失效；Cookie 为 `HttpOnly`、`SameSite=Strict`（仅本机 HTTP，不设置 `Secure`），30 分钟空闲过期、8 小时绝对过期。所有修改请求同时校验同源 Origin、会话和 `x-admin-csrf` 请求头。登录失败限速，失败不写数据库。管理接口使用独立 JSON 和真实 HTTP 状态码，不使用小程序统一信封。
+- 入口：`https://anglaoworkshop.xyz:35338/admin/`。凭据由 `ADMIN_USERNAME` 与 `ADMIN_PASSWORD_HASH` 配置，独立于小程序 JWT；哈希由 `npm run admin:password:prod` 生成。
+- 认证：登录后的随机会话只保存在管理进程内存，重启即失效；Cookie 为 `HttpOnly`、`SameSite=Strict`，经 Caddy HTTPS 转发时自动附加 `Secure`，30 分钟空闲过期、8 小时绝对过期。所有修改请求同时校验同源 Origin、会话和 `x-admin-csrf` 请求头。登录失败限速，失败不写数据库。管理接口使用独立 JSON 和真实 HTTP 状态码，不使用小程序统一信封。
+- v5 业务数据页：`GET /admin/api/overview` 返回业务数据总量、schema 基线、stream 游标与房间/进行中对局；`GET /admin/api/sessions`（支持 `roomNo/userId/search/beforeCompletionSeq/limit`）返回房间选项、进行中对局与历史对局；`GET /admin/api/sessions/:id` 返回 session 摘要、全部成员行（`MemberDto` 口径含离桌/被踢历史行）、计分事件账本（含 from/to 成员名、`refundOf`、被哪个退分事件引用、`opId`、操作者）、个人 feed 事件、历史可见性与 Outbox；`GET /admin/api/users`（`search/includeDeleted/limit/offset`）与 `GET /admin/api/users/:id` 按 v5 口径给用户目录、语音缓存与参与场次；`GET /admin/api/data-flow` 返回 stream 游标、feed/visibility/outbox 流水与最近计分事件。以上接口均需管理台登录会话，只读，并在 `REPEATABLE READ READ ONLY` 事务中执行，语句超时 5 秒。
+- 界面栏目：运行总览（业务数据总览与房间/进行中对局 + 主机/网络/API/PG/在线用户/语音缓存）、对局与账本、用户、数据流、连接日志、数据库、修改记录。对局、用户与数据流页在页签可见时约每 5 秒自动刷新；筛选条件按房间、用户 ID、对局 ID/名称/房主、用户目录搜索等提供。
 - 只读指标：`GET /admin/api/metrics` 返回主机负载（1/5/15 分钟、CPU、内存、交换区、运行时间）、默认路由网卡的上下行速率与累计字节、API 的连接/业务长连接/连接池指标、PostgreSQL 连接数与状态；其中业务长连接指标合并统计 TCP 与 WebSocket，包含当前在线用户（用户 ID、昵称、连接数、最早连接时间）、当前连接收发字节与合计、当前进程累计收发字节与合计，以及已认证/未认证连接数。累计值从 API 进程本次启动开始，进程重启后归零；字节数是业务长连接应用层收发量（含协议与心跳帧，不含 HTTPS 静态资源）。`GET /admin/api/voice-cache` 返回语音缓存的健康、失败、版本/昵称过期、缺失、大小不符、路径无效和孤儿文件统计。
 - 连接日志：管理台「连接日志」页展示业务 TCP/WebSocket 的连接建立/断开、身份认证成功或失败、退出登录、业务 RPC 请求（含成功与被拒，展示请求路径/操作、结果码与消息；HTTP 回退业务请求以连接 ID `0` 记录，高频事件轮询不逐条记录）以及协议版本不匹配 `4402`、单帧超限等协议异常；每条记录包含客户端 IP（IPv4-mapped 地址规范化为 IPv4，不记录端口；经 Caddy 的 WebSocket/HTTP 连接优先取受信反向代理提供的客户端 IP），支持按类别、结果和关键字（用户、IP、路径、消息）筛选，并在页签可见时每 5 秒刷新。`GET /admin/api/connection-logs?limit=200` 经只读 Unix Socket `/logs` 从 API 进程读取，最多返回最近 500 条，日志只保存在 API 进程内存中，进程重启后清空；不记录 token、openid 或原始报文，消息与路径会清理控制字符并截断，用户昵称由管理进程按用户 ID 从 `desk.users` 解析。连接日志与 v5 契约解耦，不改变小程序接口。
 - 数据库：`GET /admin/api/tables` 从 `pg_catalog` 读取 `desk` 表结构（随单基线 schema 自动呈现 `sessions/session_members/score_events` 等新表）；`POST /admin/api/tables/:table/query` 支持列筛选、排序、分页，在 `REPEATABLE READ READ ONLY` 事务中执行并设置 5 秒语句超时；不提供任意 SQL、插入或删除。
@@ -99,7 +100,7 @@ npm run smoke
 
 ## 接口契约（WebSocket/TCP v5 与 HTTP 回退）
 
-- 业务方法支持三种通道并共享同一套业务实现、业务码与幂等语义：WebSocket（`wss://anglaoworkshop.xyz/ws`，`protocolVersion: 5`）→ TCP（`anglaoworkshop.xyz:35338`，IPv6 套接字族，UTF-8 JSON 行协议）→ HTTP（`POST https://anglaoworkshop.xyz/api/v1<path>`）。前端按该优先级自动切换；服务端允许同一用户在多通道/多端短暂并存，任一连接建立或关闭都不改变登录态、房间成员状态或触发离开房间。
+- 业务方法支持三种通道并共享同一套业务实现、业务码与幂等语义：WebSocket（`wss://anglaoworkshop.xyz:35338/ws`，`protocolVersion: 5`）→ TCP（`anglaoworkshop.xyz:35338`，IPv6 套接字族，UTF-8 JSON 行协议）→ HTTP（`POST https://anglaoworkshop.xyz:35338/api/v1<path>`）。前端按该优先级自动切换；服务端允许同一用户在多通道/多端短暂并存，任一连接建立或关闭都不改变登录态、房间成员状态或触发离开房间。
 - 持久连接业务调用：`req.path` 为业务方法路径（如 `/live/giveScore`，以 `/` 开头），`req.data` 为请求体；响应 `res` 帧的 `code / msg / data` 语义：`200` 成功、`201` 业务失败（`msg` 可直接展示）、`202` 登录失效/未认证、`203` 未注册、`205` 对局不存在/已结束/无权访问、`206` 业务拒绝；失败时 `data` 为 `null`。
 - 版本类字段在 JSON 中均为十进制字符串：`revision`、`completionSeq`、`eventSeq`、`eventId`、`refundOf`、同步游标与事件轮询 `cursor`。`memberId` 为不透明字符串，不得与 `userId` 混用。
 - HTTP 回退：`POST /api/v1<path>` 请求体为 JSON 对象，需认证方法携带 `Authorization: Bearer <jwttoken>`；服务端始终以 HTTP 200 返回 `{ code, msg, data, encoding?, serverTime? }` 业务信封，字段语义与持久连接一致；业务失败也返回 HTTP 200 + 业务码。二进制方法（`/live/getInviteCode`、`/voice/getClip`）成功时 `code: 200`、`encoding: 'base64'` 且 `data` 为 base64 字符串，失败时 `data: null` 且无 `encoding`。`/user/uploadAvatar` 的 base64 放在 `data.data`，HTTP bodyLimit 与持久连接单帧上限均为 12 MiB。
@@ -262,7 +263,7 @@ npm run smoke
 
 ### 持久连接（WebSocket / TCP，protocolVersion: 5）
 
-- 生产地址：WebSocket `wss://anglaoworkshop.xyz/ws` 由宿主机 443 发布到 Caddy 并反代 `api:3100`（Caddy 同时承载 `https://anglaoworkshop.xyz` 的 `/api/v1`、`/healthz` 与 `/static/avatars/*`）；TCP 为 `anglaoworkshop.xyz:35338`。`api` 公网入口在同一 35338 端口按首字节把 TLS（`0x16`）转发到 Caddy `caddy:443`，其余流量进入原始 TCP 业务服务（保留真实客户端地址）；容器内 `PORT=3100`、`TCP_PORT=3101`（业务 TCP，IPv6 双栈 `::`）、`INGRESS_PORT=35338`；本地开发可设 `INGRESS_PORT=0` 关闭入口，直接连接 `TCP_PORT`。
+- 生产地址：服务器仅开放 TCP 35338，所有协议复用该端口。WebSocket `wss://anglaoworkshop.xyz:35338/ws`、HTTP `https://anglaoworkshop.xyz:35338`（`/api/v1`、`/api/v1/events/poll`、`/healthz`、`/static/avatars/*`、`/admin/`）与原始 TCP `anglaoworkshop.xyz:35338` 均由 `api` 入口按首字节分流：TLS（`0x16`）转发到容器内 Caddy `caddy:443`（Caddy 内网反代 `api:3100` 与 `admin:3200`），其余流量进入原始 TCP 业务服务（保留真实客户端地址）。`caddy`、`admin`、`db` 均不发布宿主机端口；容器内 `PORT=3100`、`TCP_PORT=3101`（业务 TCP，IPv6 双栈 `::`）、`INGRESS_PORT=35338`、`INGRESS_TLS_TARGET=caddy:443`；本地开发可设 `INGRESS_PORT=0` 关闭入口，直接连接 `TCP_PORT`。
 - WebSocket 每条文本消息承载一帧 JSON（不要求 `\n`，服务端兼容换行分隔的消息）；TCP 为 UTF-8 JSON 行协议，每帧一行 JSON + `\n`，按字节流处理任意分片/粘包、忽略空行并兼容 `\r\n`。两者单帧上限均不小于 12 MiB（`MAX_FRAME_BYTES = 12 MiB`）。
 - `session.ts` 统一两通道的帧处理：所有客户端与服务端帧均携带 `protocolVersion: 5`；版本不匹配（包括旧 v4 帧）时先下发 JSON `close` 帧（`code: 4402`）再关闭连接；token 无效/过期时先下发 `close` 帧（`code: 4401`）再关闭连接并清除认证状态；未知帧忽略。WebSocket 关闭码不承载业务语义，业务码在 JSON `close` 帧中。
 - 连接建立后保持常驻（不因未认证或未发送 `auth` 关闭）；有 token 时发送 `{type:'auth', protocolVersion:5, token}`，`auth` 可在任意时刻再次发送以绑定或刷新连接身份，成功返回 `authOk`（并重置该用户事件轮询缓冲）；公开方法（仅 `/user/login`、`/user/register`）可在未认证连接调用，受保护方法返回 `code: 202` 且不关闭连接。
@@ -280,7 +281,7 @@ npm run smoke
 
 - `POST /api/v1<path>` 映射表与上节路径一致（如 `/api/v1/admin/history/list`）；`Authorization: Bearer <jwttoken>` 认证，token 无效/未携带时受保护方法返回业务码 `202`（HTTP 200 信封），公开方法不携带 Authorization 也可调用。`/user/logOff` 成功响应完成后通过 Hub 关闭该用户全部已认证 WebSocket/TCP 连接。
 - `POST /api/v1/events/poll` 需认证，请求体 `{ "cursor": "string" }`；响应 `data: { cursor, frames, reset }`。首次 `cursor: ""` 返回当前游标、`frames: []`、`reset: false`、不回放历史；后续返回该游标之后的推送帧（均为 `protocolVersion: 5`）与新游标；缓冲失效、缓冲溢出或用户重新认证时返回 `reset: true` 与可用游标，客户端应做一次全量刷新。推送帧只包含当前用户有权限接收的对局事件。
-- 微信公众平台服务器域名需配置：socket 合法域名 `wss://anglaoworkshop.xyz`、request 合法域名 `https://anglaoworkshop.xyz`、TCP 合法域名 `anglaoworkshop.xyz`（不填端口；TCP 实际连接端口 `35338` 由代码维护）。v5 后端与旧 v4 客户端不兼容，发布窗口内需先部署后端与重建数据，再发布 v5 小程序；旧版客户端届时无法连接。
+- 微信公众平台服务器域名需配置：socket/request 合法域名指向 `anglaoworkshop.xyz:35338` 的 HTTPS/WSS 地址、TCP 合法域名 `anglaoworkshop.xyz`（不填端口；TCP 端口 35338 由代码维护）。若微信后台只接受不带端口的合法域名，需要由前端/运维在微信公众平台实际配置中确认可用性，代码与后端监听保持 35338 不变。v5 后端与旧 v4 客户端不兼容，发布窗口内需先部署后端与重建数据，再发布 v5 小程序；旧版客户端届时无法连接。
 
 ## 数据库基线、重置与自动备份
 
@@ -302,6 +303,6 @@ npm run smoke
 
 ## 已知验证边界
 
-- 本次 v5 破坏性重构尚未在真实 PostgreSQL 17 上完成集成测试与冒烟：开发机没有 PostgreSQL 17 测试库、Docker/Caddy 运行环境与真实小程序。`npm test`（含 `_test` 库保护、单基线重建与 v5 集成用例）、`npm run smoke`、v5 三通道真实长连接、`db:reset:prod -- --yes` 停机重建、真实 443 证书/WSS/HTTP 回退/微信公众平台域名校验、管理台页面与完整 Compose 部署，均需在独立测试环境或服务器发布窗口验证。是否已验证及结果以 [RELEASE.md](RELEASE.md) 本次条目为准，不得把本文件或契约文档当作已通过集成测试的证明。
-- 协议与回退层测试位于 `test/tcp-protocol.test.ts`、`test/framing.test.ts`、`test/multiprotocol.test.ts`，公网入口分流由 `test/ingress.test.ts` 覆盖，依赖 PostgreSQL 的业务链路以 `test/integration.test.ts` 与 `npm run smoke` 为准；测试库启动前必须校验 `_test` 后缀。管理台单元测试不依赖数据库，管理台登录、SSH 转发与 Compose 部署仍需在测试服务器按 `RELEASE.md` 验证。
+- 本次 v5 重构及 35338 单入站/管理台重构尚未在真实 PostgreSQL 17 上完成集成测试与冒烟：开发机没有 PostgreSQL 17 测试库、Docker/Caddy 运行环境与真实小程序。`npm test`（含 `_test` 库保护、单基线重建与 v5 集成用例）、`npm run smoke`、v5 三通道真实长连接、`db:reset:prod -- --yes` 停机重建、35338 单端口 TLS 证书/WSS/HTTP 回退/微信公众平台域名校验、管理台页面与完整 Compose 部署，均需在独立测试环境或服务器发布窗口验证。是否已验证及结果以 [RELEASE.md](RELEASE.md) 本次条目为准，不得把本文件或契约文档当作已通过集成测试的证明。
+- 协议与回退层测试位于 `test/tcp-protocol.test.ts`、`test/framing.test.ts`、`test/multiprotocol.test.ts`，公网入口分流由 `test/ingress.test.ts` 覆盖，依赖 PostgreSQL 的业务链路以 `test/integration.test.ts` 与 `npm run smoke` 为准；测试库启动前必须校验 `_test` 后缀。管理台单元测试不依赖数据库，管理台登录、35338 HTTPS `/admin/` 反代与 Compose 部署仍需在测试服务器按 `RELEASE.md` 验证。
 - 微信开发者工具编译、真机离线文件 API/存储预算、真实微信 `jscode2session` 与官方小程序码未在本机验证，发布前必须人工完成。

@@ -12,7 +12,7 @@
       <form id="login-form" class="login-card" autocomplete="on">
         <div class="login-mark">茶</div>
         <h1>后端管理台</h1>
-        <p class="login-hint">仅限服务器本机或 SSH 端口转发访问。凭据独立于小程序账号。</p>
+        <p class="login-hint">凭据独立于小程序账号。远程管理通过服务器唯一入站端口 35338 的 HTTPS 访问；也可在服务器本机访问。</p>
         <label class="field">
           <span>管理员用户名</span>
           <input id="login-username" name="username" type="text" autocomplete="username" maxlength="64" required />
@@ -32,7 +32,7 @@
           <span class="brand-mark">茶</span>
           <div>
             <strong>陌上茶话</strong>
-            <span>后端管理台</span>
+            <span>后端管理台 · v5 数据流</span>
           </div>
         </div>
         <div class="topbar-actions">
@@ -44,6 +44,9 @@
 
       <nav class="tabs" aria-label="管理台栏目">
         <button class="tab is-active" type="button" data-tab="overview">运行总览</button>
+        <button class="tab" type="button" data-tab="sessions">对局与账本</button>
+        <button class="tab" type="button" data-tab="users">用户</button>
+        <button class="tab" type="button" data-tab="flow">数据流</button>
         <button class="tab" type="button" data-tab="logs">连接日志</button>
         <button class="tab" type="button" data-tab="database">数据库</button>
         <button class="tab" type="button" data-tab="audit">修改记录</button>
@@ -56,12 +59,53 @@
           <div class="panel-heading">
             <div>
               <h2>运行总览</h2>
-              <p>主机数据只读采集，趋势仅在页面打开期间保留。</p>
+              <p>业务数据来自 v5 桌次中心；主机与连接指标只读采集，趋势仅在页面打开期间保留。</p>
             </div>
-            <span id="metrics-updated" class="updated-at"></span>
+            <span id="overview-updated" class="updated-at"></span>
           </div>
 
           <div class="card-grid">
+            <article class="card card-wide">
+              <div class="card-heading">
+                <h3>业务数据概览</h3>
+                <span id="data-state" class="badge">读取中</span>
+              </div>
+              <div class="stat-grid">
+                <div class="stat"><span>进行中对局</span><strong id="stat-active-sessions">—</strong><small id="stat-active-rooms">—</small></div>
+                <div class="stat"><span>已完成对局（历史）</span><strong id="stat-ended-sessions">—</strong><small>sessions.status=2</small></div>
+                <div class="stat"><span>用户（活跃 / 总数）</span><strong id="stat-users-active">—</strong><small id="stat-users-total">—</small></div>
+                <div class="stat"><span>管理员账号</span><strong id="stat-admin-users">—</strong><small>role=admin</small></div>
+                <div class="stat"><span>启用房间（启用 / 全部）</span><strong id="stat-rooms-enabled">—</strong><small id="stat-rooms-total">—</small></div>
+                <div class="stat"><span>计分事件</span><strong id="stat-score-events">—</strong><small>give + refund</small></div>
+                <div class="stat"><span>个人事件流</span><strong id="stat-feed-events">—</strong><small>session_feed_events</small></div>
+                <div class="stat"><span>待投递 Outbox</span><strong id="stat-outbox-pending">—</strong><small id="stat-outbox-detail">—</small></div>
+                <div class="stat"><span>失败 Outbox</span><strong id="stat-outbox-failed">—</strong><small id="stat-outbox-total">—</small></div>
+                <div class="stat"><span>隐藏历史行</span><strong id="stat-hidden-visibility">—</strong><small id="stat-visibility-total">—</small></div>
+                <div class="stat"><span>语音缓存记录</span><strong id="stat-voice-ready">—</strong><small id="stat-voice-failed">—</small></div>
+                <div class="stat"><span>数据库基线</span><strong id="stat-schema-version">—</strong><small id="stat-schema-applied">—</small></div>
+              </div>
+              <p id="data-detail" class="muted small"></p>
+              <div class="table-wrap compact">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>房间</th>
+                      <th>状态</th>
+                      <th>进行中对局</th>
+                      <th>房主</th>
+                      <th>版本</th>
+                      <th>在座人数</th>
+                      <th>计分事件</th>
+                      <th>开始时间</th>
+                      <th>操作</th>
+                    </tr>
+                  </thead>
+                  <tbody id="rooms-table"></tbody>
+                </table>
+              </div>
+              <p id="rooms-empty" class="empty-state" hidden>暂无房间数据</p>
+            </article>
+
             <article class="card card-wide">
               <div class="card-heading">
                 <h3>服务器负载</h3>
@@ -112,8 +156,8 @@
                   <h4>游戏 API</h4>
                   <dl class="definition-list">
                     <div><dt>TCP 连接总数</dt><dd id="api-tcp">—</dd></div>
-                    <div><dt>业务 TCP 连接</dt><dd id="api-ws">—</dd></div>
-                    <div><dt>业务 TCP 用户</dt><dd id="api-users">—</dd></div>
+                    <div><dt>业务长连接（TCP + WebSocket）</dt><dd id="api-ws">—</dd></div>
+                    <div><dt>业务连接用户</dt><dd id="api-users">—</dd></div>
                     <div><dt>连接池（占用 / 空闲 / 等待）</dt><dd id="api-pool">—</dd></div>
                     <div><dt>进程运行 / 内存</dt><dd id="api-process">—</dd></div>
                   </dl>
@@ -144,7 +188,7 @@
                   <small id="online-users-detail">—</small>
                 </div>
                 <div class="stat">
-                  <span>当前业务 TCP 连接</span>
+                  <span>当前业务连接</span>
                   <strong id="online-sockets">—</strong>
                   <small id="online-sockets-detail">—</small>
                 </div>
@@ -160,7 +204,7 @@
                 </div>
               </div>
               <p class="muted small">
-                统计业务 TCP 长连接的应用层收发字节（含协议与心跳帧，不含 HTTPS 静态资源）；累计值从 API 进程本次启动开始，进程重启后归零。在线用户仅列出已认证连接。
+                统计业务 TCP/WebSocket 长连接的应用层收发字节（含协议与心跳帧，不含 HTTPS 静态资源）；累计值从 API 进程本次启动开始，进程重启后归零。在线用户仅列出已认证连接。
               </p>
               <div class="table-wrap compact">
                 <table class="data-table">
@@ -178,7 +222,7 @@
                   <tbody id="online-users-table"></tbody>
                 </table>
               </div>
-              <p id="online-users-empty" class="empty-state" hidden>当前没有已认证的业务 TCP 连接</p>
+              <p id="online-users-empty" class="empty-state" hidden>当前没有已认证的业务长连接</p>
             </article>
 
             <article class="card card-wide">
@@ -218,12 +262,527 @@
           </div>
         </section>
 
+        <section id="tab-sessions" class="tab-panel" hidden>
+          <div class="panel-heading">
+            <div>
+              <h2>对局与账本</h2>
+              <p>按房间、用户、对局 ID/名称或房主筛选进行中与历史 session；点击「查看」展开成员、计分事件账本、个人事件流、历史可见性与 Outbox 投递明细。</p>
+            </div>
+            <span id="sessions-updated" class="updated-at"></span>
+          </div>
+
+          <div class="card">
+            <div class="query-bar sessions-filters">
+              <label>
+                <span>房间</span>
+                <select id="sessions-room">
+                  <option value="">全部房间</option>
+                </select>
+              </label>
+              <label>
+                <span>相关用户 ID</span>
+                <input id="sessions-user" type="text" maxlength="64" placeholder="精确匹配 member.user_id" />
+              </label>
+              <label class="filter-value">
+                <span>搜索</span>
+                <input id="sessions-search" type="text" maxlength="100" placeholder="对局 ID / 对局名称 / 房主昵称" />
+              </label>
+              <label>
+                <span>历史每页</span>
+                <select id="sessions-limit">
+                  <option value="20">20</option>
+                  <option value="50">50</option>
+                  <option value="100">100</option>
+                </select>
+              </label>
+              <button id="sessions-apply" class="button button-primary" type="button">查询</button>
+              <button id="sessions-reset" class="button" type="button">重置</button>
+            </div>
+            <p id="sessions-error" class="inline-error" role="alert" hidden></p>
+
+            <div id="sessions-active-wrap" class="section-block">
+              <div class="section-heading">
+                <h3>进行中对局</h3>
+                <span id="sessions-active-summary" class="muted small"></span>
+              </div>
+              <div class="table-wrap compact">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>房间</th>
+                      <th>对局 ID</th>
+                      <th>名称</th>
+                      <th>状态</th>
+                      <th>房主</th>
+                      <th>版本</th>
+                      <th>在座 / 成员 / 参与</th>
+                      <th>计分事件</th>
+                      <th>开始时间</th>
+                      <th>操作</th>
+                    </tr>
+                  </thead>
+                  <tbody id="sessions-active-body"></tbody>
+                </table>
+              </div>
+              <p id="sessions-active-empty" class="empty-state" hidden>当前没有进行中的对局</p>
+            </div>
+
+            <div id="sessions-history-wrap" class="section-block">
+              <div class="section-heading">
+                <h3>历史对局 <span id="sessions-history-summary" class="muted small"></span></h3>
+                <button id="sessions-more" class="button" type="button" hidden>加载更多</button>
+              </div>
+              <div class="table-wrap compact">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>完成序号</th>
+                      <th>房间</th>
+                      <th>对局 ID</th>
+                      <th>名称</th>
+                      <th>房主</th>
+                      <th>参与人数</th>
+                      <th>计分事件</th>
+                      <th>最终版本</th>
+                      <th>开始时间</th>
+                      <th>结束时间</th>
+                      <th>成员</th>
+                      <th>操作</th>
+                    </tr>
+                  </thead>
+                  <tbody id="sessions-history-body"></tbody>
+                </table>
+              </div>
+              <p id="sessions-history-empty" class="empty-state" hidden>没有匹配的历史对局</p>
+            </div>
+          </div>
+
+          <div id="session-detail" class="card session-detail" hidden>
+            <div class="detail-heading">
+              <div>
+                <h3 id="session-detail-title">对局详情</h3>
+                <p id="session-detail-meta" class="muted small"></p>
+              </div>
+              <div class="detail-actions">
+                <span id="session-detail-state" class="badge"></span>
+                <button id="session-detail-refresh" class="button" type="button">刷新明细</button>
+                <button id="session-detail-close" class="button button-quiet" type="button">关闭</button>
+              </div>
+            </div>
+            <p id="session-detail-error" class="inline-error" role="alert" hidden></p>
+            <div id="session-detail-loading" class="loading" hidden>读取对局明细中…</div>
+            <div id="session-detail-content">
+              <div class="stat-grid">
+                <div class="stat"><span>当前版本 revision</span><strong id="detail-revision">—</strong></div>
+                <div class="stat"><span>完成序号 completionSeq</span><strong id="detail-completion-seq">—</strong></div>
+                <div class="stat"><span>事件总数</span><strong id="detail-event-count">—</strong></div>
+                <div class="stat"><span>给分 / 退分</span><strong id="detail-give-refund">—</strong></div>
+                <div class="stat"><span>未退给分</span><strong id="detail-unrefunded-give">—</strong></div>
+                <div class="stat"><span>参与者 / 在座</span><strong id="detail-participants">—</strong></div>
+                <div class="stat"><span>台板相关事件</span><strong id="detail-taiban">—</strong></div>
+                <div class="stat"><span>成员行总数</span><strong id="detail-member-count">—</strong></div>
+              </div>
+
+              <div class="section-block">
+                <div class="section-heading"><h3>成员</h3><span class="muted small">含离桌/被踢历史行；分数由 score_events 求和</span></div>
+                <div class="table-wrap">
+                  <table class="data-table">
+                    <thead>
+                      <tr>
+                        <th>成员</th>
+                        <th>memberId</th>
+                        <th>userId</th>
+                        <th>类型</th>
+                        <th>状态</th>
+                        <th>分数</th>
+                        <th>标记</th>
+                        <th>加入时间</th>
+                        <th>离开时间</th>
+                      </tr>
+                    </thead>
+                    <tbody id="detail-members-body"></tbody>
+                  </table>
+                </div>
+                <p id="detail-members-empty" class="empty-state" hidden>暂无成员</p>
+              </div>
+
+              <div class="section-block">
+                <div class="section-heading"><h3>计分事件账本</h3><span class="muted small">只追加；退分引用原 give 事件</span></div>
+                <div class="table-wrap">
+                  <table class="data-table">
+                    <thead>
+                      <tr>
+                        <th>eventId</th>
+                        <th>类型</th>
+                        <th>时间</th>
+                        <th>转出成员</th>
+                        <th>转入成员</th>
+                        <th>分数</th>
+                        <th>refundOf</th>
+                        <th>退分状态</th>
+                        <th>操作者</th>
+                        <th>opId</th>
+                      </tr>
+                    </thead>
+                    <tbody id="detail-events-body"></tbody>
+                  </table>
+                </div>
+                <p id="detail-events-empty" class="empty-state" hidden>暂无计分事件</p>
+              </div>
+
+              <div class="section-block">
+                <div class="section-heading"><h3>个人事件流 feed</h3><span class="muted small">session_feed_events</span></div>
+                <div class="table-wrap">
+                  <table class="data-table">
+                    <thead>
+                      <tr>
+                        <th>eventSeq</th>
+                        <th>类型</th>
+                        <th>用户</th>
+                        <th>schema</th>
+                        <th>时间</th>
+                        <th>dedupeKey</th>
+                        <th>payload</th>
+                      </tr>
+                    </thead>
+                    <tbody id="detail-feed-body"></tbody>
+                  </table>
+                </div>
+                <p id="detail-feed-empty" class="empty-state" hidden>暂无个人事件</p>
+              </div>
+
+              <div class="section-block">
+                <div class="section-heading"><h3>历史可见性</h3><span class="muted small">session_visibility</span></div>
+                <div class="table-wrap">
+                  <table class="data-table">
+                    <thead>
+                      <tr>
+                        <th>用户</th>
+                        <th>ownerUserId</th>
+                        <th>可见</th>
+                        <th>隐藏时间</th>
+                        <th>更新时间</th>
+                      </tr>
+                    </thead>
+                    <tbody id="detail-visibility-body"></tbody>
+                  </table>
+                </div>
+                <p id="detail-visibility-empty" class="empty-state" hidden>暂无可见性记录</p>
+              </div>
+
+              <div class="section-block">
+                <div class="section-heading"><h3>Outbox 投递</h3><span class="muted small">outbox_messages</span></div>
+                <div class="table-wrap">
+                  <table class="data-table">
+                    <thead>
+                      <tr>
+                        <th>ID</th>
+                        <th>状态</th>
+                        <th>topic</th>
+                        <th>收件人</th>
+                        <th>completionSeq</th>
+                        <th>尝试次数</th>
+                        <th>可投递时间</th>
+                        <th>锁定至</th>
+                        <th>已投递</th>
+                        <th>失败时间</th>
+                        <th>最后错误</th>
+                        <th>dedupeKey</th>
+                        <th>payload</th>
+                      </tr>
+                    </thead>
+                    <tbody id="detail-outbox-body"></tbody>
+                  </table>
+                </div>
+                <p id="detail-outbox-empty" class="empty-state" hidden>暂无 Outbox 消息</p>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section id="tab-users" class="tab-panel" hidden>
+          <div class="panel-heading">
+            <div>
+              <h2>用户</h2>
+              <p>采用 v5 口径：已完成场次按参与成员行 DISTINCT session 统计，累计分数为重入成员行分数之和；可查看语音缓存与个人历史数据流，仅昵称支持受控修改。</p>
+            </div>
+            <span id="users-updated" class="updated-at"></span>
+          </div>
+
+          <div class="card">
+            <div class="query-bar">
+              <label class="filter-value">
+                <span>搜索用户</span>
+                <input id="users-search" type="search" maxlength="100" placeholder="用户 ID / 昵称" />
+              </label>
+              <label class="checkbox-field">
+                <input id="users-include-deleted" type="checkbox" checked />
+                <span>包含已注销用户</span>
+              </label>
+              <label>
+                <span>每页</span>
+                <select id="users-page-size">
+                  <option value="25">25</option>
+                  <option value="50">50</option>
+                  <option value="100">100</option>
+                </select>
+              </label>
+              <button id="users-apply" class="button button-primary" type="button">查询</button>
+            </div>
+            <p id="users-error" class="inline-error" role="alert" hidden></p>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>昵称</th>
+                    <th>用户 ID</th>
+                    <th>角色</th>
+                    <th>状态</th>
+                    <th>已完成场次</th>
+                    <th>累计分数</th>
+                    <th>进行中场次</th>
+                    <th>语音缓存</th>
+                    <th>最近参与</th>
+                    <th>创建时间</th>
+                    <th>操作</th>
+                  </tr>
+                </thead>
+                <tbody id="users-body"></tbody>
+              </table>
+            </div>
+            <p id="users-empty" class="empty-state" hidden>没有匹配的用户</p>
+            <div class="pagination">
+              <button id="users-prev" class="button" type="button">上一页</button>
+              <span id="users-page-info" class="muted"></span>
+              <button id="users-next" class="button" type="button">下一页</button>
+            </div>
+          </div>
+
+          <div id="user-detail" class="card session-detail" hidden>
+            <div class="detail-heading">
+              <div>
+                <h3 id="user-detail-title">用户详情</h3>
+                <p id="user-detail-meta" class="muted small"></p>
+              </div>
+              <div class="detail-actions">
+                <span id="user-detail-role" class="badge"></span>
+                <button id="user-detail-edit" class="button" type="button">修改昵称</button>
+                <button id="user-detail-close" class="button button-quiet" type="button">关闭</button>
+              </div>
+            </div>
+            <p id="user-detail-error" class="inline-error" role="alert" hidden></p>
+            <div id="user-detail-loading" class="loading" hidden>读取用户详情中…</div>
+            <div id="user-detail-content">
+              <div class="stat-grid">
+                <div class="stat"><span>已完成场次</span><strong id="user-total-num">—</strong></div>
+                <div class="stat"><span>累计分数</span><strong id="user-total-score">—</strong></div>
+                <div class="stat"><span>进行中场次</span><strong id="user-active-sessions">—</strong></div>
+                <div class="stat"><span>最近参与</span><strong id="user-last-played">—</strong></div>
+                <div class="stat"><span>语音缓存 ready / failed</span><strong id="user-voice-summary">—</strong><small id="user-voice-bytes">—</small></div>
+                <div class="stat"><span>创建时间</span><strong id="user-created">—</strong></div>
+                <div class="stat"><span>更新时间</span><strong id="user-updated">—</strong></div>
+                <div class="stat"><span>行版本 version</span><strong id="user-version">—</strong><small id="user-deleted-at">—</small></div>
+              </div>
+
+              <div class="section-block">
+                <div class="section-heading"><h3>语音缓存</h3><span class="muted small">user_voice_clips</span></div>
+                <div class="table-wrap">
+                  <table class="data-table">
+                    <thead>
+                      <tr>
+                        <th>方言</th>
+                        <th>状态</th>
+                        <th>清洗昵称</th>
+                        <th>版本</th>
+                        <th>大小</th>
+                        <th>更新时间</th>
+                        <th>路径</th>
+                      </tr>
+                    </thead>
+                    <tbody id="user-voice-body"></tbody>
+                  </table>
+                </div>
+                <p id="user-voice-empty" class="empty-state" hidden>暂无语音缓存记录</p>
+              </div>
+
+              <div class="section-block">
+                <div class="section-heading"><h3>参与场次</h3><span class="muted small">含离桌/被踢历史成员行；点击「查看对局」打开账本</span></div>
+                <div class="table-wrap">
+                  <table class="data-table">
+                    <thead>
+                      <tr>
+                        <th>房间</th>
+                        <th>对局</th>
+                        <th>session 状态</th>
+                        <th>成员类型 / 状态</th>
+                        <th>成员分数</th>
+                        <th>memberId</th>
+                        <th>completionSeq</th>
+                        <th>开始时间</th>
+                        <th>结束时间</th>
+                        <th>操作</th>
+                      </tr>
+                    </thead>
+                    <tbody id="user-sessions-body"></tbody>
+                  </table>
+                </div>
+                <p id="user-sessions-empty" class="empty-state" hidden>暂无参与场次</p>
+              </div>
+
+              <div class="section-block">
+                <div class="section-heading"><h3>个人事件流</h3><span class="muted small">最近 50 条 session_feed_events</span></div>
+                <div class="table-wrap">
+                  <table class="data-table">
+                    <thead>
+                      <tr>
+                        <th>eventSeq</th>
+                        <th>类型</th>
+                        <th>对局</th>
+                        <th>schema</th>
+                        <th>时间</th>
+                        <th>dedupeKey</th>
+                        <th>payload</th>
+                      </tr>
+                    </thead>
+                    <tbody id="user-feed-body"></tbody>
+                  </table>
+                </div>
+                <p id="user-feed-empty" class="empty-state" hidden>暂无个人事件</p>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section id="tab-flow" class="tab-panel" hidden>
+          <div class="panel-heading">
+            <div>
+              <h2>数据流</h2>
+              <p>展示 v5 事件流水线：session 结束写入个人 feed 事件与 Outbox，Outbox worker 投递后更新 delivered/failed，历史隐藏/恢复写入可见性与个人事件；同时展示全局最近计分事件。</p>
+            </div>
+            <span id="flow-updated" class="updated-at"></span>
+          </div>
+          <p id="flow-error" class="inline-error" role="alert" hidden></p>
+
+          <div class="card">
+            <div class="card-heading"><h3>流状态与总量</h3><span id="flow-state" class="badge">读取中</span></div>
+            <div class="stat-grid">
+              <div class="stat"><span>stream lastCompletionSeq</span><strong id="flow-last-completion-seq">—</strong></div>
+              <div class="stat"><span>stream lastEventSeq</span><strong id="flow-last-event-seq">—</strong></div>
+              <div class="stat"><span>最新 session completionSeq</span><strong id="flow-latest-completion-seq">—</strong></div>
+              <div class="stat"><span>最新 feed eventSeq</span><strong id="flow-latest-event-seq">—</strong></div>
+              <div class="stat"><span>feed 事件总数</span><strong id="flow-feed-total">—</strong></div>
+              <div class="stat"><span>可见性记录 / 隐藏</span><strong id="flow-visibility-total">—</strong></div>
+              <div class="stat"><span>Outbox 总数</span><strong id="flow-outbox-total">—</strong></div>
+              <div class="stat"><span>Outbox 已投递</span><strong id="flow-outbox-delivered">—</strong></div>
+              <div class="stat"><span>Outbox 待投递</span><strong id="flow-outbox-pending">—</strong></div>
+              <div class="stat"><span>Outbox 失败</span><strong id="flow-outbox-failed">—</strong></div>
+              <div class="stat"><span>计分事件总数</span><strong id="flow-score-events-total">—</strong></div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-heading"><h3>Outbox 投递队列</h3><span class="muted small">最近 200 条，按 id 倒序</span></div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>ID</th>
+                    <th>状态</th>
+                    <th>topic</th>
+                    <th>收件人</th>
+                    <th>session</th>
+                    <th>completionSeq</th>
+                    <th>尝试次数</th>
+                    <th>可投递时间</th>
+                    <th>锁定至</th>
+                    <th>已投递</th>
+                    <th>失败时间</th>
+                    <th>最后错误</th>
+                    <th>dedupeKey</th>
+                    <th>payload</th>
+                  </tr>
+                </thead>
+                <tbody id="flow-outbox-body"></tbody>
+              </table>
+            </div>
+            <p id="flow-outbox-empty" class="empty-state" hidden>暂无 Outbox 消息</p>
+          </div>
+
+          <div class="card">
+            <div class="card-heading"><h3>个人事件流 feed</h3><span class="muted small">按 eventSeq 倒序</span></div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>eventSeq</th>
+                    <th>类型</th>
+                    <th>用户</th>
+                    <th>session</th>
+                    <th>schema</th>
+                    <th>时间</th>
+                    <th>dedupeKey</th>
+                    <th>payload</th>
+                  </tr>
+                </thead>
+                <tbody id="flow-feed-body"></tbody>
+              </table>
+            </div>
+            <p id="flow-feed-empty" class="empty-state" hidden>暂无 feed 事件</p>
+          </div>
+
+          <div class="card">
+            <div class="card-heading"><h3>历史可见性</h3><span class="muted small">session_visibility</span></div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>用户</th>
+                    <th>ownerUserId</th>
+                    <th>session</th>
+                    <th>房间</th>
+                    <th>可见</th>
+                    <th>隐藏时间</th>
+                    <th>更新时间</th>
+                  </tr>
+                </thead>
+                <tbody id="flow-visibility-body"></tbody>
+              </table>
+            </div>
+            <p id="flow-visibility-empty" class="empty-state" hidden>暂无可见性记录</p>
+          </div>
+
+          <div class="card">
+            <div class="card-heading"><h3>最新计分事件</h3><span class="muted small">按 eventId 倒序，跨所有 session</span></div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>eventId</th>
+                    <th>session</th>
+                    <th>类型</th>
+                    <th>时间</th>
+                    <th>转出成员</th>
+                    <th>转入成员</th>
+                    <th>分数</th>
+                    <th>refundOf</th>
+                    <th>退分状态</th>
+                    <th>操作者</th>
+                    <th>opId</th>
+                  </tr>
+                </thead>
+                <tbody id="flow-events-body"></tbody>
+              </table>
+            </div>
+            <p id="flow-events-empty" class="empty-state" hidden>暂无计分事件</p>
+          </div>
+        </section>
+
         <section id="tab-logs" class="tab-panel" hidden>
           <div class="panel-heading">
             <div>
               <h2>连接日志</h2>
               <p>
-                记录业务 TCP 的连接、身份认证、退出登录、全部业务请求（含成功与被拒）及协议异常，并展示客户端 IP 与请求路径；仅保存在 API 进程内存中，重启后清空，不记录登录凭证、openid 或原始报文。
+                记录业务 TCP/WebSocket 的连接、身份认证、退出登录、全部业务请求（含成功与被拒）及协议异常，并展示客户端 IP 与请求路径；仅保存在 API 进程内存中，重启后清空，不记录登录凭证、openid 或原始报文。
               </p>
             </div>
             <span id="logs-updated" class="updated-at"></span>
@@ -252,12 +811,7 @@
               </label>
               <label class="filter-value">
                 <span>筛选</span>
-                <input
-                  id="logs-keyword"
-                  type="search"
-                  maxlength="100"
-                  placeholder="用户 ID / 昵称 / IP / 路径 / 消息"
-                />
+                <input id="logs-keyword" type="search" maxlength="100" placeholder="用户 ID / 昵称 / IP / 路径 / 消息" />
               </label>
             </div>
             <p id="logs-summary" class="muted small logs-summary"></p>
@@ -411,8 +965,8 @@
       <form id="edit-form" method="dialog">
         <div class="dialog-heading">
           <div>
-            <h3>修改用户资料</h3>
-            <p class="muted small">当前仅可修改用户昵称；仅提交发生变化的字段，并检查该行是否已被其他操作修改。</p>
+            <h3>修改用户昵称</h3>
+            <p class="muted small">仅可修改用户昵称；仅提交发生变化的字段，并检查该行是否已被其他操作修改。</p>
           </div>
           <button id="edit-close" class="button button-quiet" type="button" aria-label="关闭">关闭</button>
         </div>

@@ -897,3 +897,166 @@ canvas {
     min-width: 120px;
   }
 }
+
+.mono {
+  font-family: var(--mono);
+  font-size: 12px;
+}
+
+.cell-sub {
+  display: block;
+  margin-top: 2px;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 400;
+  white-space: normal;
+  word-break: break-all;
+}
+
+.data-table td.cell-wrap {
+  white-space: normal;
+  min-width: 180px;
+  max-width: 460px;
+  word-break: break-word;
+  line-height: 1.45;
+}
+
+.data-table td.cell-payload {
+  min-width: 180px;
+  max-width: 460px;
+  white-space: normal;
+}
+
+.data-table td.cell-payload summary {
+  cursor: pointer;
+  color: var(--accent-dark);
+  font-size: 11px;
+  font-weight: 600;
+  user-select: none;
+}
+
+.data-table td.cell-payload pre {
+  margin: 6px 0 0;
+  padding: 8px;
+  max-height: 260px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface-soft);
+  font-family: var(--mono);
+  font-size: 11px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.link-button {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  color: var(--accent-dark);
+  cursor: pointer;
+  font: inherit;
+  font-weight: 600;
+  text-align: left;
+  text-decoration: underline;
+  text-decoration-style: dotted;
+  text-underline-offset: 3px;
+}
+
+.link-button:hover {
+  color: var(--accent);
+}
+
+.row-action {
+  min-height: 27px;
+  padding: 2px 8px;
+  font-size: 12px;
+}
+
+.cell-actions {
+  font-family: var(--sans);
+}
+
+.cell-actions .button + .button {
+  margin-left: 4px;
+}
+
+.section-block {
+  margin-top: 18px;
+}
+
+.section-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 8px;
+}
+
+.section-heading h3 {
+  font-size: 14px;
+}
+
+.session-detail {
+  margin-top: 16px;
+}
+
+.detail-heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 12px;
+}
+
+.detail-heading h3 {
+  font-size: 17px;
+  word-break: break-all;
+}
+
+.detail-heading p {
+  margin-top: 4px;
+}
+
+.detail-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.checkbox-field {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 36px;
+  padding-bottom: 2px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.checkbox-field input {
+  width: auto;
+  min-height: 0;
+  margin: 0;
+}
+
+.sessions-filters {
+  padding-bottom: 4px;
+}
+
+.query-bar label > span {
+  white-space: nowrap;
+}
+
+@media (max-width: 900px) {
+  .detail-heading {
+    flex-direction: column;
+  }
+
+  .detail-actions {
+    justify-content: flex-start;
+  }
+}

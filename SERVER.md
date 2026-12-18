@@ -12,14 +12,11 @@
 
 ```text
 微信小程序
-   ├─ HTTPS/WSS 443（/ws、/api/v1、/api/v1/events/poll、/healthz、/static/avatars/*）
-   │      ▼
-   │   caddy:443（阿里云 DNS-01 自动申请/续期证书）→ api:3100
-   └─ TCP 35338（原始 TCP 业务长连接）
-          ▼
-api 公网入口（INGRESS_PORT=35338，IPv6 双栈套接字；按首字节分流）
-   ├─ TLS（0x16）→ caddy:443（兼容 https://anglaoworkshop.xyz:35338 静态/健康检查）
-   └─ 其余 TCP / 空闲连接 → 同进程业务 TCP（保留真实客户端 IP；TCP_PORT=3101 仍监听供本机直连/测试）
+   唯一公网入站 TCP 35338（IPv6 双栈套接字；按首字节分流）
+   ├─ TLS（0x16）→ caddy:443（容器内网；阿里云 DNS-01 自动申请/续期证书）
+   │      ├─ /ws、/api/v1、/api/v1/events/poll、/healthz、/static/avatars/* → api:3100
+   │      └─ /admin* → admin:3200（仅 admin profile 启动时可用）
+   └─ 原始 TCP 业务长连接 → 同进程业务 TCP（保留真实客户端 IP；TCP_PORT=3101 仅容器内网供健康检查/测试）
    ▼
 api（Node 26 + Fastify + WebSocket/TCP 长连接，HTTP 与业务同进程）
    │ Docker 内网 5432
@@ -30,13 +27,13 @@ db（PostgreSQL 17）
 backup（PostgreSQL 17 客户端，每 12 小时 pg_dump 到 backups 卷）
 ```
 
-以下可选链路只在使用 `admin` profile 时启动，与公网入口完全分离：
+以下可选链路只在使用 `admin` profile 时启动；公网仍只经 35338 的 HTTPS 路径访问：
 
 ```text
-服务器本机浏览器，或通过 SSH 端口转发的管理终端
-   │ http://127.0.0.1:ADMIN_LOCAL_PORT
+浏览器 https://<DOMAIN>:35338/admin/
+   │ TLS（35338）→ caddy:443 → /admin* 反代
    ▼
-admin（独立管理进程；宿主机端口只绑定 127.0.0.1；不经过 Caddy 或公网）
+admin（独立管理进程；只监听 Docker 内网 3200，不发布宿主机端口）
    ├─ PostgreSQL（只读查询与白名单更新）
    ├─ monitor 卷：读取公网 API 指标 Socket 与 sysmon Socket
    └─ static 卷（只读）：检查语音缓存
@@ -49,17 +46,17 @@ sysmon（宿主机网络命名空间、只读根文件系统、非 root、无发
 |---|---|
 | 仓库与后端目录 | 后端独立仓库 `msch_backend`，服务器目录 `/home/anglao/msch_backend`，即仓库根目录；除特别说明外，`docker compose` 命令都在该目录执行 |
 | Compose 项目名 | `compose.yaml` 顶层 `name: backend`，与原合并仓库时代的项目名一致，用于沿用已有数据卷（`backend_pgdata`、`backend_static`、`backend_caddy_data`、`backend_caddy_config`）；不要修改或删除卷名 |
-| 对外入口 | `https://anglaoworkshop.xyz` / `wss://anglaoworkshop.xyz/ws`（443 发布到 Caddy，反代 `api:3100`）承载 WebSocket 业务长连接、HTTP 回退 `/api/v1<path>`、事件轮询 `/api/v1/events/poll`、`/healthz` 与静态头像 `/static/avatars/*`；`anglaoworkshop.xyz:35338` 承载原始 TCP 业务长连接（UTF-8 JSON 行协议、`protocolVersion: 5`），同端口 TLS 流入 Caddy 以兼容带端口 HTTPS 访问。持久连接与 HTTP 回退共用业务状态与业务码；旧 v4 客户端会收到 `close 4402` 并被关闭 |
-| 健康检查 | `https://anglaoworkshop.xyz/healthz`（或 `https://anglaoworkshop.xyz:35338/healthz`），正常返回 `{"status":"ok"}`；数据库不可用返回 HTTP 503 与 `{"status":"error"}` |
-| 入站端口 | 公网放行 TCP 443（HTTPS/WSS）与 TCP 35338（原始 TCP 业务长连接）；SSH 22 建议只允许管理 IP 或跳板机。不要开放 80、5432、3100、3101。管理台只发布到宿主机回环 `127.0.0.1:ADMIN_LOCAL_PORT`，不开放给局域网或公网。服务器需启用 IPv6 套接字支持（业务 TCP 与入口监听 `::` 双栈，可接受 IPv4-mapped 连接） |
+| 对外入口 | 公网只开放 TCP 35338：原始 TCP 长连接使用 `anglaoworkshop.xyz:35338`（UTF-8 JSON 行协议、`protocolVersion: 5`）；同端口 TLS 流向 Caddy，提供 `https://anglaoworkshop.xyz:35338` / `wss://anglaoworkshop.xyz:35338/ws`，承载 WebSocket 业务长连接、HTTP 回退 `/api/v1<path>`、事件轮询 `/api/v1/events/poll`、`/healthz`、静态头像 `/static/avatars/*` 与可选管理台 `/admin/`。持久连接与 HTTP 回退共用业务状态与业务码；旧 v4 客户端会收到 `close 4402` 并被关闭 |
+| 健康检查 | `https://anglaoworkshop.xyz:35338/healthz`，正常返回 `{"status":"ok"}`；数据库不可用返回 HTTP 503 与 `{"status":"error"}` |
+| 入站端口 | 服务器安全组/防火墙**只放行 TCP 35338**；不要开放 80、443、22、5432、3100、3101 等业务端口（运维 SSH 入口由基础设施另行控制）。管理台不发布宿主机端口，随 35338 的 HTTPS `/admin/` 提供并在登录后访问。服务器需启用 IPv6 套接字支持（业务 TCP 与入口监听 `::` 双栈，可接受 IPv4-mapped 连接） |
 | 出站 | 不做限制；构建需要访问镜像源、npm、Go 模块和 GitHub，运行需要访问微信 API 与阿里云 DNS API |
-| 反向代理与分流 | `caddy` 将宿主机 443 发布到 Caddy 的 `https://{$DOMAIN}` 站点并反代到 `api:3100`，承担 `/ws`、`/api/v1`、`/api/v1/events/poll`、`/healthz` 与静态头像；`api` 将容器内 `35338` 发布到宿主机，按连接首字节分流：TLS 转发到 `caddy:443`，其余直接交给同进程业务 TCP 处理（保留真实客户端地址；业务 TCP 端口 `3101` 仍单独监听供本机直连/测试） |
+| 反向代理与分流 | 仅 `api` 发布宿主机 `35338:35338`；`caddy`、`admin`、`db` 均不发布宿主机端口。`api` 入口按连接首字节分流：TLS 转发到容器内 `caddy:443`，其余直接交给同进程业务 TCP 处理（保留真实客户端地址）。Caddy 站点 `https://{$DOMAIN}` 反代 `/ws`、`/api/v1`、`/api/v1/events/poll`、`/healthz` 与静态头像到 `api:3100`，并把 `/admin*` 反代到 `admin:3200` |
 | 证书 | 通过 `github.com/caddy-dns/alidns` 做 DNS-01 验证，不依赖 80/443 入站，也不需要手工创建 TXT 记录；`DOMAIN` 的 DNS 必须托管在阿里云云解析 |
-| API 配置 | `compose.yaml` 固定 `NODE_ENV=production`、`WX_MOCK=0`、`PORT=3100`、`TCP_PORT=3101`、`INGRESS_PORT=35338`、`INGRESS_TLS_TARGET=caddy:443`、`STATIC_DIR=/data/static`，并从 `POSTGRES_PASSWORD` 生成 `DATABASE_URL`。`PUBLIC_BASE_URL` 默认 `https://anglaoworkshop.xyz`。API 进程的 HTTP、公网入口与业务 TCP 均监听 IPv6 双栈 `::` |
+| API 配置 | `compose.yaml` 固定 `NODE_ENV=production`、`WX_MOCK=0`、`PORT=3100`、`TCP_PORT=3101`、`INGRESS_PORT=35338`、`INGRESS_TLS_TARGET=caddy:443`、`STATIC_DIR=/data/static`，并从 `POSTGRES_PASSWORD` 生成 `DATABASE_URL`。`PUBLIC_BASE_URL` 默认 `https://anglaoworkshop.xyz:35338`。API 进程的 HTTP、公网入口与业务 TCP 均监听 IPv6 双栈 `::` |
 | 数据卷 | `pgdata`（数据库）、`backups`（数据库自动备份，最多 3 份）、`static`（上传头像）、`caddy_data`（证书与 ACME 状态）、`caddy_config`；实际卷名带 Compose 项目名前缀，操作时不要依赖手写卷名 |
 | 数据库命名与备份 | 生产库固定 `moshang`、生产角色 `moshang`，测试库使用独立 `moshang_test`；`backup` 服务每 12 小时执行一次 `pg_dump -Fc` 并校验，文件名为 `moshang-YYYYMMDDTHHMMSSZ.dump`（UTC），只保留最近 3 份；自动备份只保存到本机 `backups` 卷，异地复制仍需人工执行 |
 | 配置文件 | `Caddyfile` 以只读方式挂载；`.env` 只存在于服务器并被 Git 忽略，权限设为 `600` |
-| 管理台（可选） | 使用 Compose `admin` profile 时才启动管理进程与宿主机指标采集器；管理端口只绑定宿主机回环地址，通过本机浏览器或 SSH 端口转发访问，不需要管理域名或管理员 TLS 证书。公网 Caddy 不代理管理路径 |
+| 管理台（可选） | 使用 Compose `admin` profile 时才启动管理进程与宿主机指标采集器；管理进程只监听 Docker 内网 `admin:3200`，不发布宿主机端口，公网经唯一入站 `35338` 的 HTTPS `/admin/` 访问（Caddy 反向代理，独立管理台登录与 CSRF 保护），不需要单独管理域名或证书 |
 
 当前仓库的自动化边界：
 
@@ -68,7 +65,7 @@ sysmon（宿主机网络命名空间、只读根文件系统、非 root、无发
 - `compose.yaml` 的 `backup` 服务每 12 小时自动备份一次数据库并保留最近 3 份，但没有异地复制、外部监控告警和日志轮转配置。第 5 节的异地复制与恢复演练仍需人工执行。
 - 健康检查用于启动顺序和状态展示；容器进入 `unhealthy` 不会自动重启，需要按本文人工处理。
 - 生产镜像由 Docker 构建并按 Compose 服务名管理，没有按 Git 提交保留的镜像标签；代码回滚靠重新构建稳定提交，不能假设旧镜像仍在本地可用。
-- 管理台默认关闭，且公网 Caddy 没有管理台路由；启用后只把端口发布到宿主机回环地址 `127.0.0.1`，由本机或 SSH 隧道访问。管理台不是公网小程序接口的一部分。
+- 管理台默认关闭（未启用 `admin` profile 时 `/admin*` 上游不可用）；启用后只通过唯一入站端口 35338 的 HTTPS `/admin/` 路径访问，管理进程不发布宿主机端口。管理台不是公网小程序接口的一部分，仍使用独立登录凭据、同源校验、CSRF、登录限速和会话 Cookie 保护。
 - 数据库结构只由 `db/schema.sql` 定义，不再有 `migrations/` 顺序迁移链或 `migrate` 命令；当前也没有旧 v4 数据到 v5 的搬运/导入脚本。v4→v5 或后续任何基线结构变化都只能停机、完成并验证离机备份后执行 `db:reset:prod -- --yes` 重建 `desk` schema，旧用户、进行中场次、历史与账本数据会被丢弃（如需留档只能保留旧版备份离机存放，v5 不读取旧结构）。
 
 ## 2. 首次部署
@@ -77,7 +74,7 @@ sysmon（宿主机网络命名空间、只读根文件系统、非 root、无发
 
 - Linux 云服务器（Ubuntu 24.04 LTS 即可），已安装 Docker Engine 和 Docker Compose 插件。
 - 域名 A 记录已指向服务器公网 IP，DNS 托管在阿里云云解析；中国大陆服务器还需完成 ICP 备案。
-- 安全组和系统防火墙放行 TCP 443 与 TCP 35338，SSH 22 仅对管理来源开放。管理台只监听宿主机回环地址，不需要、也不应为它开放防火墙端口。
+- 安全组和系统防火墙只放行 TCP 35338。HTTPS/WSS、HTTP 回退、事件轮询、静态头像、管理台与原始 TCP 业务长连接全部复用该端口，不依赖 443 或 80 入站。
 - 已准备小程序 AppID、AppSecret，以及只授予云解析 DNS 权限的阿里云 RAM 子账号 AccessKey。不要使用阿里云主账号 AccessKey，也不要把凭据提交到仓库。
 - 服务器能够拉取 GitHub 仓库，建议使用只读 Deploy Key 或受保护的 HTTPS 凭据；不要把 GitHub Token 拼进克隆 URL 或写入脚本。
 
@@ -107,7 +104,7 @@ cd /home/anglao/msch_backend
 docker compose config --services          # 确认项目名为 backend，数据卷名沿用 backend_*
 docker compose up -d
 docker compose ps
-curl -fsS https://anglaoworkshop.xyz/healthz
+curl -fsS https://anglaoworkshop.xyz:35338/healthz
 ```
 
 确认服务与数据正常、观察一段时间后，再删除旧目录 `/home/anglao/moshang` 和临时备份 `.moshang-backend.env.bak`；旧 GitHub 仓库 `AngLao/msch` 仅作历史归档，不再用于部署。
@@ -130,13 +127,13 @@ vim .env
 | `POSTGRES_PASSWORD` | PostgreSQL 用户 `moshang` 的密码。Compose 会直接把它拼进 `DATABASE_URL`，请使用字母、数字或十六进制等 URL 安全字符，例如 `openssl rand -hex 24`；密码中的 `@`、`:`、`/`、`#` 等字符可能破坏连接串。它只在首次初始化 `pgdata` 时生效，之后不会因修改 `.env` 自动变更角色密码 |
 | `JWT_SECRET` | 至少 32 个字符，例如 `openssl rand -hex 32` |
 | `WX_APPID` / `WX_SECRET` | 真实小程序凭据，仅保存在服务器；缺失时生产 API 拒绝启动 |
-| `PUBLIC_BASE_URL` | 当前对外地址，生产为 `https://anglaoworkshop.xyz`（标准 HTTPS 443），用于拼接头像等静态资源 URL；升级自旧版时确认 `.env` 中不再保留 `:35338` 后缀，否则新头像 URL 仍会带旧端口 |
+| `PUBLIC_BASE_URL` | 当前对外地址，生产为 `https://anglaoworkshop.xyz:35338`（唯一入站端口），用于拼接头像等静态资源 URL；必须与前端 request/static 地址一致 |
 | `TCP_PORT` / `INGRESS_PORT` / `INGRESS_TLS_TARGET` | 生产 Compose 固定为容器内业务 TCP `3101`、公网入口 `35338` 与 Caddy 内部 HTTPS 上游 `caddy:443`；`.env.example` 保留同名项供本地或非 Compose 运行参考，本地不启用公网入口时设 `INGRESS_PORT=0` |
 | `DOMAIN` | 纯域名，不带协议和端口，例如 `anglaoworkshop.xyz`；用于 Caddy 站点与证书 |
 | `ALIYUN_ACCESS_KEY_ID` / `ALIYUN_ACCESS_KEY_SECRET` | RAM 子账号凭据，供 Caddy 通过 DNS-01 增删验证记录 |
 | `ADMIN_USERNAME` / `ADMIN_PASSWORD_HASH` | 管理台独立登录凭据。只在启用 `admin` profile 时需要；密码哈希用 `admin:password:prod` 生成，`.env` 不保存明文密码 |
 | `ADMIN_DB_WRITES` | 管理台数据库编辑开关，默认 `0`；只有确认需要浏览器修改白名单字段时才设为 `1` |
-| `ADMIN_LOCAL_PORT` | 管理台发布到宿主机 `127.0.0.1` 的端口，默认 `9443`；没有管理域名，也不需要 TLS 证书。远程管理使用 SSH 端口转发 |
+| 管理台访问 | 不发布宿主机端口；启用 `admin` profile 后访问 `https://<DOMAIN>:35338/admin/`，凭据与数据库账号独立 |
 
 `.env` 是敏感文件：只在服务器维护，权限 `600`，不要提交、不要随数据库备份外传；如确需留副本，应单独加密保存。更换服务器或重新初始化数据卷时，必须重新准备一份有效的 `.env`。
 
@@ -163,7 +160,7 @@ docker compose logs --tail=100 backup
 - 数据库结构唯一真相是 `db/schema.sql`（镜像已复制 `db/`，不再复制 `migrations/`）。`db:init:prod` 只允许空 `desk` schema，创建表、索引、触发器、初始房间与 `desk.schema_meta`（`version=1`、`checksum=db/schema.sql` 的 SHA-256、`applied_at`）；`db:check:prod` 校验 `schema_meta` 的版本与校验和；`db:reset:prod` 必须显式追加 `-- --yes`，会 `DROP SCHEMA desk CASCADE` 后按基线重建且不会自动备份。
 - 如果服务器上已有 v4 的 `pgdata` 数据卷，不要按首次部署执行 `db:init:prod`（旧 `desk` schema 非空会被拒绝）；请直接按第 4.1 节做 v5 破坏性升级：先停机并验证离机备份，再执行 `docker compose run --rm --no-deps api npm run db:reset:prod -- --yes`。该操作丢弃旧用户、进行中场次、历史与账本，且没有数据搬运脚本。
 - 不要手工修改 `desk.schema_meta` 或尝试恢复旧 `desk.schema_migrations` 表；当前版本没有 `migrate`/`migrate:prod` 命令，也不执行 `001`–`009` 迁移文件。首次启动后 `backup` 服务会立即生成第一份备份，之后每 12 小时一次。
-- `db` 不发布宿主机端口；`caddy` 发布宿主机 `443:443`（HTTPS/WSS 与 HTTP 回退/事件轮询），`api` 发布 `35338:35338`（原始 TCP 业务入口，容器内再由 TLS/原始 TCP 分流）。
+- 只有 `api` 发布宿主机 `35338:35338`（原始 TCP 业务入口，容器内再由 TLS/原始 TCP 分流）；`caddy`、`admin`、`db` 均不发布宿主机端口。
 - Caddy 首次申请证书需要一段时间，失败时看 `docker compose logs caddy`，确认 DNS、RAM 权限、AccessKey 和出站网络。
 
 ### 2.5 首次验证
@@ -172,15 +169,15 @@ docker compose logs --tail=100 backup
 
 ```bash
 docker compose run --rm --no-deps api npm run db:check:prod
-curl -fsS https://anglaoworkshop.xyz/healthz
+curl -fsS https://anglaoworkshop.xyz:35338/healthz
 # 期望：{"status":"ok"}
 ```
 
 若服务器无法回环访问自己的公网域名，可在服务器上用 `--resolve` 直接验证本机 Caddy 与证书：
 
 ```bash
-curl -fsS --resolve anglaoworkshop.xyz:443:127.0.0.1 \
-  https://anglaoworkshop.xyz/healthz
+curl -fsS --resolve anglaoworkshop.xyz:35338:127.0.0.1 \
+  https://anglaoworkshop.xyz:35338/healthz
 ```
 
 再从外部网络访问同一地址，并在微信开发者工具/真机（v5 前端）确认登录、开桌、给分、退分、WebSocket/TCP v5 实时同步、HTTP 回退/事件轮询、历史记录和头像上传/加载。`/healthz` 会实际查询数据库，返回 503 表示 API 连不上数据库，不能只根据容器是否运行判断服务正常。
@@ -188,14 +185,14 @@ curl -fsS --resolve anglaoworkshop.xyz:443:127.0.0.1 \
 前端生产配置位于前端仓库 `msch_frontend` 的 `miniprogram/config/env.ts`，当前为：
 
 ```text
-WS_URL        wss://anglaoworkshop.xyz/ws
+WS_URL        wss://anglaoworkshop.xyz:35338/ws
 TCP_HOST      anglaoworkshop.xyz
 TCP_PORT      35338
-HTTP_BASE_URL https://anglaoworkshop.xyz
-STATIC_BASE   https://anglaoworkshop.xyz/static
+HTTP_BASE_URL https://anglaoworkshop.xyz:35338
+STATIC_BASE   https://anglaoworkshop.xyz:35338/static
 ```
 
-前端按 WebSocket → TCP（IPv6 套接字族）→ HTTP 回退的优先级自动切换，持久连接协议版本均为 `protocolVersion: 5`；HTTP 活动时通过 `POST /api/v1/events/poll` 获取实时推送。微信公众平台需要同时配置 socket 合法域名 `wss://anglaoworkshop.xyz`、request 合法域名 `https://anglaoworkshop.xyz` 与 TCP 合法域名 `anglaoworkshop.xyz`（不填写端口；覆盖 TCPSocket、request 与 downloadFile）。域名、端口、前端配置和后台合法域名必须一致。
+前端按 WebSocket → TCP（IPv6 套接字族）→ HTTP 回退的优先级自动切换，持久连接协议版本均为 `protocolVersion: 5`；HTTP 活动时通过 `POST /api/v1/events/poll` 获取实时推送。微信公众平台需要同时配置可带端口的合法域名（socket `wss://anglaoworkshop.xyz:35338`、request `https://anglaoworkshop.xyz:35338`）与 TCP 合法域名 `anglaoworkshop.xyz`（不填端口，端口由前端固定为 35338；覆盖 TCPSocket、request 与 downloadFile）。域名、端口、前端配置和后台合法域名必须一致。
 
 旧 v4 客户端与 v5 后端不兼容：v5 服务会先下发 `close` 帧（`4402`）再关闭连接，旧版小程序无法继续使用。本次上线须在升级窗口内先完成服务器 v5 部署与数据库重建，再立即发布并验证 v5 小程序；具体步骤与回退见第 4 节与 [RELEASE.md](RELEASE.md)。
 
@@ -238,7 +235,7 @@ docker compose logs --tail=100 db
 docker compose logs --tail=100 backup
 ```
 
-正常状态为 `db` 与 `api` 均 `healthy`、`caddy` 正在运行；随后再用 `curl -fsS https://anglaoworkshop.xyz/healthz` 与 `ss -ltn` 确认 443、35338 监听正常。日志检查无需常驻 `-f`，只有排查问题时才跟随输出，避免终端断开后留下无用会话。
+正常状态为 `db` 与 `api` 均 `healthy`、`caddy` 正在运行；随后再用 `curl -fsS https://anglaoworkshop.xyz:35338/healthz` 与 `ss -ltn` 确认宿主机只监听/映射 35338，容器内 `caddy` 仅在 Docker 内网监听 443。日志检查无需常驻 `-f`，只有排查问题时才跟随输出，避免终端断开后留下无用会话。
 
 - 单独重启服务：`docker compose restart api`、`docker compose restart caddy`、`docker compose restart db`。`restart` 不会重新读取 `.env`、`compose.yaml` 或重新构建镜像；修改这些配置后使用对应的 `docker compose up -d <service>`，让容器按新配置重建。
 - 修改 `Caddyfile` 后，文件虽已挂载进容器，但 Caddy 不会自动重载，需要执行：
@@ -253,21 +250,16 @@ docker compose logs --tail=100 backup
 - `compose.yaml` 自身没有声明日志轮转。定期执行 `df -h` 和 `docker system df` 检查占用；宿主机是否限制 Docker 日志大小以 Docker daemon 配置为准。不要在未确认卷用途时执行清理卷或 `docker compose down -v`。
 - 自动备份由 `backup` 服务执行；用 `docker compose logs --tail=100 backup` 确认最近一次备份成功，用 `docker compose exec backup ls -lh /backups` 查看当前最多 3 份备份。只留在 `backups` 卷中的备份与数据库在同一台服务器，仍需按第 5.2 节复制到异地。
 
-### 3.1 本机管理台（可选）
+### 3.1 Web 管理台（可选，仅经 35338 入站）
 
-管理台用于数据库可视化浏览与受控修改、服务器与连接指标、语音缓存检查。它只在 `admin` profile 下启动，默认部署不受影响。管理台不需要管理域名、TLS 证书或局域网放行：Compose 只把容器端口发布到宿主机回环地址 `127.0.0.1:${ADMIN_LOCAL_PORT:-9443}`，不监听 `0.0.0.0`，也不经过公网 Caddy。运行总览中的「当前连接用户与业务流量」展示当前在线用户 ID、昵称、连接数、最早连接时间，以及当前业务 TCP/WebSocket 长连接的收发数据量、当前进程累计传输总量和已认证/未认证连接数；统计包含业务 TCP 与 WebSocket 应用层收发字节（含协议与心跳帧，不含 HTTPS 静态资源），累计值从 API 进程本次启动开始，API 重启后归零。
+管理台用于 v5 业务数据可视化、数据库只读浏览与受控修改、服务器与连接指标、语音缓存检查。它只在 `admin` profile 下启动，默认部署不受影响。管理台不发布宿主机端口，也不需要单独的管理域名或管理员 TLS 证书：公网经唯一入站端口 35338 的 HTTPS `/admin/` 路径进入 Caddy，再由 Caddy 反代到 Docker 内网 `admin:3200`。未启用 `admin` profile 时该路径返回上游错误，其余小程序接口不受影响。运行总览中的「当前连接用户与业务流量」展示当前在线用户 ID、昵称、连接数、最早连接时间，以及当前业务 TCP/WebSocket 长连接的收发数据量、当前进程累计传输总量和已认证/未认证连接数；统计包含业务 TCP 与 WebSocket 应用层收发字节（含协议与心跳帧，不含 HTTPS 静态资源），累计值从 API 进程本次启动开始，API 重启后归零。
+
+管理台页面重构为 v5 桌次中心视图：运行总览展示业务数据总览与房间/进行中对局；「对局与账本」按房间、用户、对局 ID/名称/房主筛选进行中与历史 session，支持查看全部成员行（含离桌/被踢历史行）、只追加计分事件账本（give/refund 与 refundOf、退分状态）、个人事件流 feed、历史可见性与 Outbox 投递；「用户」按 v5 口径展示已完成场次、重入累计分数、进行中场次、语音缓存与参与场次，并支持受控昵称修改；「数据流」展示 stream 游标与 feed/visibility/outbox/最新计分事件流水线；连接日志、原始数据库浏览与修改审计保留。
 
 访问方式：
 
-- 在服务器本机浏览器打开 `http://127.0.0.1:9443/admin/`。
-- 从管理终端远程访问时使用 SSH 本地端口转发，保持该会话打开：
-
-  ```bash
-  ssh -N -L 127.0.0.1:9443:127.0.0.1:9443 anglao@ANGLAO-desktop
-  # 另开终端或本机浏览器，访问 http://127.0.0.1:9443/admin/
-  ```
-
-  本机端口被占用时可改为 `-L 127.0.0.1:19443:127.0.0.1:9443`，浏览器使用 `http://127.0.0.1:19443/admin/`；不要加 `-g` 或把本地监听地址改成 `0.0.0.0`。用完后断开 SSH 即可停止远程访问。
+- 启用 `admin` profile 后，在任意能访问唯一入站端口的浏览器打开 `https://anglaoworkshop.xyz:35338/admin/`，使用 `.env` 中的 `ADMIN_USERNAME` 与对应明文密码登录；登录凭据独立于小程序账号。
+- 管理台不发布宿主机端口，也不需要 SSH 端口转发或额外放行端口。管理进程只监听 Docker 内网 `admin:3200`，Caddy 是唯一入口。
 
 首次启用：
 
@@ -278,9 +270,8 @@ cd /home/anglao/msch_backend
 docker compose build api
 docker compose run --rm api npm run admin:password:prod
 
-# 2. 编辑 .env，写入 ADMIN_USERNAME、上一步输出的 ADMIN_PASSWORD_HASH、
-#    默认只读的 ADMIN_DB_WRITES=0 和本机端口 ADMIN_LOCAL_PORT=9443；
-#    不需要 ADMIN_DOMAIN、ADMIN_BIND_IP 或 ADMIN_PUBLIC_PORT
+# 2. 编辑 .env，写入 ADMIN_USERNAME、上一步输出的 ADMIN_PASSWORD_HASH 与默认只读的 ADMIN_DB_WRITES=0；
+#    不需要 ADMIN_DOMAIN、ADMIN_BIND_IP、ADMIN_PUBLIC_PORT 或 ADMIN_LOCAL_PORT
 chmod 600 .env
 
 # 3. 确认数据库为当前 v5 基线（审计表等已包含在 db/schema.sql 中，无需迁移；
@@ -297,24 +288,25 @@ docker compose --profile admin logs --tail=100 admin sysmon
 本机验证：
 
 ```bash
-# 启动后应返回 200
-curl -sS -o /dev/null -w '%{http_code}\n' http://127.0.0.1:9443/admin/
+# 经唯一入站端口访问，启动后应返回 200
+curl -sS -o /dev/null -w '%{http_code}\n' https://anglaoworkshop.xyz:35338/admin/
 
-# 应显示 127.0.0.1:9443，不能显示 0.0.0.0:9443 或 *:9443
-ss -ltn | grep ':9443'
+# 容器内管理进程只监听 3200，宿主机只发布 35338；不应出现 443/9443 发布
+docker compose ps
+ss -ltn | grep -E ':(35338|443|9443)\b' || true
 ```
 
 说明：
 
-- 管理台默认只读，`ADMIN_DB_WRITES=0`。需要浏览器修改用户昵称时，确认风险后将 `.env` 的 `ADMIN_DB_WRITES` 改为 `1`，再执行 `docker compose --profile admin up -d admin`。管理台随 v5 移除省份/城市编辑，`users` 可写字段只有 `nickname`；计分、场次、成员、历史、outbox、序号和语音缓存表始终只读；修改成功会写入 `desk.admin_audit_log`，记录操作者、表、主键、修改列名和时间，不记录字段值。
-- 管理台通过本机 HTTP 访问，Cookie 不设置 `Secure`，只依赖宿主机回环绑定、`HttpOnly`、`SameSite=Strict`、同源 Origin 和 CSRF 令牌保护。远程访问必须走 SSH 端口转发，不要把该端口改绑到局域网地址、反向代理或公网入口。
+- 管理台默认只读，`ADMIN_DB_WRITES=0`。需要浏览器修改用户昵称时，确认风险后将 `.env` 的 `ADMIN_DB_WRITES` 改为 `1`，再执行 `docker compose --profile admin up -d admin`。管理台随 v5 移除省份/城市编辑，`users` 可写字段只有 `nickname`；计分、场次、成员、历史、outbox、序号和语音缓存表始终只读；修改成功会写入 `desk.admin_audit_log`，记录操作者、表、主键、修改列名和时间，不记录字段值。业务数据页（总览、对局、用户、数据流）只读查询；用户昵称修改仍复用 `/admin/api/tables/users/update` 的白名单、行版本与审计机制。
+- 管理台经 HTTPS 访问时由 Caddy 传入 `X-Forwarded-Proto: https`，会话 Cookie 自动带上 `Secure`；同时保留 `HttpOnly`、`SameSite=Strict`、同源 Origin 校验、CSRF 令牌与登录失败限速。不要把管理路径改到未受 TLS 保护的入口，也不要关闭这些校验。
 - 管理台「连接日志」展示业务 TCP/WebSocket 最近 500 条连接事件与业务请求的操作路径、结果、用户和客户端 IP（IPv4-mapped 地址规范化为 IPv4），只保存在 API 进程内存，API 重启后清空；HTTP 回退业务请求以连接 ID `0` 记录，高频事件轮询不逐条记录；不记录 token、openid 或原始报文，IP 不写入数据库。TCP 客户端 IP 由公网入口直接交给同进程业务 TCP 时保留；经 Caddy 的 WebSocket/HTTP 连接优先取反向代理提供的 `X-Forwarded-For`。
-- `admin` 进程不接收 `JWT_SECRET`、微信或 TTS 凭据。登录凭据独立于小程序；会话只保存在管理进程内存中，重启 `admin`、修改密码或重建容器后需要重新登录。容器内 `admin:3200` 仅用于宿主机回环端口映射和健康检查，不对公网发布。
+- `admin` 进程不接收 `JWT_SECRET`、微信或 TTS 凭据。登录凭据独立于小程序；会话只保存在管理进程内存中，重启 `admin`、修改密码或重建容器后需要重新登录。容器内 `admin:3200` 仅用于 Caddy 反向代理和健康检查，宿主机不发布该端口。
 - 旧版本若配置过管理域名或 `caddy-admin`，新版本不再使用 `ADMIN_DOMAIN`、`ADMIN_BIND_IP`、`ADMIN_PUBLIC_PORT` 和 `Caddyfile.admin`，可以从 `.env` 删除这些变量并停止旧的 `caddy-admin` 容器；若旧 `caddy-admin` 仍占用端口，首次升级改用 `docker compose --profile admin up -d --remove-orphans` 清理旧容器。不要删除数据库、静态资源或 Caddy 的 `caddy_data` 卷。
 - 修改昵称后不会从管理进程直接调用游戏 API 的 TTS 队列；游戏 API 在读取房间语音时发现昵称哈希不匹配会按现有逻辑重新生成，期间管理台缓存检查显示为昵称变化或待处理。
 - `sysmon` 使用 `network_mode: host` 读取宿主机网络命名空间和只读 `/proc`，不发布端口，不挂载 Docker Socket，根文件系统只读、非 root、丢弃全部 Linux capabilities 并禁止提权。它仍然能看到宿主机网络栈和内核统计，属于比普通 API 容器更高的权限；不启用管理 profile 时不会运行。不要给它挂载 Docker Socket 或其他宿主机目录。
-- 默认部署和未启用 profile 时，公网 Caddy 不会启动或代理任何管理路径。需要暂时停止管理台时执行 `docker compose stop admin sysmon`，不要使用 `docker compose down -v`。
-- 公网入口 `https://anglaoworkshop.xyz/admin/` 与 `https://anglaoworkshop.xyz:35338/admin/` 均不提供管理台页面；管理台无法从其他局域网主机直接访问，只能通过服务器本机或 SSH 端口转发。
+- 默认部署和未启用 profile 时，`https://anglaoworkshop.xyz:35338/admin/` 上游不可用，不提供管理台页面。需要暂时停止管理台时执行 `docker compose stop admin sysmon`，不要使用 `docker compose down -v`。
+- 管理台启用后可通过唯一入站端口的 HTTPS `/admin/` 从任意外部管理终端访问；务必使用强密码、保持 `ADMIN_DB_WRITES=0` 除非确需修改昵称，并在不再需要时停止 `admin` profile。
 
 ## 4. 更新发布
 
@@ -366,7 +358,7 @@ docker compose up -d
 docker compose ps
 docker compose logs --tail=100 api
 docker compose logs --tail=100 backup
-curl -fsS https://anglaoworkshop.xyz/healthz
+curl -fsS https://anglaoworkshop.xyz:35338/healthz
 
 # 5. 仅当本次 Caddyfile 有改动时执行
 docker compose exec caddy caddy reload --config /etc/caddy/Caddyfile
@@ -380,10 +372,10 @@ docker compose exec caddy caddy reload --config /etc/caddy/Caddyfile
 - 如果 `git status --short` 显示服务器上有已跟踪文件的修改，先查明来源，不要覆盖；如果 `git pull --ff-only` 被拒绝，说明服务器历史与远端分叉，停下检查，不要使用 force push 或 `git reset --hard`。
 - `.env` 被 Git 忽略，正常不会出现在 `git status` 中，`git pull` 也不会覆盖它；更新后仍要确认没有新增必填环境变量。可先用 `git diff HEAD..origin/main -- .env.example compose.yaml` 核对是否需要补配置。
 - `Dockerfile.caddy` 的 builder 阶段固定 `GOPROXY=https://goproxy.cn,direct` 与 `GOSUMDB=sum.golang.google.cn`，供国内服务器下载 Go 模块与校验和；需要更换代理时修改该文件后重新执行 `docker compose build caddy`，并同步更新本条说明。
-- 确认 `caddy` 映射 `443:443`、`api` 映射 `35338:35338`、`INGRESS_TLS_TARGET=caddy:443`，容器与宿主机均有 IPv6 套接字支持；`.env` 的 `PUBLIC_BASE_URL` 为 `https://anglaoworkshop.xyz`。安全组和系统防火墙放行 TCP 443 与 35338。
+- 确认只有 `api` 映射 `35338:35338`，`caddy`/`admin`/`db` 不发布宿主机端口，`INGRESS_TLS_TARGET=caddy:443`（容器内网），容器与宿主机均有 IPv6 套接字支持；`.env` 的 `PUBLIC_BASE_URL` 为 `https://anglaoworkshop.xyz:35338`。安全组和系统防火墙只放行 TCP 35338。
 - 生产环境不要运行 `npm run smoke` 或修改 `WX_MOCK`。冒烟脚本依赖 mock 微信身份，只适用于本地/独立测试环境。
 - 发布后用真实 v5 小程序走一遍关键链路（注册/登录、开桌/加入、给分、退分、WebSocket/TCP v5 同步、HTTP 回退与事件轮询、历史记录/离线缓存、隐藏恢复、管理员历史、头像上传），再观察一段日志。`/healthz` 只代表 API 与数据库连接正常，不代表业务功能已验证。当前协议为 `protocolVersion: 5`，旧 v4 客户端会收到 `close 4402`，须在本次窗口立即发布并验证前端 v5。
-- 启用管理台 profile 时，除公网检查外，还应在本机或 SSH 端口转发后打开 `http://127.0.0.1:9443/admin/` 验证登录、指标和数据库页；用 `ss -ltn` 确认管理端口只绑定 `127.0.0.1`。管理台已随 v5 移除省份/城市编辑，可写字段仅 `users.nickname`；审计表、语音缓存表等已包含在 `db/schema.sql`，不需要单独迁移。
+- 启用管理台 profile 时，打开 `https://anglaoworkshop.xyz:35338/admin/` 验证登录、运行总览、对局与账本、用户、数据流、指标和数据库页；确认 `docker compose ps` 中宿主机只发布 35338，没有为管理台额外发布端口。管理台可写字段仅 `users.nickname`；审计表、语音缓存表等已包含在 `db/schema.sql`，不需要单独迁移。
 - 升级完成后确认 `backup` 容器已生成新的 `moshang-*.dump`，`db:check:prod` 输出通过，并保留升级前的 v4 备份离机存档直到确认不再需要回退或留档。
 
 ### 4.2 常规代码更新（db/schema.sql 未变化）
@@ -406,7 +398,7 @@ docker compose up -d api
 docker compose ps
 docker compose logs --tail=100 api
 docker compose run --rm --no-deps api npm run db:check:prod   # 只读校验，确认结构仍匹配
-curl -fsS https://anglaoworkshop.xyz/healthz
+curl -fsS https://anglaoworkshop.xyz:35338/healthz
 ```
 
 若本次 `db/schema.sql` 有变化，单基线模式下没有增量迁移可执行，必须按 4.1 的“停机、离机备份、`db:reset:prod -- --yes`、重建”处理；这会丢弃旧数据。任何情况下都不要执行旧 `migrate` 命令或手工修改 `desk.schema_meta`。
@@ -534,7 +526,7 @@ docker compose run --rm --no-deps api npm run db:check:prod
 docker compose up -d
 docker compose ps
 docker compose logs --tail=100 backup
-curl -fsS https://anglaoworkshop.xyz/healthz
+curl -fsS https://anglaoworkshop.xyz:35338/healthz
 ```
 
 恢复完成后确认 `backup` 容器已重新启动并生成新的 `moshang-*.dump`，再核对关键业务数据（用户、场次、成员、给分/退分事件与历史记录），最后看服务日志。恢复前生成的备份文件不要立即删除，直到确认恢复结果和数据完整性。
@@ -544,7 +536,7 @@ curl -fsS https://anglaoworkshop.xyz/healthz
 ## 6. 安全与凭据轮换
 
 - `.env` 权限保持 `600`，只给部署/运维账号读取；不要粘贴到聊天、工单、日志或提交到 Git。GitHub 仓库使用最小权限的部署凭据，服务器上的私钥同样限制权限。
-- 入站仅保留 443、35338 和受控 SSH；不要开放 80、5432、3100、3101。Caddy 的证书使用 DNS-01 验证，不依赖 80 入站。
+- 公网入站只保留 TCP 35338；不要开放 80、443、22、5432、3100、3101 等端口（服务器运维 SSH 入口由独立基础设施策略控制）。Caddy 的证书使用 DNS-01 验证，不依赖 80/443 入站。
 - 阿里云 RAM 子账号只授予云解析 DNS 所需权限；AccessKey 泄露时先在阿里云禁用/轮换，再更新服务器 `.env`，不要等证书到期才处理。
 - 定期更新操作系统安全补丁与 Docker Engine，关注 Caddy 与 Node 基础镜像的安全更新；升级 PostgreSQL 大版本不能只改镜像标签，需按独立方案备份、验证兼容性后再做。
 - `backups` 卷、备份目录和备份文件按敏感数据管理；服务器账号使用 SSH 密钥而非共享密码，离职或不再使用的凭据及时撤销。
@@ -563,19 +555,19 @@ curl -fsS https://anglaoworkshop.xyz/healthz
 
 | 现象 | 先检查 | 处理方向 |
 |---|---|---|
-| 外部无法访问 `https://anglaoworkshop.xyz` / `wss://anglaoworkshop.xyz/ws` 或 `:35338`、证书报错或无法签发 | DNS A/AAAA 记录是否指向本机、安全组/防火墙是否放行 TCP 443 与 35338、`docker compose ps` 端口映射、`docker compose logs api`（入口分流）与 `docker compose logs caddy` | 修正 DNS 或 443/35338 入站；确认 `caddy` 发布 `443:443`、`api` 发布 `35338:35338`、`INGRESS_TLS_TARGET=caddy:443` 可达、`DOMAIN` 正确、AccessKey 有效且具备云解析权限、服务器可出站访问阿里云与 ACME。容器与宿主机需启用 IPv6 套接字。不要用开放 80 替代 DNS-01 |
+| 外部无法访问 `https://anglaoworkshop.xyz:35338` / `wss://anglaoworkshop.xyz:35338/ws` 或原始 TCP `anglaoworkshop.xyz:35338`、证书报错或无法签发 | DNS A/AAAA 记录是否指向本机、安全组/防火墙是否放行 TCP 35338、`docker compose ps` 端口映射、`docker compose logs api`（入口分流）与 `docker compose logs caddy` | 修正 DNS 或 35338 入站；确认只有 `api` 发布 `35338:35338`、`caddy` 不发布 443、`INGRESS_TLS_TARGET=caddy:443` 可达、`DOMAIN` 正确、AccessKey 有效且具备云解析权限、服务器可出站访问阿里云与 ACME。容器与宿主机需启用 IPv6 套接字。不要用开放 80/443 替代 |
 | 请求返回 502 | `docker compose ps` 中 `api` 是否健康、`docker compose logs api` | API 未启动或反复退出时先看日志。常见原因是 `.env` 缺必填值、`JWT_SECRET` 少于 32 字符、缺少微信凭据或容器构建失败；修复后用 `docker compose up -d api` 重建 |
 | `/healthz` 返回 503 | `db` 状态和日志、磁盘空间、是否刚修改过数据库密码 | 数据库未就绪或 API 连不上数据库。不要在未确认前删除 `pgdata`；密码改动必须同时更新角色密码与 `POSTGRES_PASSWORD` 并重建 API |
 | `docker compose` 报缺少变量或 API 启动即退出 | 是否在 `/home/anglao/msch_backend` 执行；Compose 必填的 `POSTGRES_PASSWORD`、`JWT_SECRET`、`DOMAIN`、阿里云 AccessKey 是否齐全；生产 API 还需要 `WX_APPID`、`WX_SECRET` | 按 `.env.example` 补齐 `.env`。`PUBLIC_BASE_URL` 虽有默认值，仍应设为当前对外地址。生产 API 强制 `WX_MOCK=0`，不要改回 mock |
 | 数据库初始化/重置失败或新版本启动失败 | `db:init:prod`/`db:reset:prod -- --yes` 命令输出、镜像是否包含 `db/`、`docker compose logs api`、发布前离机备份是否可用 | 不要继续启动不兼容版本，也不要手工修改 `desk.schema_meta` 或恢复旧 `desk.schema_migrations`。确认是否误对非空旧库执行 `db:init:prod`（应改用 4.1 的停机备份后 `db:reset:prod -- --yes`）；若已清空而需恢复数据，按 5.3 恢复备份，v4 旧备份必须配合旧版 v4 应用（见 4.3），不能由 v5 镜像直接读取 |
 | `db:check:prod` 报结构版本或校验和不一致 | 当前镜像的 `db/schema.sql`、目标数据库是否仍为旧 v4 结构、镜像是否按最新代码重建 | 不要手工改 `desk.schema_meta` 绕过校验。首次部署用 `db:init:prod`；旧 v4 库须按 4.1 停机备份后执行 `db:reset:prod -- --yes`；随后重新执行 `db:check:prod` 应通过，并重建 `api` 确保使用新镜像 |
 | 旧版小程序登录后立即断开/反复重连、连接日志出现 `4402` | 连接日志中的协议版本不匹配记录、微信后台当前发布的小程序版本、`docker compose logs api` | v5 后端会以 `close 4402` 拒绝旧 v4 帧，这是预期的不兼容保护；立即发布并验证 v5 小程序。不要为兼容旧版而降低服务端 `protocolVersion` |
-| 小程序能打开但业务请求/推送失败、WebSocket 无法连接或 TCP 不更新/不重连 | 前端仓库 `msch_frontend` 的 `miniprogram/config/env.ts`、微信后台服务器域名（wss/request 为 `https://anglaoworkshop.xyz`，TCP 为 `anglaoworkshop.xyz` 不填端口）、`docker compose logs api`、`docker compose logs caddy`、`ss -ltn` 是否监听 443 与 35338、容器内 3100/3101 | 确认前端使用 `protocolVersion: 5` 的三通道配置（WS_URL、TCP_HOST/TCP_PORT、HTTP_BASE_URL），Caddy 将 `/ws` 与 `/api/v1` 反代到 `api:3100`，入口分流正常、IPv6 套接字可用；`/api/v1/events/poll` 需 Bearer 鉴权且客户端约每 2 秒轮询；协议不匹配（含旧 v4）会收到 `close` 帧 `4402`，token 无效收到 `4401` 后重登；`/healthz` 正常不代表持久连接或轮询链路正常 |
-| 头像无法加载或上传后丢了 | `PUBLIC_BASE_URL`（应为 `https://anglaoworkshop.xyz`）、域名/端口是否和前端一致、`static` 卷是否仍存在 | 修正对外地址并重建 API；v5 头像只通过 `/user/uploadAvatar` 更新并由服务端返回 `{url}` 入库（`/user/updateUserInfo` 不再接受头像字段，注册也不再接受头像），确认前端已按此改造、并保留旧头像清理逻辑；确认没有误删 `static` 卷。恢复备份前先确认文件在卷内，而不是只在宿主机临时目录 |
+| 小程序能打开但业务请求/推送失败、WebSocket 无法连接或 TCP 不更新/不重连 | 前端仓库 `msch_frontend` 的 `miniprogram/config/env.ts`、微信后台服务器域名（wss/request 为带 `:35338` 的 HTTPS/WSS 地址，TCP 为 `anglaoworkshop.xyz` 不填端口且前端固定端口 35338）、`docker compose logs api`、`docker compose logs caddy`、`ss -ltn` 是否只发布 35338、容器内 3100/3101 | 确认前端使用 `protocolVersion: 5` 的三通道配置（WS_URL、TCP_HOST/TCP_PORT、HTTP_BASE_URL 均指向 35338；静态地址与 `PUBLIC_BASE_URL` 一致），Caddy 将 `/ws` 与 `/api/v1` 反代到 `api:3100`，入口分流正常、IPv6 套接字可用；`/api/v1/events/poll` 需 Bearer 鉴权且客户端约每 2 秒轮询；协议不匹配（含旧 v4）会收到 `close` 帧 `4402`，token 无效收到 `4401` 后重登；`/healthz` 正常不代表持久连接或轮询链路正常 |
+| 头像无法加载或上传后丢了 | `PUBLIC_BASE_URL`（应为 `https://anglaoworkshop.xyz:35338`）、域名/端口是否和前端一致、`static` 卷是否仍存在 | 修正对外地址并重建 API；v5 头像只通过 `/user/uploadAvatar` 更新并由服务端返回 `{url}` 入库（`/user/updateUserInfo` 不再接受头像字段，注册也不再接受头像），确认前端已按此改造、并保留旧头像清理逻辑；确认没有误删 `static` 卷。恢复备份前先确认文件在卷内，而不是只在宿主机临时目录 |
 | 自动备份没有新文件或 `backup` 容器反复重启 | `docker compose ps backup`、`docker compose logs --tail=100 backup`、`POSTGRES_PASSWORD` 是否与当前数据库角色密码一致 | 自动备份每 12 小时执行一次，失败会清理临时文件并保留已有备份；确认 `db` 健康后执行 `docker compose exec backup /bin/sh /usr/local/bin/backup-db.sh --once` 定位错误。不要删除 `backups` 卷作为排查手段 |
 | 磁盘被日志或备份写满 | `df -h`、`docker system df`、`docker compose exec backup du -sh /backups`、`/home/anglao/msch-backups` 大小 | 自动备份最多保留最近 3 份；清理手工或异地备份前确认保留量，检查容器日志与 Docker daemon 日志限制。不要用删除数据卷的方式释放空间 |
-| 管理台本机地址打不开 | `docker compose --profile admin ps`、`admin` 日志、是否已执行 `docker compose --profile admin up -d`、`ADMIN_LOCAL_PORT` 是否冲突 | 在服务器本机请求 `http://127.0.0.1:<端口>/admin/`；远程访问需保持 SSH 端口转发。确认 `ss -ltn` 中端口只绑定 `127.0.0.1`，不要把管理端口改为局域网或公网绑定 |
-| 管理台提示来源无效或无法登录 | 浏览器地址是否是当前转发的本机地址，是否混用了 `localhost` 与 `127.0.0.1` 或不同端口 | 使用页面实际来源的完整地址；管理接口只接受 Origin 与 Host 一致的同源请求，拒绝跨源和非 HTTP(S) 来源。登录失败次数过多会暂时限速，稍后重试 |
+| 管理台地址打不开或返回 502 | `docker compose --profile admin ps`、`admin` 日志、是否已执行 `docker compose --profile admin up -d`、`Caddyfile` 的 `/admin*` 路由、35338 的 TLS 入口 | 请求 `https://anglaoworkshop.xyz:35338/admin/`；确认 `admin` 容器健康且与 `caddy` 同处内部网络。管理台不发布宿主机端口，不要额外映射或开放端口 |
+| 管理台提示来源无效或无法登录 | 浏览器地址是否与访问域名/端口一致、Caddy 是否保留原始 Host、访问是否为 HTTPS | 使用 `https://anglaoworkshop.xyz:35338/admin/` 同一来源访问；管理接口只接受 Origin 与 Host 一致的同源请求，拒绝跨源和非 HTTP(S) 来源。登录失败次数过多会暂时限速，稍后重试 |
 | 管理台主机或连接指标不可用 | `docker compose --profile admin logs sysmon`、API 日志、`monitor` 卷是否存在 | 停止 `sysmon` 或 API 时对应区块显示不可用，其余页面仍可使用；确认 `sysmon` 以管理员启动的 profile 运行且没有挂载 Docker Socket。在线用户与流量区块不可用时，确认管理台与 API 共用 `monitor` 卷、API 为包含流量统计的新镜像；累计传输量在 API 容器重建或进程重启后归零属于预期行为。不要用放宽权限到宿主机根目录的方式修复 |
 | 管理台数据库编辑按钮不可用 | `ADMIN_DB_WRITES` 是否为 `1`、当前表是否在可写白名单 | 默认只读是预期行为；`users` 只有昵称可改，省份/城市已随 v5 移除。计分、场次、成员、历史、outbox 和缓存表不能通过管理台写入，应通过业务接口或维护流程处理 |
 
@@ -588,5 +580,5 @@ docker compose config --services
 docker compose logs --tail=200 api
 docker compose logs --tail=200 caddy
 docker compose logs --tail=200 backup
-curl -fsS https://anglaoworkshop.xyz/healthz
+curl -fsS https://anglaoworkshop.xyz:35338/healthz
 ```
