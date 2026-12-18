@@ -2,6 +2,73 @@
 
 本仓库为独立后端仓库 `msch_backend`；服务器部署、更新、数据库初始化/重置、备份与恢复、凭据轮换和故障排查以 [SERVER.md](SERVER.md) 为准。拆分前合并仓库时期的历史发布记录已归档，不再随本仓库维护。
 
+## 2026-12-19 Web 管理台 v5 数据流重构与仅 35338 入站
+
+本次发布提交：
+- 代码、测试与文档：`fb7b29e`（`refactor(admin): 重构 v5 管理台数据视图并收敛 35338 单端口入站`）。
+- 发布记录：本次发布记录提交（`docs(release): 记录管理台 v5 数据流重构与 35338 单端口入站`）。
+
+### 内容与数据影响
+
+- 管理台业务视图重构：新增只读接口 `GET /admin/api/overview`（业务计数、schema 基线、stream 游标、房间与进行中对局）、`GET /admin/api/sessions`（`roomNo/userId/search/beforeCompletionSeq/limit`，返回房间选项、进行中对局与历史对局）、`GET /admin/api/sessions/:id`（session 摘要、全部成员行及派生标记、计分事件账本、个人 feed 事件、历史可见性、Outbox）、`GET /admin/api/users`（`search/includeDeleted/limit/offset`，按 v5 口径统计已完成场次/累计分数/进行中场次/语音缓存/最近参与）、`GET /admin/api/users/:id`（用户资料、语音缓存、参与场次、个人 feed）与 `GET /admin/api/data-flow`（stream 游标、feed/visibility/outbox 流水与全局最近计分事件）。这些接口均要求管理台登录会话，读事务使用 `REPEATABLE READ READ ONLY` 和 5 秒语句超时，只读、不提供任意 SQL。
+- 管理台页面改为「运行总览 / 对局与账本 / 用户 / 数据流 / 连接日志 / 数据库 / 修改记录」七个栏目：总览展示业务数据概览与房间/进行中对局；对局页支持按房间、用户、对局 ID/名称/房主筛选，查看成员行（含离桌/被踢历史行）、give/refund 事件及退款引用、feed、可见性与 Outbox；用户页支持搜索、查看语音缓存与参与场次，并复用既有 `/admin/api/tables/users/update` 白名单昵称修改（仍要求 `ADMIN_DB_WRITES=1`、`xmin` 行版本与 CSRF）；数据流页展示完整流水线；对局/数据流/总览/连接日志在页签可见时约每 5 秒刷新。原主机、网络、API/PG、在线用户流量与语音缓存区块保留。
+- 部署入口收敛为唯一入站 TCP `35338`：`compose.yaml` 只让 `api` 发布宿主机 `35338:35338`，`caddy`、`admin`、`db` 均不再发布宿主机端口；`Caddyfile` 在容器内 443 上把 `/admin*` 反代到 `admin:3200`，其余路径仍反代 `api:3100`；35338 的 TLS 流入仍由 `api` 入口按首字节转发到 `caddy:443`。`PUBLIC_BASE_URL` 默认改为 `https://anglaoworkshop.xyz:35338`。移除 `ADMIN_LOCAL_PORT` 及管理台宿主机回环映射。
+- 管理台经 Caddy HTTPS 转发时（`X-Forwarded-Proto: https`）会话 Cookie 自动附加 `Secure`，本地 HTTP 开发仍不设置 `Secure`；保留 `HttpOnly`、`SameSite=Strict`、同源 Origin、CSRF 与登录限速。
+- 数据库结构无变化：`db/schema.sql` 未修改，不需要执行 `db:init`、`db:reset:prod -- --yes` 或停机重建。管理台新接口读取现有 v5 基线表；如数据库仍为旧 v4 结构，应先按上一发布记录完成 v5 升级。
+- 前端同步：**必须同步发布**或至少同步更新部署配置，因为服务器不再发布 443。小程序生产配置需改为 `WS_URL=wss://anglaoworkshop.xyz:35338/ws`、`HTTP_BASE_URL=https://anglaoworkshop.xyz:35338`、`STATIC_BASE=https://anglaoworkshop.xyz:35338/static`，TCP 仍为 `anglaoworkshop.xyz:35338`；微信公众平台合法域名需按实际支持方式配置并真机验证。后端返回的头像等静态 URL 将带 `:35338`。小程序业务协议、DTO 与错误码本身不变（仍为 `protocolVersion: 5`）；详见 [docs/frontend-v5-migration-report.md](docs/frontend-v5-migration-report.md) 第 13 节。
+- 管理台不发布宿主机端口后，只能经 `https://anglaoworkshop.xyz:35338/admin/` 访问；启用 `admin` profile 前该路径无上游。管理台凭据仍独立于小程序，`ADMIN_DB_WRITES` 默认 `0`。
+
+### 推送与服务器更新命令（维护者手动执行）
+
+```bash
+# 本地：推送（本次提交不自动推送）
+git push origin main
+
+# 服务器：拉取并构建包含新管理台页面的镜像
+cd /home/anglao/msch_backend
+git status --short
+git pull --ff-only origin main
+chmod 600 .env
+
+# 1. 必须更新 .env：PUBLIC_BASE_URL 带 :35338；可删除 ADMIN_LOCAL_PORT
+#    PUBLIC_BASE_URL=https://anglaoworkshop.xyz:35338
+vim .env
+
+# 2. 重建镜像与容器（api 镜像同时包含管理台静态页与进程）
+docker compose build api
+# 已启用管理台 profile 时：
+# docker compose --profile admin build
+
+# 3. 让 Compose 移除 caddy/admin 的宿主机端口映射并应用新镜像/环境
+docker compose up -d
+# docker compose --profile admin up -d
+docker compose ps
+
+# 4. 验证：宿主机只发布 35338，HTTPS/WSS/健康检查均走 35338
+docker compose run --rm --no-deps api npm run db:check:prod
+curl -fsS https://anglaoworkshop.xyz:35338/healthz
+# 启用管理台后访问 https://anglaoworkshop.xyz:35338/admin/ 验证登录与各数据页
+```
+
+- 安全组/系统防火墙只保留 TCP 35338 入站，确认已关闭 443、9443 等旧入口；不要为管理台额外映射端口。`Caddyfile` 为只读挂载，`docker compose up -d` 会重建容器并加载新配置。
+- 本次无需数据库初始化/重建，也无需修改 `db/schema.sql`；`db:check:prod` 仅做只读校验。不要对生产执行 `db:reset:prod -- --yes`。
+- 若服务器 `.env` 仍保留旧 `PUBLIC_BASE_URL=https://anglaoworkshop.xyz`，会覆盖 Compose 新默认值并导致头像 URL 仍指向 443，务必改为带 `:35338` 的值。
+- 小程序侧需同步改为 35338 后重新发布；仅更新后端而不更新小程序会导致旧地址（443）无法访问。旧 v4 协议客户端仍会被 `close 4402` 拒绝。
+- 管理台启用后首次登录与数据页为真实浏览器手工验证项；`ADMIN_DB_WRITES` 非必要保持 `0`。
+
+### 验证步骤与本次结果
+
+```bash
+npm run typecheck
+npm run build
+npm test          # 需要独立 PostgreSQL 17 测试库；目标库名必须 _test 结尾
+npm run smoke     # 需要独立测试环境与 WX_MOCK 配置
+```
+
+- 已验证（开发机，使用环境自带 Node 执行等价命令；环境 PATH 无 `node`/`npm`）：`tsc --noEmit`（类型检查）与 `tsc -p tsconfig.json`（构建）退出码 0；`node --check admin/admin.js` 退出码 0；管理台 HTML/JS 元素 ID 引用检查无缺失。
+- 已验证（不依赖数据库的测试）：排除 `test/integration.test.ts` 后运行其余全部测试文件，管理台前后端/数据浏览/部署配置等用例通过；其中本次新增 `test/admin-explorer-unit.test.ts`（模拟数据库验证总览、对局详情、用户目录与数据流聚合）与 `test/deployment-config.test.ts`（仅发布 35338、Caddy `/admin*` 路由、`.env.example` 地址）全部通过，3 个 Windows Unix Socket 平台用例跳过。随后对 `admin-explorer-unit`、`admin-security`、`deployment-config` 复跑仍通过。
+- 未验证：真实 PostgreSQL 17 上的 `npm test`（含 `test/integration.test.ts` 与新增管理台查询在真实 v5 schema 上的执行结果）、`npm run smoke`（含管理台可选链路与新数据接口断言）、真实浏览器管理台页面、`docker compose` 重建与 35338 单端口 TLS/WSS/HTTP/TCP 真机联调、微信公众平台带端口合法域名配置、`msch_frontend` 同步改造。开发机无 PostgreSQL 17 测试库、Docker/Caddy 与真实小程序，本次不得宣称已完成真实数据库集成测试或线上冒烟；发布前需在独立测试环境重跑 `npm test`、`npm run smoke` 并补记真实结果。
+
 ## 2026-12-19 桌次中心破坏性重构：协议 v5 与单基线事件账本数据库
 
 本次发布提交：
