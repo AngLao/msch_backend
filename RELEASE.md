@@ -6,6 +6,7 @@
 
 本次发布提交：
 - 迁移、部署、测试与文档：`4293fd8`（`feat(db): 清理历史旧表并增加数据库自动备份`）。
+- 发布记录：`2df850c`（`docs(release): 记录旧表清理与数据库自动备份`）。
 
 ### 内容与数据影响
 
@@ -16,25 +17,31 @@
 - 数据库迁移变更：新增 `009_drop_legacy_tables.sql`，会删除旧表及其数据，不可逆；发布前先备份，迁移失败时不要启动不兼容版本，必要时按 `SERVER.md` 第 5 节恢复备份。
 - 前端无需同步发布：TCP v4 契约、接口字段、业务错误码与实时推送均无变更。
 
-### 推送与服务器更新命令（维护者手动执行）
+### 更新到 `2df850c` 的服务器指引（维护者手动执行）
 
 ```bash
 # 本地：推送（本次提交不自动推送）
 git push origin main
 
-# 服务器：先备份当前数据库，再更新代码并执行迁移 009
-cd /home/anglao/moshang_backend
+# 服务器（/home/anglao/msch_backend）：确认目录、提交与 .env，再备份数据库
+cd /home/anglao/msch_backend
 git status --short
+git log --oneline -3
+test -f .env && echo ".env exists"
 git pull --ff-only origin main
+# 2df850c 是本次目标发布提交，应包含 4293fd8 的代码、迁移与 compose 变更
+git merge-base --is-ancestor 2df850c HEAD && echo "已包含 2df850c"
 
-install -d -m 700 /home/anglao/moshang-backups
-backup="/home/anglao/moshang-backups/moshang-$(date -u +%Y%m%dT%H%M%SZ).dump"
+install -d -m 700 /home/anglao/msch-backups
+backup="/home/anglao/msch-backups/moshang-$(date -u +%Y%m%dT%H%M%SZ).dump"
 docker compose exec -T db pg_dump -U moshang -d moshang -Fc > "$backup"
 docker compose exec -T db pg_restore --list < "$backup" > /dev/null
 ls -lh "$backup"
 
+# 重建 API 镜像并执行迁移 009（删除历史旧表，不可逆）
 docker compose build api
 docker compose run --rm --no-deps api npm run migrate:prod
+# 启动/重建全部服务，包含新增的 backup 服务与 backups 卷
 docker compose up -d
 docker compose ps
 docker compose logs --tail=100 api
@@ -47,6 +54,7 @@ curl -fsS https://anglaoworkshop.xyz:35338/healthz
 ```
 
 - 若当前服务器未运行 `db`，先执行 `docker compose up -d db` 等其健康后再备份；首次执行 `docker compose up -d` 后 `backup` 会生成第一份自动备份。
+- `2df850c` 只修改发布文档，实际代码、迁移与 Compose 变更来自其父提交 `4293fd8`；服务器拉取到 `2df850c` 即可同时获得两者。若服务器尚未运行 `backup` 服务，执行 `docker compose up -d` 会按新 `compose.yaml` 创建它。
 - `migrate:prod` 已应用过 `009` 后再次执行会跳过；不要手工修改 `desk.schema_migrations` 或删除旧表迁移记录。
 - 需要立即验证自动备份可执行 `docker compose exec backup /bin/sh /usr/local/bin/backup-db.sh --once`，再查看 `docker compose logs --tail=50 backup` 与 `/backups` 列表；保留策略按文件名时间倒序最多 3 份。
 - 回退边界：`009` 删除的旧表不可恢复；如需回退到迁移前状态，按 `SERVER.md` 第 5.3 节使用发布前备份恢复，恢复后将被覆盖迁移后的数据。
@@ -83,7 +91,7 @@ npm run smoke   # 独立测试库与环境
 git push origin main
 
 # 服务器：更新代码并重建 API 与管理台镜像
-cd /home/anglao/moshang_backend
+cd /home/anglao/msch_backend
 git status --short
 git pull --ff-only origin main
 docker compose build api
@@ -123,7 +131,7 @@ docker compose ps
 git push origin main
 
 # 服务器：先按 SERVER.md 第 5 节备份数据库；确认宿主机与 Docker 容器启用 IPv6 套接字
-cd /home/anglao/moshang_backend
+cd /home/anglao/msch_backend
 git status --short
 git pull --ff-only origin main
 docker compose build api
@@ -165,7 +173,7 @@ git push origin main
 
 # 服务器：先备份数据库；更新 .env 中 PUBLIC_BASE_URL=https://anglaoworkshop.xyz:35338，
 # 并在安全组与系统防火墙放行 TCP 35338
-cd /home/anglao/moshang_backend
+cd /home/anglao/msch_backend
 git status --short
 git pull --ff-only origin main
 docker compose up -d
@@ -212,7 +220,7 @@ git push origin main
 
 # 服务器：先备份数据库；更新 .env，删除 ADMIN_DOMAIN、ADMIN_BIND_IP、ADMIN_PUBLIC_PORT，
 # 需要时设置 ADMIN_LOCAL_PORT（默认 9443）
-cd /home/anglao/moshang_backend
+cd /home/anglao/msch_backend
 git status --short
 git pull --ff-only origin main
 docker compose build api
@@ -252,7 +260,7 @@ ss -ltn | grep ':9443'
 git push origin main
 
 # 服务器：重建并重启 Caddy
-cd /home/anglao/moshang_backend
+cd /home/anglao/msch_backend
 git status --short
 git pull --ff-only origin main
 docker compose build caddy
@@ -287,7 +295,7 @@ git merge --ff-only fix/docker-build-context
 git push origin main
 
 # 服务器：先确认没有未处理的本地上游冲突，再重建 API
-cd /home/anglao/moshang_backend
+cd /home/anglao/msch_backend
 git status --short
 git pull --ff-only origin main
 docker compose build api
@@ -326,7 +334,7 @@ git merge --ff-only feat/admin-console   # 如当前提交位于其他分支，�
 git push origin main
 
 # 服务器：先按 SERVER.md 第 5 节备份数据库
-cd /home/anglao/moshang_backend
+cd /home/anglao/msch_backend
 git status --short
 git pull --ff-only origin main
 docker compose build api
@@ -377,7 +385,7 @@ git merge --ff-only feat/admin-console
 git push origin main
 
 # 服务器：先按 SERVER.md 第 5 节备份数据库
-cd /home/anglao/moshang_backend
+cd /home/anglao/msch_backend
 git status --short
 git pull --ff-only origin main
 docker compose build api
@@ -427,7 +435,7 @@ npm run smoke   # 独立测试库；如需覆盖管理台，另设 SMOKE_ADMIN_O
 - 拆分：原合并仓库的 `backend/` 作为本仓库根目录；`SERVER.md`、`RELEASE.md` 与设计报告迁入本仓库；`test-vectors/history-detail.json` 随仓库保留以供 `test/history.test.ts` 使用。
 - 接口与迁移：无接口契约变更，无新增迁移（最新迁移仍为 `007_remove_voice_dialects.sql`），无数据库结构或数据变更。
 - 部署配置：`compose.yaml` 顶层增加 `name: backend`，固定 Compose 项目名，沿用原服务器数据卷（`backend_pgdata`、`backend_static`、`backend_caddy_data`、`backend_caddy_config`）；`.env` 无需新增变量。
-- 服务器部署目录由 `/home/anglao/moshang/backend`（旧合并仓库）调整为 `/home/anglao/moshang_backend`（本仓库根目录），切换步骤见下方命令。
+- 服务器部署目录由 `/home/anglao/moshang/backend`（旧合并仓库）调整为 `/home/anglao/msch_backend`（本仓库根目录），切换步骤见下方命令。
 - 前端：无需随本次拆分发布；前端独立仓库为 `msch_frontend`，其所需接口文档与版本变更由前端仓库 `docs/backend-api.md` 维护。
 
 ### 推送与服务器更新命令（维护者手动执行）
@@ -442,10 +450,10 @@ docker compose down                       # 只停容器，不要执行 down -v�
 cp .env /home/anglao/.moshang-backend.env.bak
 chmod 600 /home/anglao/.moshang-backend.env.bak
 
-git clone git@github.com:AngLao/msch_backend.git /home/anglao/moshang_backend
-cp /home/anglao/.moshang-backend.env.bak /home/anglao/moshang_backend/.env
-chmod 600 /home/anglao/moshang_backend/.env
-cd /home/anglao/moshang_backend
+git clone git@github.com:AngLao/msch_backend.git /home/anglao/msch_backend
+cp /home/anglao/.moshang-backend.env.bak /home/anglao/msch_backend/.env
+chmod 600 /home/anglao/msch_backend/.env
+cd /home/anglao/msch_backend
 docker compose config --services          # 确认项目名为 backend，数据卷沿用 backend_*
 docker compose build api
 docker compose up -d
@@ -460,7 +468,7 @@ curl -fsS https://anglaoworkshop.xyz:8443/healthz
 ### 验证步骤
 
 ```bash
-cd /home/anglao/moshang_backend
+cd /home/anglao/msch_backend
 npm run typecheck && npm run build
 npm test          # 需要 PostgreSQL 17 测试库（TEST_DATABASE_URL）
 docker compose ps

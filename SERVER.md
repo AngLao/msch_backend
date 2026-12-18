@@ -4,7 +4,7 @@
 
 本文是 `msch_backend` 仓库对应的服务器部署、日常更新、数据库备份与恢复、凭据轮换和故障排查的统一入口。本机开发与接口说明见 [README.md](README.md)；[docs/backend-planning-report.md](docs/backend-planning-report.md) 与 [docs/backend-development-and-deployment-report.md](docs/backend-development-and-deployment-report.md) 是设计背景，具体运维以本文和仓库实际配置为准。前端小程序位于独立仓库 `msch_frontend`，不在本仓库部署范围内。
 
-以下命令默认由具备 Docker 权限、并能写入 `/home/anglao/moshang_backend` 与 `/home/anglao/moshang-backups` 的部署用户执行；权限不足时只对相应命令使用 `sudo`。
+以下命令默认由具备 Docker 权限、并能写入 `/home/anglao/msch_backend` 与 `/home/anglao/msch-backups` 的部署用户执行；权限不足时只对相应命令使用 `sudo`。
 
 若文档与 `compose.yaml`、`Caddyfile`、`Dockerfile*`、`.env.example` 或前端仓库 `msch_frontend` 的域名配置不一致，以仓库实际配置为准，并同步修订本文。每次具体发布记录见 [RELEASE.md](RELEASE.md)。
 
@@ -45,7 +45,7 @@ sysmon（宿主机网络命名空间、只读根文件系统、非 root、无发
 
 | 项目 | 当前约定 |
 |---|---|
-| 仓库与后端目录 | 后端独立仓库 `msch_backend`，服务器目录 `/home/anglao/moshang_backend`，即仓库根目录；除特别说明外，`docker compose` 命令都在该目录执行 |
+| 仓库与后端目录 | 后端独立仓库 `msch_backend`，服务器目录 `/home/anglao/msch_backend`，即仓库根目录；除特别说明外，`docker compose` 命令都在该目录执行 |
 | Compose 项目名 | `compose.yaml` 顶层 `name: backend`，与原合并仓库时代的项目名一致，用于沿用已有数据卷（`backend_pgdata`、`backend_static`、`backend_caddy_data`、`backend_caddy_config`）；不要修改或删除卷名 |
 | 对外入口 | `anglaoworkshop.xyz:35338`：原始 TCP 承载全部业务方法（UTF-8 JSON 行协议、`protocolVersion: 4` 的 `req`/`res` 帧）；同一端口 HTTPS 承载 `/healthz` 与静态头像 `/static/avatars/*`。不再提供 WebSocket `/ws` 与业务 HTTP `/api/v1` 路由 |
 | 健康检查 | `https://anglaoworkshop.xyz:35338/healthz`，正常返回 `{"status":"ok"}`；数据库不可用返回 HTTP 503 与 `{"status":"error"}` |
@@ -83,8 +83,8 @@ sysmon（宿主机网络命名空间、只读根文件系统、非 root、无发
 以下使用 `AngLao/msch_backend` 的 SSH 地址为例；仓库为私有或 SSH 未配置时，先在服务器准备好只读访问方式：
 
 ```bash
-git clone git@github.com:AngLao/msch_backend.git /home/anglao/moshang_backend
-cd /home/anglao/moshang_backend
+git clone git@github.com:AngLao/msch_backend.git /home/anglao/msch_backend
+cd /home/anglao/msch_backend
 ```
 
 如果服务器上仍是拆分前的合并仓库 `/home/anglao/moshang`，按以下顺序切换到独立后端仓库；全程不要执行 `docker compose down -v`：
@@ -97,10 +97,10 @@ cp /home/anglao/moshang/backend/.env /home/anglao/.moshang-backend.env.bak
 chmod 600 /home/anglao/.moshang-backend.env.bak
 
 # 2. 克隆独立后端仓库并复制 .env
-git clone git@github.com:AngLao/msch_backend.git /home/anglao/moshang_backend
-cp /home/anglao/.moshang-backend.env.bak /home/anglao/moshang_backend/.env
-chmod 600 /home/anglao/moshang_backend/.env
-cd /home/anglao/moshang_backend
+git clone git@github.com:AngLao/msch_backend.git /home/anglao/msch_backend
+cp /home/anglao/.moshang-backend.env.bak /home/anglao/msch_backend/.env
+chmod 600 /home/anglao/msch_backend/.env
+cd /home/anglao/msch_backend
 docker compose config --services          # 确认项目名为 backend，数据卷名沿用 backend_*
 docker compose up -d
 docker compose ps
@@ -112,7 +112,7 @@ curl -fsS https://anglaoworkshop.xyz:35338/healthz
 ### 2.3 配置 `.env`
 
 ```bash
-cd /home/anglao/moshang_backend
+cd /home/anglao/msch_backend
 cp .env.example .env
 chmod 600 .env
 vim .env
@@ -138,7 +138,7 @@ vim .env
 ### 2.4 构建、迁移、启动
 
 ```bash
-cd /home/anglao/moshang_backend
+cd /home/anglao/msch_backend
 docker compose build
 docker compose up -d db
 # 等 docker compose ps 中 db 显示 healthy 后再执行迁移
@@ -192,7 +192,7 @@ STATIC_BASE https://anglaoworkshop.xyz:35338/static
 新库没有任何管理员。先让管理员本人通过小程序完成注册，再用 admin 命令行工具查询用户并按微信 `openid` 授权。命令在 `api` 容器内执行，使用与线上 API 相同的数据库连接：
 
 ```bash
-cd /home/anglao/moshang_backend
+cd /home/anglao/msch_backend
 
 # 查询注册用户：每行一个 JSON，包含 openid、nickname、avatar_url、role、create_time
 docker compose exec api npm run admin -- list
@@ -216,7 +216,7 @@ docker compose exec api npm run admin -- revoke '<openid>'
 ## 3. 日常巡检与常用操作
 
 ```bash
-cd /home/anglao/moshang_backend
+cd /home/anglao/msch_backend
 docker compose ps
 docker compose logs --tail=100 api
 docker compose logs --tail=100 caddy
@@ -258,7 +258,7 @@ docker compose logs --tail=100 backup
 首次启用：
 
 ```bash
-cd /home/anglao/moshang_backend
+cd /home/anglao/msch_backend
 
 # 1. 构建包含管理入口的 API 镜像并交互生成密码哈希（密码不回显）
 docker compose build api
@@ -309,7 +309,7 @@ ss -ltn | grep ':9443'
 迁移 `003_live_history.sql` 新增 Live/History/Outbox 表、事件序号触发器与不可变触发器。生产旧数据导入与校验脚本已随旧表清理一并移除；当前版本不再提供 `migrate:data:*` 脚本，也不得对已上线数据重新执行旧导入。迁移 `009_drop_legacy_tables.sql` 在确认当前版本数据稳定后删除历史旧表，执行前必须先备份，执行后不可通过旧表回退，只能按第 5 节用备份恢复。
 
 ```bash
-cd /home/anglao/moshang_backend
+cd /home/anglao/msch_backend
 git status --short
 git fetch origin main
 git log --oneline HEAD..origin/main
@@ -353,7 +353,7 @@ curl -fsS https://anglaoworkshop.xyz:35338/healthz
 没有迁移回退脚本，也不应假设数据库迁移可以逆向执行。回退前先判断新旧代码是否都能使用当前数据库结构；若数据库结构已不兼容，需要同时按第 5 节恢复发布前备份，这会丢失备份之后写入的数据。
 
 ```bash
-cd /home/anglao/moshang_backend
+cd /home/anglao/msch_backend
 git log --oneline -n 5
 git status --short
 git switch --detach <确认可用的提交>
@@ -365,7 +365,7 @@ docker compose logs --tail=100 api
 如果回退涉及的故障在 Caddyfile、Compose 或其他镜像，也要对相应文件/服务执行同样步骤。紧急处理结束后，回到 `main` 并重新部署：
 
 ```bash
-cd /home/anglao/moshang_backend
+cd /home/anglao/msch_backend
 git switch main
 git pull --ff-only origin main
 ```
@@ -381,7 +381,7 @@ git pull --ff-only origin main
 日常查看自动备份状态、日志和文件：
 
 ```bash
-cd /home/anglao/moshang_backend
+cd /home/anglao/msch_backend
 docker compose ps backup
 docker compose logs --tail=100 backup
 docker compose exec backup ls -lh /backups
@@ -390,7 +390,7 @@ docker compose exec backup ls -lh /backups
 需要立即补做一次自动备份（不等待下一个 12 小时周期）：
 
 ```bash
-cd /home/anglao/moshang_backend
+cd /home/anglao/msch_backend
 docker compose exec backup /bin/sh /usr/local/bin/backup-db.sh --once
 docker compose logs --tail=50 backup
 ```
@@ -398,9 +398,9 @@ docker compose logs --tail=50 backup
 需要按同样命名规则手工导出一份到宿主机（例如迁移前或异地复制前）：
 
 ```bash
-install -d -m 700 /home/anglao/moshang-backups
-cd /home/anglao/moshang_backend
-backup="/home/anglao/moshang-backups/moshang-$(date -u +%Y%m%dT%H%M%SZ).dump"
+install -d -m 700 /home/anglao/msch-backups
+cd /home/anglao/msch_backend
+backup="/home/anglao/msch-backups/moshang-$(date -u +%Y%m%dT%H%M%SZ).dump"
 docker compose exec -T db pg_dump -U moshang -d moshang -Fc > "$backup"
 docker compose exec -T db pg_restore --list < "$backup" > /dev/null
 ls -lh "$backup"
@@ -409,9 +409,9 @@ ls -lh "$backup"
 从自动备份卷复制最近一份到宿主机目录：
 
 ```bash
-cd /home/anglao/moshang_backend
+cd /home/anglao/msch_backend
 latest="$(docker compose exec -T backup sh -c 'ls -1t /backups/moshang-*.dump | head -n 1' | tr -d '\r')"
-docker compose cp "backup:$latest" /home/anglao/moshang-backups/
+docker compose cp "backup:$latest" /home/anglao/msch-backups/
 ```
 
 `pg_restore --list` 能读取备份且目录命令成功返回，只能说明文件可解析，不等于恢复演练已完成。不要用宿主机上直接复制运行中的 `pgdata` 卷代替 `pg_dump`。
@@ -419,7 +419,7 @@ docker compose cp "backup:$latest" /home/anglao/moshang-backups/
 头像位于 `static` 卷，不在数据库备份内。如需一并保存，可在 API 容器存在时复制：
 
 ```bash
-docker compose cp api:/data/static "/home/anglao/moshang-backups/static-$(date +%F-%H%M%S)"
+docker compose cp api:/data/static "/home/anglao/msch-backups/static-$(date +%F-%H%M%S)"
 ```
 
 头像丢失会导致历史头像无法显示，但用户可重新上传；数据库备份与恢复优先。
@@ -433,20 +433,20 @@ docker compose cp api:/data/static "/home/anglao/moshang-backups/static-$(date +
 
 ### 5.3 从备份恢复数据库
 
-恢复会覆盖当前数据库。先确认目标备份文件、停止写入，并在当前数据库仍可访问时另存一份恢复前快照，避免误操作后连现状也无法保留。建议先在独立测试环境做一次恢复演练，确认备份可用后再操作生产。目标备份在 `backups` 卷中时，先按 5.1 节复制到宿主机 `/home/anglao/moshang-backups/`。
+恢复会覆盖当前数据库。先确认目标备份文件、停止写入，并在当前数据库仍可访问时另存一份恢复前快照，避免误操作后连现状也无法保留。建议先在独立测试环境做一次恢复演练，确认备份可用后再操作生产。目标备份在 `backups` 卷中时，先按 5.1 节复制到宿主机 `/home/anglao/msch-backups/`。
 
 ```bash
-cd /home/anglao/moshang_backend
+cd /home/anglao/msch_backend
 
 # 1. 验证目标文件可解析
 docker compose exec -T db pg_restore --list \
-  < /home/anglao/moshang-backups/<目标备份>.dump > /dev/null
+  < /home/anglao/msch-backups/<目标备份>.dump > /dev/null
 
 # 2. 停止所有写入口和自动备份；db 保持运行
 docker compose stop api caddy backup
 
 # 2.1 在当前数据库仍可访问时保存恢复前快照
-pre_restore="/home/anglao/moshang-backups/moshang-pre-restore-$(date -u +%Y%m%dT%H%M%SZ).dump"
+pre_restore="/home/anglao/msch-backups/moshang-pre-restore-$(date -u +%Y%m%dT%H%M%SZ).dump"
 docker compose exec -T db pg_dump -U moshang -d moshang -Fc > "$pre_restore"
 docker compose exec -T db pg_restore --list < "$pre_restore" > /dev/null
 
@@ -459,7 +459,7 @@ docker compose exec -T db psql -U moshang -d postgres -v ON_ERROR_STOP=1 \
 # 4. 导入备份，遇错立即停止
 docker compose exec -T db pg_restore -U moshang -d moshang \
   --no-owner --exit-on-error \
-  < /home/anglao/moshang-backups/<目标备份>.dump
+  < /home/anglao/msch-backups/<目标备份>.dump
 
 # 5. 补跑备份点之后尚未应用的迁移，再恢复服务
 docker compose run --rm --no-deps api npm run migrate:prod
@@ -498,12 +498,12 @@ curl -fsS https://anglaoworkshop.xyz:35338/healthz
 | 外部无法访问 `https://…:35338`、证书报错或无法签发 | DNS A/AAAA 记录是否指向本机、安全组/防火墙是否放行 TCP 35338、`docker compose logs api`（入口分流）与 `docker compose logs caddy` | 修正 DNS 或 35338 入站；确认 `api` 已发布 35338、`INGRESS_TLS_TARGET=caddy:3443` 可达、`DOMAIN` 正确、AccessKey 有效且具备云解析权限、服务器可出站访问阿里云与 ACME。容器与宿主机需启用 IPv6 套接字。不要用开放 80/443 替代 DNS-01 |
 | 请求返回 502 | `docker compose ps` 中 `api` 是否健康、`docker compose logs api` | API 未启动或反复退出时先看日志。常见原因是 `.env` 缺必填值、`JWT_SECRET` 少于 32 字符、缺少微信凭据或容器构建失败；修复后用 `docker compose up -d api` 重建 |
 | `/healthz` 返回 503 | `db` 状态和日志、磁盘空间、是否刚修改过数据库密码 | 数据库未就绪或 API 连不上数据库。不要在未确认前删除 `pgdata`；密码改动必须同时更新角色密码与 `POSTGRES_PASSWORD` 并重建 API |
-| `docker compose` 报缺少变量或 API 启动即退出 | 是否在 `/home/anglao/moshang_backend` 执行；Compose 必填的 `POSTGRES_PASSWORD`、`JWT_SECRET`、`DOMAIN`、阿里云 AccessKey 是否齐全；生产 API 还需要 `WX_APPID`、`WX_SECRET` | 按 `.env.example` 补齐 `.env`。`PUBLIC_BASE_URL` 虽有默认值，仍应设为当前对外地址。生产 API 强制 `WX_MOCK=0`，不要改回 mock |
+| `docker compose` 报缺少变量或 API 启动即退出 | 是否在 `/home/anglao/msch_backend` 执行；Compose 必填的 `POSTGRES_PASSWORD`、`JWT_SECRET`、`DOMAIN`、阿里云 AccessKey 是否齐全；生产 API 还需要 `WX_APPID`、`WX_SECRET` | 按 `.env.example` 补齐 `.env`。`PUBLIC_BASE_URL` 虽有默认值，仍应设为当前对外地址。生产 API 强制 `WX_MOCK=0`，不要改回 mock |
 | 迁移失败或新版本启动失败 | 迁移命令输出、`docker compose logs api`、发布前备份是否可用 | 不要继续启动新版本或手工改 `desk.schema_migrations` 掩盖失败。根据错误修复；必要时回退应用，数据库不兼容时按第 5 节恢复备份并接受备份后的数据丢失 |
 | 小程序能打开但业务请求/推送失败或 TCP 不更新/不重连 | 前端仓库 `msch_frontend` 的 `miniprogram/config/env.ts`、微信后台服务器域名 `anglaoworkshop.xyz`、`docker compose logs api`、`ss -ltn` 是否监听 35338 与容器内 3101 | 确认前端已升级到 `protocolVersion: 4` 并只经 TCP 长连接（`TCP_HOST:TCP_PORT`）调用业务方法；确认入口分流正常、`api` 日志无启动错误、IPv6 套接字可用；协议不匹配会收到 `close` 帧 `4402` 且客户端不再重连，token 无效收到 `4401` 后重登；`/healthz` 正常不代表 TCP 业务链路正常 |
 | 头像无法加载或上传后丢了 | `PUBLIC_BASE_URL`、域名/端口是否和前端一致、`static` 卷是否仍存在 | 修正对外地址并重建 API；确认没有误删 `static` 卷。恢复备份前先确认文件在卷内，而不是只在宿主机临时目录 |
 | 自动备份没有新文件或 `backup` 容器反复重启 | `docker compose ps backup`、`docker compose logs --tail=100 backup`、`POSTGRES_PASSWORD` 是否与当前数据库角色密码一致 | 自动备份每 12 小时执行一次，失败会清理临时文件并保留已有备份；确认 `db` 健康后执行 `docker compose exec backup /bin/sh /usr/local/bin/backup-db.sh --once` 定位错误。不要删除 `backups` 卷作为排查手段 |
-| 磁盘被日志或备份写满 | `df -h`、`docker system df`、`docker compose exec backup du -sh /backups`、`/home/anglao/moshang-backups` 大小 | 自动备份最多保留最近 3 份；清理手工或异地备份前确认保留量，检查容器日志与 Docker daemon 日志限制。不要用删除数据卷的方式释放空间 |
+| 磁盘被日志或备份写满 | `df -h`、`docker system df`、`docker compose exec backup du -sh /backups`、`/home/anglao/msch-backups` 大小 | 自动备份最多保留最近 3 份；清理手工或异地备份前确认保留量，检查容器日志与 Docker daemon 日志限制。不要用删除数据卷的方式释放空间 |
 | 管理台本机地址打不开 | `docker compose --profile admin ps`、`admin` 日志、是否已执行 `docker compose --profile admin up -d`、`ADMIN_LOCAL_PORT` 是否冲突 | 在服务器本机请求 `http://127.0.0.1:<端口>/admin/`；远程访问需保持 SSH 端口转发。确认 `ss -ltn` 中端口只绑定 `127.0.0.1`，不要把管理端口改为局域网或公网绑定 |
 | 管理台提示来源无效或无法登录 | 浏览器地址是否是当前转发的本机地址，是否混用了 `localhost` 与 `127.0.0.1` 或不同端口 | 使用页面实际来源的完整地址；管理接口只接受 Origin 与 Host 一致的同源请求，拒绝跨源和非 HTTP(S) 来源。登录失败次数过多会暂时限速，稍后重试 |
 | 管理台主机或连接指标不可用 | `docker compose --profile admin logs sysmon`、API 日志、`monitor` 卷是否存在 | 停止 `sysmon` 或 API 时对应区块显示不可用，其余页面仍可使用；确认 `sysmon` 以管理员启动的 profile 运行且没有挂载 Docker Socket。在线用户与流量区块不可用时，确认管理台与 API 共用 `monitor` 卷、API 为包含流量统计的新镜像；累计传输量在 API 容器重建或进程重启后归零属于预期行为。不要用放宽权限到宿主机根目录的方式修复 |
@@ -512,7 +512,7 @@ curl -fsS https://anglaoworkshop.xyz:35338/healthz
 常用确认命令：
 
 ```bash
-cd /home/anglao/moshang_backend
+cd /home/anglao/msch_backend
 docker compose ps
 docker compose config --services
 docker compose logs --tail=200 api
