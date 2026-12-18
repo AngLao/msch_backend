@@ -49,7 +49,7 @@ export function parseAdminConfig(env: NodeJS.ProcessEnv): AdminConfig {
 
   return Object.freeze({
     enabled,
-    host: env.ADMIN_HOST ?? '0.0.0.0',
+    host: env.ADMIN_HOST ?? '127.0.0.1',
     port: parsePort(env.ADMIN_PORT),
     databaseUrl,
     username,

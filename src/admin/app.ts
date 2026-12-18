@@ -12,7 +12,7 @@ import { constantTimeEqual, verifyPassword } from './password.js';
 import { csrfMatches, SessionStore } from './session.js';
 import { VoiceCacheInspector } from './voice-cache.js';
 
-export const SESSION_COOKIE = '__Host-msch_admin';
+export const SESSION_COOKIE = 'msch_admin_session';
 const MAX_LOGIN_FAILURES = 8;
 const LOGIN_BLOCK_MS = 5 * 60 * 1000;
 const LOGIN_WINDOW_MS = 10 * 60 * 1000;
@@ -72,11 +72,11 @@ function cookieValue(header: string | undefined, name: string): string | null {
 }
 
 function sessionCookie(token: string): string {
-  return `${SESSION_COOKIE}=${token}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=28800`;
+  return `${SESSION_COOKIE}=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=28800`;
 }
 
 function clearedSessionCookie(): string {
-  return `${SESSION_COOKIE}=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0`;
+  return `${SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0`;
 }
 
 function sessionOf(request: FastifyRequest, sessions: SessionStore) {
@@ -102,7 +102,8 @@ function sameOrigin(request: FastifyRequest): void {
   }
   try {
     const parsed = new URL(origin);
-    if (parsed.protocol !== 'https:' || parsed.host.toLowerCase() !== host.trim().toLowerCase()) {
+    const protocolAllowed = parsed.protocol === 'http:' || parsed.protocol === 'https:';
+    if (!protocolAllowed || parsed.host.toLowerCase() !== host.trim().toLowerCase()) {
       throw new Error('origin mismatch');
     }
   } catch {

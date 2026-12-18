@@ -220,12 +220,12 @@ test('管理接口拒绝跨站来源、缺少 CSRF 的修改和无会话访问',
   const app = buildAdminApp({ config, pool, logger: false });
   await app.ready();
   try {
-    const origin = 'https://admin.test';
-    const host = { host: 'admin.test', origin };
+    const origin = 'http://127.0.0.1:9443';
+    const host = { host: '127.0.0.1:9443', origin };
     const noOrigin = await app.inject({
       method: 'POST',
       url: '/admin/api/login',
-      headers: { host: 'admin.test' },
+      headers: { host: '127.0.0.1:9443' },
       payload: { username: 'admin', password: 'correct horse battery staple' },
     });
     assert.equal(noOrigin.statusCode, 403);
@@ -241,7 +241,7 @@ test('管理接口拒绝跨站来源、缺少 CSRF 的修改和无会话访问',
     const setCookie = login.headers['set-cookie'];
     assert.equal(typeof setCookie, 'string');
     assert.match(String(setCookie), /HttpOnly/);
-    assert.match(String(setCookie), /Secure/);
+    assert.doesNotMatch(String(setCookie), /(?:^|;\s*)Secure(?:;|$)/i);
     assert.match(String(setCookie), /SameSite=Strict/);
     const cookie = String(setCookie).split(';')[0] ?? '';
     assert.equal(cookie.startsWith(`${SESSION_COOKIE}=`), true);
@@ -251,14 +251,14 @@ test('管理接口拒绝跨站来源、缺少 CSRF 的修改和无会话访问',
     const unauthorized = await app.inject({
       method: 'GET',
       url: '/admin/api/metrics',
-      headers: { host: 'admin.test' },
+      headers: { host: '127.0.0.1:9443' },
     });
     assert.equal(unauthorized.statusCode, 401);
 
     const session = await app.inject({
       method: 'GET',
       url: '/admin/api/session',
-      headers: { host: 'admin.test', cookie },
+      headers: { host: '127.0.0.1:9443', cookie },
     });
     assert.equal(session.statusCode, 200);
     assert.equal(session.json().username, 'admin');
@@ -281,14 +281,14 @@ test('管理接口拒绝跨站来源、缺少 CSRF 的修改和无会话访问',
     assert.equal(disabled.statusCode, 403);
     assert.equal(disabled.json().error.code, 'DB_WRITES_DISABLED');
 
-    const page = await app.inject({ method: 'GET', url: '/admin/', headers: { host: 'admin.test' } });
+    const page = await app.inject({ method: 'GET', url: '/admin/', headers: { host: '127.0.0.1:9443' } });
     assert.equal(page.statusCode, 200);
     assert.match(String(page.headers['content-security-policy']), /frame-ancestors 'none'/);
     assert.match(String(page.headers['content-security-policy']), /script-src 'self'/);
     const script = await app.inject({
       method: 'GET',
       url: '/admin/admin.js',
-      headers: { host: 'admin.test' },
+      headers: { host: '127.0.0.1:9443' },
     });
     assert.equal(script.statusCode, 200);
     assert.match(String(script.headers['content-type']), /javascript/);

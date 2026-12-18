@@ -78,14 +78,15 @@ npm run dev
 npm run smoke
 ```
 
-`npm run smoke` 要求测试库无进行中场次，脚本会用 mock 微信身份创建临时用户并走完：WebSocket v3 连接与 `req`/`res` 帧、未认证连接、固定房间开局/加入/踢人、Live RPC 与实时推送同 revision、给分幂等、退分、结束 Outbox、个人历史同步/哈希、隐藏可见性、权限与管理员角色实时撤销。设置 `SMOKE_ADMIN_ORIGIN`、`SMOKE_ADMIN_USERNAME`、`SMOKE_ADMIN_PASSWORD` 后还会验证管理台登录、Cookie 安全属性、CSRF、数据库查询、禁止字段写入以及（开启编辑时）白名单修改与审计；普通测试环境未启用管理台时可省略这些变量。
+`npm run smoke` 要求测试库无进行中场次，脚本会用 mock 微信身份创建临时用户并走完：WebSocket v3 连接与 `req`/`res` 帧、未认证连接、固定房间开局/加入/踢人、Live RPC 与实时推送同 revision、给分幂等、退分、结束 Outbox、个人历史同步/哈希、隐藏可见性、权限与管理员角色实时撤销。设置 `SMOKE_ADMIN_ORIGIN`、`SMOKE_ADMIN_USERNAME`、`SMOKE_ADMIN_PASSWORD` 后还会验证管理台登录、Cookie 属性、CSRF、数据库查询、禁止字段写入以及（开启编辑时）白名单修改与审计；普通测试环境未启用管理台时可省略这些变量，设置时 `SMOKE_ADMIN_ORIGIN` 使用 `http://127.0.0.1:<端口>`。
 
-## 管理台（仅局域网）
+## 管理台（仅服务器本机）
 
-管理台是独立进程，不在公网 API 进程的路由中，也不经过公网 Caddy。Compose 使用 `admin` profile 启动 `admin`、`caddy-admin` 与 `sysmon`：`admin` 只在 Docker 内网监听 3200，`caddy-admin` 是把管理端口绑定到宿主机局域网地址的独立 TLS 入口。未设置 `ADMIN_BIND_IP` 时只绑定 `127.0.0.1`；完整启用、DNS 和防火墙步骤见 [SERVER.md](SERVER.md)。
+管理台是独立进程，不在公网 API 进程的路由中，也不经过公网 Caddy。Compose 使用 `admin` profile 启动 `admin` 与 `sysmon`；`admin` 在 Docker 内网监听 3200，只把宿主机端口发布到 `127.0.0.1:${ADMIN_LOCAL_PORT:-9443}`，不需要管理域名或 TLS 证书。远程使用时通过 SSH 端口转发，不能从局域网或公网直接访问。完整步骤见 [SERVER.md](SERVER.md)。
 
-- 入口：`https://<ADMIN_DOMAIN>:<ADMIN_PUBLIC_PORT>/admin/`，只提供 HTTPS。凭据由 `ADMIN_USERNAME` 与 `ADMIN_PASSWORD_HASH` 配置，独立于小程序 JWT；哈希由 `npm run admin:password:prod` 生成。
-- 认证：登录后的随机会话只保存在管理进程内存，重启即失效；Cookie 为 `HttpOnly`、`Secure`、`SameSite=Strict`，30 分钟空闲过期、8 小时绝对过期。所有修改请求同时校验 HTTPS 同源 Origin、会话和 `x-admin-csrf` 请求头。登录失败限速，失败不写数据库。管理接口使用独立 JSON 和真实 HTTP 状态码，不使用小程序统一信封。
+- 入口：`http://127.0.0.1:9443/admin/`（端口由 `ADMIN_LOCAL_PORT` 指定）。凭据由 `ADMIN_USERNAME` 与 `ADMIN_PASSWORD_HASH` 配置，独立于小程序 JWT；哈希由 `npm run admin:password:prod` 生成。
+- 远程访问：在管理终端执行 `ssh -N -L 9443:127.0.0.1:9443 anglao@服务器`，再打开本机 `http://127.0.0.1:9443/admin/`。也可在服务器本机用浏览器访问。
+- 认证：登录后的随机会话只保存在管理进程内存，重启即失效；Cookie 为 `HttpOnly`、`SameSite=Strict`（仅本机 HTTP，不设置 `Secure`），30 分钟空闲过期、8 小时绝对过期。所有修改请求同时校验同源 Origin、会话和 `x-admin-csrf` 请求头。登录失败限速，失败不写数据库。管理接口使用独立 JSON 和真实 HTTP 状态码，不使用小程序统一信封。
 - 只读指标：`GET /admin/api/metrics` 返回主机负载（1/5/15 分钟、CPU、内存、交换区、运行时间）、默认路由网卡的上下行速率与累计字节、API 的 TCP/WebSocket/连接池指标、PostgreSQL 连接数与状态；`GET /admin/api/voice-cache` 返回语音缓存的健康、失败、版本/昵称过期、缺失、大小不符、路径无效和孤儿文件统计。
 - 数据库：`GET /admin/api/tables` 从 `pg_catalog` 读取 `desk` 表结构；`POST /admin/api/tables/:table/query` 支持列筛选、排序、分页，在 `REPEATABLE READ READ ONLY` 事务中执行并设置 5 秒语句超时；不提供任意 SQL、插入或删除。
 - 受控修改：`POST /admin/api/tables/users/update` 仅在 `ADMIN_DB_WRITES=1` 时可用，只接受昵称、省份和城市，要求主键与 `xmin` 行版本同时匹配；冲突返回 409。昵称复用服务端昵称校验；改名后由游戏 API 现有的语音哈希检查按需重建，管理台不直接操作游戏进程的 TTS 队列。其余 `desk` 表全部只读。
@@ -169,5 +170,5 @@ npm run migrate:data:verify
 
 - 当前仓库已在本机真实 PostgreSQL 17.6 上验证 DDL、并发、触发器、事件序号、同步分页、Outbox、权限、迁移导入/校验和冒烟；验证环境不是 Docker Compose/Caddy。
 - WebSocket v3 协议层（协议版本、鉴权、未认证连接、`req`/`res`、业务码、重复 `id` 去重）由 `test/ws-protocol.test.ts` 覆盖；依赖 PostgreSQL 的业务链路以 `test/integration.test.ts` 与 `npm run smoke` 为准。
-- 管理台改动在开发机通过类型检查、构建和不依赖数据库的管理单元测试；开发机没有 PostgreSQL、Docker 和 Node 26，数据库集成测试、完整 `npm test`、`npm run smoke` 以及局域网 Compose/Caddy 部署仍需在测试服务器按 `RELEASE.md` 验证。
+- 管理台改动在开发机通过类型检查、构建和不依赖数据库的管理单元测试；开发机没有 PostgreSQL、Docker 和 Node 26，数据库集成测试、完整 `npm test`、`npm run smoke` 以及本机管理台/SSH 转发的 Compose 部署仍需在测试服务器按 `RELEASE.md` 验证。
 - 微信开发者工具编译、真机离线文件 API/存储预算、真实微信 `jscode2session` 与官方小程序码未在本机验证，发布前必须人工完成。
