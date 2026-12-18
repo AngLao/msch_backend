@@ -233,7 +233,7 @@ async function smokeAdminPanel(userId: string): Promise<void> {
   assert.equal(login.status, 200, '管理台登录失败');
   const setCookie = login.headers.get('set-cookie') ?? '';
   assert.match(setCookie, /HttpOnly/);
-  assert.match(setCookie, /Secure/);
+  assert.doesNotMatch(setCookie, /(?:^|;\s*)Secure(?:;|$)/i);
   assert.match(setCookie, /SameSite=Strict/);
   cookie = setCookie.split(';')[0] ?? '';
   assert.ok(cookie.length > 20);

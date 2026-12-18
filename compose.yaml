@@ -93,6 +93,8 @@ services:
       interval: 10s
       timeout: 5s
       retries: 10
+    ports:
+      - "127.0.0.1:${ADMIN_LOCAL_PORT:-9443}:3200"
     networks:
       - internal
 
@@ -111,29 +113,6 @@ services:
       SYSMON_SOCKET: /data/monitor/sysmon.sock
     volumes:
       - monitor:/data/monitor
-
-  caddy-admin:
-    profiles: ["admin"]
-    build:
-      context: .
-      dockerfile: Dockerfile.caddy
-    restart: unless-stopped
-    environment:
-      ADMIN_DOMAIN: ${ADMIN_DOMAIN:-admin.invalid}
-      ADMIN_PUBLIC_PORT: ${ADMIN_PUBLIC_PORT:-9443}
-      ALIYUN_ACCESS_KEY_ID: ${ALIYUN_ACCESS_KEY_ID:?set ALIYUN_ACCESS_KEY_ID in .env}
-      ALIYUN_ACCESS_KEY_SECRET: ${ALIYUN_ACCESS_KEY_SECRET:?set ALIYUN_ACCESS_KEY_SECRET in .env}
-    ports:
-      - "${ADMIN_BIND_IP:-127.0.0.1}:${ADMIN_PUBLIC_PORT:-9443}:${ADMIN_PUBLIC_PORT:-9443}"
-    volumes:
-      - ./Caddyfile.admin:/etc/caddy/Caddyfile:ro
-      - caddy_admin_data:/data
-      - caddy_admin_config:/config
-    depends_on:
-      admin:
-        condition: service_healthy
-    networks:
-      - internal
 
   caddy:
     build:
@@ -162,8 +141,6 @@ volumes:
   monitor:
   caddy_data:
   caddy_config:
-  caddy_admin_data:
-  caddy_admin_config:
 
 networks:
   internal:
