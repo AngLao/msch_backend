@@ -2,6 +2,55 @@
 
 本仓库为独立后端仓库 `msch_backend`；服务器部署、更新、备份与恢复、凭据轮换和故障排查以 [SERVER.md](SERVER.md) 为准。拆分前合并仓库时期的历史发布记录见 [docs/legacy-release-notes.md](docs/legacy-release-notes.md)。
 
+## 2026-12-18 WebSocket v3 接口重构
+
+本次发布提交：
+- 代码、测试与文档：`5ecbdf1`（`refactor(ws): 将业务接口迁移到 WebSocket v3 RPC`）。
+
+### 内容与数据影响
+
+- **破坏性契约升级**：全部业务方法改为通过唯一 WebSocket `/ws` 的 `req`/`res` 帧调用（`protocolVersion: 3`），`req.path` 使用 `/user/*`、`/live/*`、`/voice/*`、`/history/*`、`/admin/history/*` 等路径，不再有 `/api/v1` 前缀；原 HTTP `POST /api/v1/<domain>/<action>` 业务路由全部移除，HTTP 仅保留 `/healthz`、`/static/avatars/*` 静态头像与独立管理台进程。
+- 连接与鉴权语义：未认证连接保持常驻且不设认证超时；`auth` 可在任意时刻重复发送以绑定或刷新身份；token 无效/过期以 `4401` 关闭，协议版本不匹配以 `4402` 关闭；未认证连接调用受保护方法返回 `res` 业务码 `202` 且不关闭连接；公开方法为 `/user/login`、`/user/register`、`/user/closeRecover`。
+- `req`/`res` 帧：`id` 规则 `/^[A-Za-z0-9_-]{1,64}$/`，同一 `id` 至多返回一个 `res`；业务失败/框架异常返回业务码且不关闭连接，未知 `path` 返回 `201`「接口不存在」；`/live/getInviteCode` 与 `/voice/getClip` 成功时返回 `encoding:'base64'` 与 base64 字符串，失败时返回普通错误 `res`（`data:null`、无 `encoding`）；服务器单帧上限 12 MiB。
+- `/user/logOff` 成功响应送达后关闭该用户已认证的 WebSocket 连接；服务端每 30 秒向所有打开连接（含未认证连接）发送 `ping`；结束对局的 Outbox `live.gameEnded` 帧使用 `protocolVersion: 3`（旧 Outbox 行由 Worker 按当前协议版本发送，无需数据回填或迁移）。
+- 数据库：无新增迁移，无数据结构或业务数据变更；`live_games`/`live_members`/`live_records`/历史/outbox/语音缓存逻辑保持原语义。
+- 部署配置：`compose.yaml`、`Caddyfile`、`Dockerfile*`、`.env.example` 无变更；Caddy 继续将 `/ws`、`/healthz`、`/static/*` 反代到 `api:3100`，旧 `/api/v1` 请求会得到业务码 `201`「接口不存在」。
+- **前端必须同步发布**：`msch_frontend` 需更新 `docs/backend-api.md`、`miniprogram/types/`、`miniprogram/core/`、`miniprogram/services/` 与调用方，使用 `protocolVersion: 3` 与 `req`/`res` 帧；旧前端调用 HTTP 业务接口或 v2 帧将不可用，前后端需在同一发布窗口切换。
+
+### 推送与服务器更新命令（维护者手动执行）
+
+```bash
+# 本地：确认已合并到稳定分支并推送（本次提交不自动推送）
+git switch main
+git merge --ff-only feat/admin-console   # 如当前提交位于其他分支，按实际分支处理
+git push origin main
+
+# 服务器：先按 SERVER.md 第 5 节备份数据库
+cd /home/anglao/moshang_backend
+git status --short
+git pull --ff-only origin main
+docker compose build api
+docker compose up -d
+docker compose logs --tail=100 api
+curl -fsS https://anglaoworkshop.xyz:8443/healthz
+```
+
+本次无数据库迁移，可不执行 `npm run migrate:prod`（执行也无害）；上线时必须与前端新版小程序同步生效，避免旧前端继续访问已移除的 HTTP 业务接口或 v2 WebSocket 帧。
+
+### 验证步骤与本次结果
+
+```bash
+# 需要 Node 26、PostgreSQL 17 测试库与可用测试环境
+npm run typecheck
+npm run build
+npm test
+npm run smoke
+```
+
+- 已验证（开发机）：`tsc --noEmit` 与 `tsc -p tsconfig.json` 通过；领域、历史完整性、二维码、语音 TTS、管理台单元测试全部通过；新增 `test/ws-protocol.test.ts` 通过，覆盖 `4402` 协议版本关闭、`4401` 无效 token 关闭、未认证常驻连接、受保护方法 `202`、公开/未知/非法参数业务码、重复 `id` 去重、可重复 `auth` 与重新绑定。
+- 未验证（开发机无 PostgreSQL 测试库、Docker 与 Node 26）：完整 `npm test` 中的真实 PostgreSQL 集成测试（含更新后的 WebSocket v3 端到端用例与注销连接关闭用例）、`npm run smoke`、服务器 Compose 构建与真实微信/TPNS 环境；发布前必须在独立测试环境补齐并确认前后端同步发布。
+- 重点回归：确认小程序仅使用 `/ws` 调用业务方法、无 HTTP `/api/v1` 调用；确认 `protocolVersion: 3` 握手、二进制 base64 解码、给分/退分同 revision、注销后重连、历史同步与管理员历史正常。
+
 ## 2026-12-18 局域网后端管理台
 
 本次发布提交：
