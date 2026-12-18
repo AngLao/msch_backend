@@ -2,6 +2,43 @@
 
 本仓库为独立后端仓库 `msch_backend`；服务器部署、更新、备份与恢复、凭据轮换和故障排查以 [SERVER.md](SERVER.md) 为准。拆分前合并仓库时期的历史发布记录见 [docs/legacy-release-notes.md](docs/legacy-release-notes.md)。
 
+## 2026-12-18 管理台展示当前连接用户与业务流量
+
+本次发布提交：
+- 代码、测试与文档：`bb4523d`（`feat(admin): 展示当前连接用户与业务 TCP 流量`）。
+
+### 内容与数据影响
+
+- 管理台运行总览新增「当前连接用户与业务流量」卡片：展示当前在线用户（昵称、用户 ID、连接数、最早连接时间）、当前业务 TCP 连接收发字节与合计、当前 API 进程累计传输总量、已认证/未认证连接数；随总览每 5 秒刷新。
+- 统计口径：业务 TCP 长连接的应用层收发字节（`auth`/`req`/`res`/`ping`/`pong` 等协议与心跳帧计入），不含公网入口分流、HTTPS 静态资源、PostgreSQL 或管理台流量。累计值从 API 进程本次启动开始，API 容器重建或进程重启后归零。在线用户表只列已认证连接，未认证连接只计入连接数。
+- 指标链路：API 在现有 `monitor` 卷只读 Unix Socket 快照中新增在线用户与会话流量字段，不返回 token、openid、原始报文或 IP；管理进程按用户 ID 查询 `desk.users` 解析昵称，昵称查询失败时仍显示用户 ID 与流量。`GET /admin/api/metrics` 的 `api` 新增 `tcpAuthenticatedSockets`、`tcpAnonymousSockets`、`tcpTraffic`（`current`/`total` 的 `rxBytes`/`txBytes`/`totalBytes`）与 `onlineUsers`（`userId`/`nickname`/`connections`/`connectedAt`/`rxBytes`/`txBytes`/`totalBytes`），原有字段保留。
+- 数据库：无新增迁移，无表结构或业务数据变更；管理进程只新增只读昵称查询。
+- 前端：无需同步发布，小程序 TCP v4 契约未变化。部署时需重建 API 与管理台镜像，使指标快照与静态页面同步生效。
+
+### 推送与服务器更新命令（维护者手动执行）
+
+```bash
+# 本地：推送（本次提交不自动推送）
+git push origin main
+
+# 服务器：更新代码并重建 API 与管理台镜像
+cd /home/anglao/moshang_backend
+git status --short
+git pull --ff-only origin main
+docker compose build api
+docker compose --profile admin build
+docker compose up -d api
+docker compose --profile admin up -d admin
+docker compose ps
+```
+
+未启用管理台 profile 时可跳过 `--profile admin` 相关命令；Caddy 与数据库配置未变，无需重建。更新 API 后累计传输量从零开始属于预期行为。
+
+### 验证步骤与本次结果
+
+- 已验证（开发机，Node `v24.22.3`）：`tsc --noEmit` 与 `tsc -p tsconfig.json` 通过；`node --check admin/admin.js` 通过；不依赖数据库的测试 38 项中 36 项通过、2 项跳过（Windows 上的 Unix Socket 用例，含新增的指标 Socket 与昵称解析用例）；覆盖新增的 `test/tcp-protocol.test.ts` 在线用户/当前流量/累计流量用例与 `test/admin-security.test.ts` 指标归一化用例，并验证新建管理台页面元素与脚本绑定。
+- 未验证（开发机没有 PostgreSQL 测试库、Docker/管理台测试环境和浏览器自动化）：完整 `npm test` 数据库集成用例、`npm run smoke` 中管理台指标断言、真实浏览器渲染与 Compose 重建后的管理台页面，需在测试环境或服务器更新后打开管理台确认。
+
 ## 2026-12-18 TCP v4 长连接协议迁移
 
 本次发布提交：
