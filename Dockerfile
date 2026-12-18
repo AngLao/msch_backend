@@ -6,7 +6,6 @@ RUN npm ci
 COPY tsconfig.json ./
 COPY src ./src
 COPY scripts ./scripts
-COPY test ./test
 RUN npm run build
 
 FROM node:26-bookworm-slim AS runtime

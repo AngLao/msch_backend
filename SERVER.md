@@ -146,6 +146,7 @@ docker compose logs --tail=100 caddy
 ```
 
 - 首次 `docker compose build` 会构建 `api` 和内置阿里云 DNS 插件的 Caddy 镜像，后者要拉取 Go 模块，可能较慢。中途失败先检查出站网络和 Docker 构建日志。
+- 生产镜像构建不复制 `test/`（`.dockerignore` 已排除测试目录），测试通过本地或 CI 的 `npm test` 执行。不要在 `Dockerfile` 中恢复 `COPY test ./test`，否则构建上下文缺少该目录时会报 `"/test": not found`。
 - 迁移由 `desk.schema_migrations` 记录，只执行尚未应用的迁移文件；不要手工删除该表记录来“重跑迁移”。
 - `api` 与 `db` 都不发布宿主机端口；只有 `caddy` 发布 8443。
 - Caddy 首次申请证书需要一段时间，失败时看 `docker compose logs caddy`，确认 DNS、RAM 权限、AccessKey 和出站网络。
