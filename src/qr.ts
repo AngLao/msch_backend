@@ -1,7 +1,7 @@
 import QRCode from 'qrcode';
 import { BizError, CODE_BUSINESS } from './errors.js';
 
-export const JOIN_PAGE_PATH = 'pages/multi-person/join/join';
+export const JOIN_PAGE_PATH = 'pages/home/index';
 
 export function roomQrScene(roomNo: number): string {
   return String(roomNo);

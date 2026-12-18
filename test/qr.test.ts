@@ -9,8 +9,9 @@ import {
 } from '../src/qr.js';
 
 test('固定房间二维码 scene 与标准二维码内容使用房间编号', () => {
+  assert.equal(JOIN_PAGE_PATH, 'pages/home/index');
   assert.equal(roomQrScene(2), '2');
-  assert.equal(roomQrPayload(2), `${JOIN_PAGE_PATH}?scene=2`);
+  assert.equal(roomQrPayload(2), 'pages/home/index?scene=2');
 });
 
 test('标准二维码返回有效 PNG', async () => {
