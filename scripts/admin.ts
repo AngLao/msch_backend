@@ -6,7 +6,7 @@ interface UserSummary {
   nickname: string;
   avatar_url: string | null;
   role: UserRole;
-  create_time: Date;
+  created_at: Date;
 }
 
 type AdminCommand =
@@ -36,17 +36,17 @@ async function assertRoleSchema(): Promise<void> {
   );
   if (res.rowCount === 0) {
     throw new AdminCliError(
-      '数据库缺少 desk.users.role。请先部署新版后端并在备份后执行迁移：docker compose run --rm --no-deps api npm run migrate:prod',
+      '数据库缺少 desk.users.role。请先部署新版后端，并在备份后按 SERVER.md 初始化或重建数据库结构（db:init:prod / db:reset:prod -- --yes）',
     );
   }
 }
 
 async function listUsers(): Promise<void> {
   const res = await pool.query<UserSummary>(
-    `SELECT openid, nickname, avatar_url, role, create_time
+    `SELECT openid, nickname, avatar_url, role, created_at
      FROM desk.users
      WHERE deleted_at IS NULL
-     ORDER BY create_time DESC`,
+     ORDER BY created_at DESC`,
   );
   if (res.rows.length === 0) {
     console.log('暂无已注册用户');
@@ -59,7 +59,7 @@ async function listUsers(): Promise<void> {
         nickname: row.nickname,
         avatar_url: row.avatar_url,
         role: row.role,
-        create_time: new Date(row.create_time).toISOString(),
+        created_at: new Date(row.created_at).toISOString(),
       }),
     );
   }
@@ -69,7 +69,7 @@ async function setRole(openid: string, role: 'admin' | 'user'): Promise<void> {
   const res = await pool.query<Pick<UserSummary, 'openid' | 'nickname' | 'role'>>(
     `UPDATE desk.users
      SET role = $2,
-         update_time = now()
+         updated_at = now()
      WHERE openid = $1 AND deleted_at IS NULL
      RETURNING openid, nickname, role`,
     [openid, role],

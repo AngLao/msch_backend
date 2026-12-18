@@ -59,14 +59,3 @@ export async function rolesOf(db: Db, userIds: string[]): Promise<Map<string, Us
   );
   return new Map(res.rows.map((row) => [row.id, row.role]));
 }
-
-export async function adminUserIds(db: Db, userIds: string[]): Promise<Set<string>> {
-  const unique = [...new Set(userIds)];
-  if (unique.length === 0) return new Set();
-  const res = await db.query<{ id: string }>(
-    `SELECT id FROM desk.users
-     WHERE id = ANY($1::varchar[]) AND role = 'admin' AND deleted_at IS NULL`,
-    [unique],
-  );
-  return new Set(res.rows.map((row) => row.id));
-}

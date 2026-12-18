@@ -22,7 +22,7 @@ function defaultDeliver(message: OutboxMessageRow): void {
   }
   notifyGameEnded(
     message.recipient_user_id,
-    message.game_id,
+    message.session_id,
     revision,
     message.completion_seq,
   );

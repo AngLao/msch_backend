@@ -161,24 +161,24 @@ after(async () => {
   await app.close();
 });
 
-test('WebSocket v4 帧协议支持常驻未认证连接、ping/pong、业务码与 close 帧', async () => {
+test('WebSocket v5 帧协议支持常驻未认证连接、ping/pong、业务码、已移除公开方法与 close 帧', async () => {
   const client = new WsFrameClient(wsUrl);
   try {
     await client.open();
-    client.send({ type: 'ping', protocolVersion: 4 });
+    client.send({ type: 'ping', protocolVersion: 5 });
     const pong = await client.next((frame) => frame.type === 'pong');
-    assert.equal(pong.protocolVersion, 4);
+    assert.equal(pong.protocolVersion, 5);
     assert.equal(typeof pong.serverTime, 'string');
 
     client.sendRaw(
-      '{"type":"ping","protocolVersion":4}\n{"type":"ping","protocolVersion":4}\n',
+      '{"type":"ping","protocolVersion":5}\n{"type":"ping","protocolVersion":5}\n',
     );
     await client.next((frame) => frame.type === 'pong');
     await client.next((frame) => frame.type === 'pong');
 
     client.send({
       type: 'req',
-      protocolVersion: 4,
+      protocolVersion: 5,
       id: 'unauth-1',
       path: '/live/getRooms',
       data: {},
@@ -192,20 +192,23 @@ test('WebSocket v4 帧协议支持常驻未认证连接、ping/pong、业务码�
 
     client.send({
       type: 'req',
-      protocolVersion: 4,
-      id: 'public-1',
+      protocolVersion: 5,
+      id: 'removed-1',
       path: '/user/closeRecover',
       data: {},
     });
-    const publicRes = await client.next(
-      (frame) => frame.type === 'res' && frame.id === 'public-1',
+    const removed = await client.next(
+      (frame) => frame.type === 'res' && frame.id === 'removed-1',
     );
-    assert.equal(publicRes.code, 201);
-    assert.equal(publicRes.msg, '当前版本不支持账号找回');
+    // 已移除的公开方法与未知方法行为一致：业务码 201「接口不存在」，且不关闭连接。
+    assert.equal(removed.code, 201);
+    assert.equal(removed.msg, '接口不存在');
+    assert.equal(removed.data, null);
+    assert.equal(client.socket.readyState, WebSocket.OPEN);
 
     client.send({
       type: 'req',
-      protocolVersion: 4,
+      protocolVersion: 5,
       id: 'unknown-1',
       path: '/not/exists',
       data: {},
@@ -215,10 +218,12 @@ test('WebSocket v4 帧协议支持常驻未认证连接、ping/pong、业务码�
     );
     assert.equal(unknown.code, 201);
     assert.equal(unknown.msg, '接口不存在');
+    assert.equal(unknown.data, null);
+    assert.equal(client.socket.readyState, WebSocket.OPEN);
 
     client.send({
       type: 'req',
-      protocolVersion: 4,
+      protocolVersion: 5,
       id: 'invalid-data-1',
       path: '/user/login',
       data: 'not-an-object',
@@ -231,14 +236,14 @@ test('WebSocket v4 帧协议支持常驻未认证连接、ping/pong、业务码�
 
     client.send({
       type: 'req',
-      protocolVersion: 4,
+      protocolVersion: 5,
       id: 'duplicate-1',
       path: '/not/exists',
       data: {},
     });
     client.send({
       type: 'req',
-      protocolVersion: 4,
+      protocolVersion: 5,
       id: 'duplicate-1',
       path: '/not/exists',
       data: {},
@@ -251,13 +256,13 @@ test('WebSocket v4 帧协议支持常驻未认证连接、ping/pong、业务码�
     );
 
     const token1 = await auth.signToken('ws-user-1');
-    client.send({ type: 'auth', protocolVersion: 4, token: token1 });
+    client.send({ type: 'auth', protocolVersion: 5, token: token1 });
     const authOk = await client.next((frame) => frame.type === 'authOk');
     assert.equal(authOk.userId, 'ws-user-1');
-    assert.equal(authOk.protocolVersion, 4);
+    assert.equal(authOk.protocolVersion, 5);
 
     const token2 = await auth.signToken('ws-user-2');
-    client.send({ type: 'auth', protocolVersion: 4, token: token2 });
+    client.send({ type: 'auth', protocolVersion: 5, token: token2 });
     const reauthOk = await client.next((frame) => frame.type === 'authOk');
     assert.equal(reauthOk.userId, 'ws-user-2');
   } finally {
@@ -267,9 +272,9 @@ test('WebSocket v4 帧协议支持常驻未认证连接、ping/pong、业务码�
   const mismatch = new WsFrameClient(wsUrl);
   try {
     await mismatch.open();
-    mismatch.send({ type: 'ping', protocolVersion: 3 });
+    mismatch.send({ type: 'ping', protocolVersion: 4 });
     const closeFrame = await mismatch.next((frame) => frame.type === 'close');
-    assert.equal(closeFrame.protocolVersion, 4);
+    assert.equal(closeFrame.protocolVersion, 5);
     assert.equal(closeFrame.code, 4402);
     assert.equal(typeof closeFrame.msg, 'string');
     assert.equal(typeof closeFrame.serverTime, 'string');
@@ -281,9 +286,9 @@ test('WebSocket v4 帧协议支持常驻未认证连接、ping/pong、业务码�
   const badToken = new WsFrameClient(wsUrl);
   try {
     await badToken.open();
-    badToken.send({ type: 'auth', protocolVersion: 4, token: 'bad' });
+    badToken.send({ type: 'auth', protocolVersion: 5, token: 'bad' });
     const closeFrame = await badToken.next((frame) => frame.type === 'close');
-    assert.equal(closeFrame.protocolVersion, 4);
+    assert.equal(closeFrame.protocolVersion, 5);
     assert.equal(closeFrame.code, 4401);
     await badToken.waitForClose();
   } finally {
@@ -291,18 +296,18 @@ test('WebSocket v4 帧协议支持常驻未认证连接、ping/pong、业务码�
   }
 });
 
-test('HTTP 回退复用业务信封、Bearer 鉴权与事件轮询', async () => {
-  const publicReply = await app.inject({
+test('HTTP 回退复用业务信封、Bearer 鉴权、已移除公开方法与事件轮询', async () => {
+  const removedReply = await app.inject({
     method: 'POST',
     url: '/api/v1/user/closeRecover',
     payload: {},
   });
-  assert.equal(publicReply.statusCode, 200);
-  const publicBody = publicReply.json() as Record<string, unknown>;
-  assert.equal(publicBody.code, 201);
-  assert.equal(publicBody.msg, '当前版本不支持账号找回');
-  assert.equal(publicBody.data, null);
-  assert.equal(typeof publicBody.serverTime, 'string');
+  assert.equal(removedReply.statusCode, 200);
+  const removedBody = removedReply.json() as Record<string, unknown>;
+  assert.equal(removedBody.code, 201);
+  assert.equal(removedBody.msg, '接口不存在');
+  assert.equal(removedBody.data, null);
+  assert.equal(typeof removedBody.serverTime, 'string');
 
   const unauth = await app.inject({
     method: 'POST',
@@ -330,10 +335,17 @@ test('HTTP 回退复用业务信封、Bearer 鉴权与事件轮询', async () =>
   const unknownBody = unknown.json() as Record<string, unknown>;
   assert.equal(unknownBody.code, 201);
   assert.equal(unknownBody.msg, '接口不存在');
+  assert.equal(unknownBody.data, null);
+  assert.equal(
+    removedBody.code === unknownBody.code &&
+      removedBody.msg === unknownBody.msg &&
+      removedBody.data === unknownBody.data,
+    true,
+  );
 
   const invalidData = await app.inject({
     method: 'POST',
-    url: '/api/v1/user/closeRecover',
+    url: '/api/v1/user/login',
     headers: { 'content-type': 'application/json' },
     payload: '"not-an-object"',
   });
@@ -371,7 +383,7 @@ test('HTTP 回退复用业务信封、Bearer 鉴权与事件轮询', async () =>
 
   const frame = {
     type: 'live.structureChanged',
-    protocolVersion: 4,
+    protocolVersion: 5,
     gameId: 'game-poll-1',
     revision: '7',
     serverTime: new Date().toISOString(),
@@ -386,7 +398,7 @@ test('HTTP 回退复用业务信封、Bearer 鉴权与事件轮询', async () =>
   assert.equal(secondEnvelope.data.reset, false);
   assert.equal(secondEnvelope.data.frames.length, 1);
   assert.equal(secondEnvelope.data.frames[0]?.type, 'live.structureChanged');
-  assert.equal(secondEnvelope.data.frames[0]?.protocolVersion, 4);
+  assert.equal(secondEnvelope.data.frames[0]?.protocolVersion, 5);
   assert.equal(secondEnvelope.data.frames[0]?.gameId, 'game-poll-1');
 
   const resetPoll = await poll({ cursor: 'not-a-cursor' }, token);
@@ -408,9 +420,9 @@ test('HTTP 回退复用业务信封、Bearer 鉴权与事件轮询', async () =>
   assert.equal(afterReauthEnvelope.data.reset, true);
 
   const bounded = new eventsModule.EventStreamStore(2);
-  bounded.append('bounded-user', { type: 'live.structureChanged', protocolVersion: 4, n: 1 });
-  bounded.append('bounded-user', { type: 'live.structureChanged', protocolVersion: 4, n: 2 });
-  bounded.append('bounded-user', { type: 'live.structureChanged', protocolVersion: 4, n: 3 });
+  bounded.append('bounded-user', { type: 'live.structureChanged', protocolVersion: 5, n: 1 });
+  bounded.append('bounded-user', { type: 'live.structureChanged', protocolVersion: 5, n: 2 });
+  bounded.append('bounded-user', { type: 'live.structureChanged', protocolVersion: 5, n: 3 });
   const overflowCursor = bounded.poll('bounded-user', '');
   assert.equal(overflowCursor.reset, false);
   const retained = bounded.poll('bounded-user', '1');
@@ -421,17 +433,4 @@ test('HTTP 回退复用业务信封、Bearer 鉴权与事件轮询', async () =>
   );
   const overflowReset = bounded.poll('bounded-user', '0');
   assert.equal(overflowReset.reset, true);
-});
-
-test('HTTP 头像地址允许携带查询参数并保持原样', async () => {
-  const suggestion = await import('../src/domain.js');
-  const withQuery =
-    'https://anglaoworkshop.xyz/static/avatars/0123456789abcdef01234567.png?v=1766000000000';
-  assert.equal(suggestion.normalizeAvatarUrl(withQuery), withQuery);
-  assert.equal(
-    suggestion.normalizeAvatarUrl(
-      '/static/avatars/0123456789abcdef01234567.png?v=1766000000000',
-    ),
-    '/static/avatars/0123456789abcdef01234567.png?v=1766000000000',
-  );
 });

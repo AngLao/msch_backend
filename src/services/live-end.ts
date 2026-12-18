@@ -1,89 +1,54 @@
 import { withTransaction } from '../db.js';
+import { HISTORY_FEED_SCHEMA_VERSION } from '../domain/history.js';
 import { PROTOCOL_VERSION } from '../realtime/protocol.js';
-import type {
-  HistoryDetailMember,
-  HistoryDetailRecord,
-  LiveEndResult,
-  LiveMemberRow,
-  LiveRecordRow,
-} from '../types.js';
-import { iso, isoRequired, requireAdmin } from './common.js';
-import { completedPayloadOf, buildHistoryDetail } from './history-core.js';
-import { insertHistorySnapshot } from './history-write.js';
+import type { LiveEndResult } from '../types.js';
+import { isoRequired, requireAdmin } from './common.js';
 import {
   currentTimestamp,
-  lockLiveGame,
-  requireLiveGame,
+  listEvents,
+  listMembers,
+  lockSession,
+  requireSession,
 } from './live-core.js';
 
+/**
+ * 结束桌次只冻结 session 并写个人历史事件与 Outbox；历史直接读取同一份
+ * sessions/session_members/score_events，不再复制第二套存储。
+ */
 export async function endGame(userId: string, gameId: string): Promise<LiveEndResult> {
   return withTransaction(async (client) => {
     await requireAdmin(client, userId);
-    const game = requireLiveGame(await lockLiveGame(client, gameId));
-    if (game.status === 2) {
-      const history = await client.query<{ game_id: string }>(
-        'SELECT game_id FROM desk.history_games WHERE game_id = $1',
-        [game.id],
-      );
-      if (!game.completion_seq || !game.end_time || history.rowCount !== 1) {
-        throw new Error(`ended live game ${game.id} is missing its history snapshot`);
+    const session = requireSession(await lockSession(client, gameId));
+    if (session.status === 2) {
+      if (!session.completion_seq || !session.ended_at) {
+        throw new Error(`ended session ${session.id} is missing completion metadata`);
       }
       return {
-        gameId: game.id,
-        revision: game.revision,
-        completionSeq: game.completion_seq,
-        endedAt: isoRequired(game.end_time),
+        gameId: session.id,
+        revision: session.revision,
+        completionSeq: session.completion_seq,
+        endedAt: isoRequired(session.ended_at),
         alreadyEnded: true,
       };
     }
 
-    const memberRes = await client.query<LiveMemberRow>(
-      'SELECT * FROM desk.live_members WHERE game_id = $1',
-      [game.id],
+    const members = await listMembers(client, session.id, false);
+    const events = await listEvents(client, session.id);
+    const participantMembers = members.filter(
+      (member) =>
+        member.user_id !== null &&
+        (member.kind === 'player' || member.kind === 'onlooker'),
     );
-    const recordRes = await client.query<LiveRecordRow>(
-      `SELECT * FROM desk.live_records
-       WHERE game_id = $1
-       ORDER BY created_at ASC, id ASC`,
-      [game.id],
-    );
-    const members: HistoryDetailMember[] = memberRes.rows.map((row) => ({
-      userId: row.user_id,
-      name: row.name,
-      avatarUrl: row.avatar_url,
-      color: row.color,
-      finalScore: Number(row.total_score),
-      isParticipant: !row.is_tai_ban && !row.is_virtual,
-      isOnlooker: row.is_onlooker,
-      isVirtual: row.is_virtual,
-      isTaiBan: row.is_tai_ban,
-      joinedAt: isoRequired(row.joined_at),
-      leftAt: iso(row.left_at),
-      leftReason: row.left_reason,
-    }));
-    const records: HistoryDetailRecord[] = recordRes.rows.map((row) => ({
-      recordId: row.id,
-      senderId: row.sender_id,
-      receiverId: row.receiver_id,
-      score: Number(row.score),
-      senderScoreBefore: Number(row.sbs),
-      senderScoreAfter: Number(row.sas),
-      receiverScoreBefore: Number(row.rbs),
-      receiverScoreAfter: Number(row.ras),
-      createdAt: isoRequired(row.created_at),
-      isRefunded: row.is_refunded,
-      refundedAt: iso(row.refunded_at),
-    }));
 
-    const hasRealMember = memberRes.rows.some(
-      (row) => !row.is_tai_ban && !row.is_virtual,
-    );
-    if (!hasRealMember && records.length === 0) {
+    if (participantMembers.length === 0 && events.length === 0) {
       const endedAt = isoRequired(await currentTimestamp(client));
-      await client.query('DELETE FROM desk.live_games WHERE id = $1', [game.id]);
+      await client.query('DELETE FROM desk.session_members WHERE session_id = $1', [
+        session.id,
+      ]);
+      await client.query('DELETE FROM desk.sessions WHERE id = $1', [session.id]);
       return {
-        gameId: game.id,
-        revision: (BigInt(game.revision) + 1n).toString(),
+        gameId: session.id,
+        revision: (BigInt(session.revision) + 1n).toString(),
         completionSeq: null,
         endedAt,
         alreadyEnded: false,
@@ -91,89 +56,91 @@ export async function endGame(userId: string, gameId: string): Promise<LiveEndRe
     }
 
     const seqRes = await client.query<{ last_completion_seq: string }>(
-      `UPDATE desk.history_stream_state
+      `UPDATE desk.session_stream_state
        SET last_completion_seq = last_completion_seq + 1
        WHERE id = 1
        RETURNING last_completion_seq`,
     );
     const completionSeq = seqRes.rows[0]?.last_completion_seq;
-    if (!completionSeq) throw new Error('history completion sequence allocation failed');
+    if (!completionSeq) throw new Error('session completion sequence allocation failed');
     const endedAtDate = await currentTimestamp(client);
     const endedAt = isoRequired(endedAtDate);
-    const finalRevision = (BigInt(game.revision) + 1n).toString();
-    const detail = buildHistoryDetail({
-      schemaVersion: 1,
-      gameId: game.id,
-      roomNo: game.room_no,
-      gameName: game.game_name,
-      completionSeq,
-      finalRevision,
-      endedAt,
-      members,
-      records,
-    });
+    const finalRevision = (BigInt(session.revision) + 1n).toString();
 
     const updatedRes = await client.query<{ revision: string }>(
-      `UPDATE desk.live_games
-       SET status = 2, end_time = $2, completion_seq = $3, revision = revision + 1
+      `UPDATE desk.sessions
+       SET status = 2, ended_at = $2, completion_seq = $3, revision = revision + 1
        WHERE id = $1
        RETURNING revision`,
-      [game.id, endedAtDate, completionSeq],
+      [session.id, endedAtDate, completionSeq],
     );
     const revision = updatedRes.rows[0]?.revision;
-    if (revision !== finalRevision) throw new Error('live game revision changed unexpectedly');
+    if (revision !== finalRevision) throw new Error('session revision changed unexpectedly');
 
-    await insertHistorySnapshot(client, detail, game.master_id);
+    const participantScores = new Map<string, number>();
+    for (const member of participantMembers) {
+      const userId = member.user_id as string;
+      participantScores.set(
+        userId,
+        (participantScores.get(userId) ?? 0) + Number(member.total_score),
+      );
+    }
 
-    const participantEvents = detail.members
-      .filter((member) => member.isParticipant)
-      .map((member) => ({
-        user_id: member.userId,
-        payload: completedPayloadOf(detail, member.finalScore),
-        dedupe_key: `game_completed:${detail.gameId}:${member.userId}`,
-      }));
+    const participantEvents = [...participantScores.entries()].map(([memberUserId, score]) => ({
+      user_id: memberUserId,
+      payload: {
+        gameId: session.id,
+        completionSeq,
+        roomNo: session.room_no,
+        gameName: session.name,
+        endedAt,
+        finalRevision,
+        participantCount: participantMembers.length,
+        eventCount: events.length,
+        myFinalScore: score,
+      },
+      dedupe_key: `game_completed:${session.id}:${memberUserId}`,
+    }));
     if (participantEvents.length > 0) {
       await client.query(
-        `INSERT INTO desk.history_feed_events
-           (user_id, event_type, game_id, schema_version, payload, dedupe_key)
-         SELECT x.user_id, 'game_completed', $1, 1, x.payload, x.dedupe_key
-         FROM jsonb_to_recordset($2::jsonb) AS x(
-           user_id varchar(32), payload jsonb, dedupe_key text
+        `INSERT INTO desk.session_feed_events
+           (user_id, event_type, session_id, schema_version, payload, dedupe_key)
+         SELECT x.user_id, 'game_completed', $1, $2, x.payload, x.dedupe_key
+         FROM jsonb_to_recordset($3::jsonb) AS x(
+           user_id varchar(64), payload jsonb, dedupe_key text
          )`,
-        [detail.gameId, JSON.stringify(participantEvents)],
+        [session.id, HISTORY_FEED_SCHEMA_VERSION, JSON.stringify(participantEvents)],
       );
     }
 
     const outboxPayload = JSON.stringify({
-      gameId: detail.gameId,
-      revision: detail.finalRevision,
-      completionSeq: detail.completionSeq,
+      gameId: session.id,
+      revision: finalRevision,
+      completionSeq,
       protocolVersion: PROTOCOL_VERSION,
     });
-    const outboxRows = detail.members
-      .filter((member) => member.isParticipant)
-      .map((member) => ({
-        recipient_user_id: member.userId,
-        dedupe_key: `game_ended:${detail.gameId}:${member.userId}`,
-        payload: outboxPayload,
-      }));
+    const outboxRows = [...participantScores.keys()].map((memberUserId) => ({
+      recipient_user_id: memberUserId,
+      dedupe_key: `game_ended:${session.id}:${memberUserId}`,
+      payload: outboxPayload,
+    }));
     if (outboxRows.length > 0) {
       await client.query(
         `INSERT INTO desk.outbox_messages
-           (topic, recipient_user_id, game_id, completion_seq, dedupe_key, payload)
+           (topic, recipient_user_id, session_id, completion_seq, dedupe_key, payload)
          SELECT 'live.gameEnded', x.recipient_user_id, $1, $2, x.dedupe_key, x.payload::jsonb
          FROM jsonb_to_recordset($3::jsonb) AS x(
            recipient_user_id varchar(64), dedupe_key text, payload text
          )`,
-        [detail.gameId, detail.completionSeq, JSON.stringify(outboxRows)],
+        [session.id, completionSeq, JSON.stringify(outboxRows)],
       );
     }
 
     return {
-      gameId: detail.gameId,
-      revision: detail.finalRevision,
-      completionSeq: detail.completionSeq,
-      endedAt: detail.endedAt,
+      gameId: session.id,
+      revision: finalRevision,
+      completionSeq,
+      endedAt,
       alreadyEnded: false,
     };
   });

@@ -1,47 +1,47 @@
 # 陌上茶话后端
 
-Node 26 + TypeScript（strict）+ Fastify 5 + PostgreSQL 17 + WebSocket（`@fastify/websocket` + `ws`）/ `node:net` TCP 持久连接（`protocolVersion: 4`）+ HTTP 业务回退 `/api/v1` 的单进程模块化单体。本仓库 `msch_backend` 为独立后端仓库（原合并仓库的 `backend/`）；业务已拆分为 **Live、History、Personal Visibility、Admin History、Outbox、用户** 六个职责，接口契约以本仓库 `AGENTS.md` 与 `docs/` 为背景，实际以本目录代码与迁移为准。服务器部署与运维见 [SERVER.md](SERVER.md)，发布记录见 [RELEASE.md](RELEASE.md)；前端仓库为 `msch_frontend`。
+Node 26 + TypeScript（strict）+ Fastify 5 + PostgreSQL 17 + WebSocket（`@fastify/websocket` + `ws`）/ `node:net` TCP 持久连接（`protocolVersion: 5`）+ HTTP 业务回退 `/api/v1` 的单进程模块化单体。本仓库 `msch_backend` 为独立后端仓库（原合并仓库的 `backend/`）；业务已拆分为 **Live、History、Personal Visibility、Admin History、Outbox、用户** 六个职责，并统一到「桌次（session）中心」数据模型：`sessions` 同时承载进行中牌桌与已结束历史，成员与分数直接来自 `session_members` 与 `score_events` 事件账本。接口契约背景见 `AGENTS.md` 与 `docs/v5-refactor-contract.md`，实际以本目录代码与 `db/schema.sql` 为准。服务器部署与运维见 [SERVER.md](SERVER.md)，发布记录见 [RELEASE.md](RELEASE.md)，本次协议 v5 的前端改造要求见 [docs/frontend-v5-migration-report.md](docs/frontend-v5-migration-report.md)；前端仓库为 `msch_frontend`。
+
+> **v5 破坏性变更提示**：本版本协议升级到 `protocolVersion: 5`，旧 v4 持久连接会收到 `close` 帧（`4402`）并被关闭；数据库改为单基线 `db/schema.sql` 与 `sessions/session_members/score_events` 事件账本，不再维护 `migrations/` 顺序迁移链。旧前端与旧数据库结构不兼容，必须按 [RELEASE.md](RELEASE.md) 与 [docs/frontend-v5-migration-report.md](docs/frontend-v5-migration-report.md) 同步发布前端并执行停机备份后的数据库重建。
 
 ## 目录与数据库
 
 ```text
 msch_backend 仓库根
-├─ migrations/
-│  ├─ 001_init.sql                 # 用户、旧 desks/desk_members/score_records/hidden_desks
-│  ├─ 002_roles_and_fixed_rooms.sql# 用户角色、固定房间、旧自由桌结束
-│  ├─ 003_live_history.sql         # Live/History/Visibility/Feed/Outbox 与不可变触发器
-│  ├─ 004_default_taiban.sql       # 默认台板成员
-│  ├─ 005_drop_empty_histories.sql # 清理空房间历史
-│  ├─ 006_user_voice_clips.sql     # 注册用户昵称语音缓存元数据
-│  ├─ 007_remove_voice_dialects.sql # 删除已停用方言的昵称语音缓存记录
-│  ├─ 008_admin_audit_log.sql      # 管理台数据修改审计（不记录字段值）
-│  └─ 009_drop_legacy_tables.sql   # 删除已稳定的历史旧表 desks/desk_members/score_records/hidden_desks
+├─ db/
+│  └─ schema.sql                    # 唯一 DDL 基线：desk schema、表、索引、不可变触发器与初始房间/台板/流状态
 ├─ src/
-│  ├─ admin/                       # 独立管理进程：认证、数据库浏览器、指标与缓存检查
-│  ├─ monitor/                     # 主机指标解析、只读 Unix Socket 客户端与 API 指标
-│  ├─ sysmon/                      # 宿主机只读指标采集进程
-│  ├─ domain/                      # canonical JSON、SHA-256、历史完整性/账本、用户规则
-│  ├─ services/                    # live-* / history-* / admin-history / outbox / voice
-│  ├─ tts/                         # Edge TTS 请求、音色表、静音裁剪与规范化
-│  ├─ realtime/                    # Hub、WebSocket/TCP v4 连接、共享会话协议、事件轮询缓冲、连接日志
-│  ├─ http-api.ts                  # HTTP 回退 POST /api/v1<path> 与事件轮询 /api/v1/events/poll
-│  ├─ ingress.ts                   # 公网 35338 同端口 TLS/原始 TCP 首字节分流
-│  ├─ routes.ts / schemas.ts       # TCP RPC 方法表与 zod 校验
+│  ├─ admin/                        # 独立管理进程：认证、数据库浏览器、指标与缓存检查
+│  ├─ monitor/                      # 主机指标解析、只读 Unix Socket 客户端与 API 指标
+│  ├─ sysmon/                       # 宿主机只读指标采集进程
+│  ├─ domain/                       # 共享领域规则与校验（含历史 schema 2 的成员/事件账本校验）
+│  ├─ services/                     # live-* / history-* / admin-history / outbox / voice / user
+│  ├─ tts/                          # Edge TTS 请求、音色表、静音裁剪与规范化
+│  ├─ realtime/                     # Hub、WebSocket/TCP v5 连接、共享会话协议、事件轮询缓冲、连接日志
+│  ├─ http-api.ts                   # HTTP 回退 POST /api/v1<path> 与事件轮询 /api/v1/events/poll
+│  ├─ ingress.ts                    # 公网 35338 同端口 TLS/原始 TCP 首字节分流
+│  ├─ routes.ts / schemas.ts        # TCP RPC 方法表与 zod 校验
 │  └─ db.ts / auth.ts / config.ts
 ├─ scripts/
-│  ├─ migrate.ts                   # DDL 迁移执行器
-│  ├─ backup-db.sh                 # backup 容器每 12 小时自动备份数据库并保留最近 3 份
-│  ├─ admin-password.ts            # 管理台密码哈希生成（隐藏输入/标准输入）
-│  └─ smoke.ts                     # TCP v4 RPC 冒烟，可选管理台冒烟
-├─ admin/                          # 管理台静态页面（无构建步骤、无外部 CDN）
-└─ test/                           # 领域单测 + 真实 PostgreSQL 17 集成测试
+│  ├─ db.ts                         # 单基线数据库初始化/重置/校验（init/reset/check）
+│  ├─ backup-db.sh                  # backup 容器每 12 小时自动备份数据库并保留最近 3 份
+│  ├─ admin.ts                      # 管理命令行：用户列表与按 openid 授权/撤销
+│  ├─ admin-password.ts             # 管理台密码哈希生成（隐藏输入/标准输入）
+│  └─ smoke.ts                      # TCP v5 RPC 冒烟，可选管理台冒烟
+├─ admin/                           # 管理台静态页面（无构建步骤、无外部 CDN）
+└─ test/                            # 领域单测 + 真实 PostgreSQL 17 集成测试（目标库名必须 _test 结尾）
 ```
 
-- 历史旧表 `desks/desk_members/score_records/hidden_desks` 已由 `009_drop_legacy_tables.sql` 删除；旧数据导入脚本同步移除，当前业务只读写 Live/History/Outbox 等表。
-- 历史表 `history_games/history_members/history_records/history_feed_events` 通过触发器拒绝 `UPDATE/DELETE/TRUNCATE`；`history_visibility` 与 `history_stream_state` 可更新。
-- `history_stream_state` 单行锁负责 `completionSeq` 与 `eventSeq`；历史事件序号由触发器串行分配，提交前对外不可见。
-- 对局结束在同一事务内生成不可变历史、每个参与者的 `game_completed` 事件和 Outbox 消息；Outbox Worker 在 API 进程内以租约、退避、`FOR UPDATE SKIP LOCKED` 投递，不等待客户端 ACK。
-- 历史表不依赖 `desk.users` 外键；未注册/注销不会破坏历史快照。
+- **单基线数据库**：`db/schema.sql` 是唯一结构真相，不再有 `migrations/`、`001`–`009` 迁移文件或 `desk.schema_migrations`。`schema.sql` 创建 `desk` schema、全部表/索引/不可变触发器/外键与初始数据（`rooms` 的 1/2/3 号桌、`session_stream_state` 单行等）。结构变更直接修改 `db/schema.sql`，测试/本地用 `db:init` 或 `db:reset --yes` 重建；生产环境只能在停机并完成可恢复备份后执行 `db:reset:prod -- --yes`（会丢弃全部旧数据），详见 [SERVER.md](SERVER.md) 第 4、5 节。
+- `desk.schema_meta` 单行记录 `version`（当前基线 `1`）、`checksum`（`db/schema.sql` 的 SHA-256）与 `applied_at`；`db:init`/`db:reset` 写入，`db:check` 同时比较版本与校验和。不要手工修改 `schema_meta` 绕过校验。
+- `desk.rooms`：`room_no, label, enabled, created_at`，基线初始化 `1` 大房、`2` 小房、`3` 四楼。业务按 `desk.rooms` 查询与校验（`enabled=true` 且按 `room_no` 排序），不再把 1–3 写死在业务分支；`/live/getInviteCode` 的 scene 仍为房间编号 `roomNo`。
+- `desk.sessions`：`id, room_no, status(1 进行中/2 已结束), name, master_id, revision, completion_seq, started_at, ended_at`。部分唯一索引保证同一房间同时只有一个进行中 session；结束的 session 即历史，`ended_at`/`completion_seq` 仅结束事务写入，不再复制历史快照。
+- `desk.session_members`：`id, session_id, user_id(nullable), kind(player/onlooker/taiban/virtual), state(active/left/kicked), name, avatar_url, color, joined_at, left_at`。`id` 即对外 `memberId`，是成员唯一标识；`player/onlooker` 必须关联真实用户，`taiban/virtual` 的 `user_id` 为 `NULL`。部分唯一索引保证每 session 每用户最多一个 `active` 行、最多一个 `active` 台板。同一用户离桌后重入会新建成员行，旧行保留 `state='left'` 与旧分数。
+- `desk.score_events`：`id bigint identity, session_id, kind(give/refund), from_member_id, to_member_id, amount, refund_of, actor_user_id, op_id, created_at`。只追加、不更新、不删除；分数由事件账本求和得到，不再存储 `total_score`、`sbs/sas/rbs/ras`、`is_refunded`；`(session_id, actor_user_id, op_id)` 唯一，`refund_of` 唯一；退分是反向事件，原 give 事件保持不变。
+- 不可变约束（`db/schema.sql` 触发器/外键）：`score_events` 拒绝 `UPDATE/DELETE/TRUNCATE`，只能追加到进行中 session，退分必须反向引用同 session 的原 give 事件；已结束 session 拒绝 `UPDATE/DELETE/TRUNCATE`，其成员拒绝插入/更新/删除，事件拒绝插入；`session_feed_events` 拒绝 `UPDATE/DELETE/TRUNCATE`；`session_visibility` 与 `session_stream_state` 可更新。没有真实用户成员（`player/onlooker` 行）且没有事件的活动 session 结束时会被删除，返回 `completionSeq: null`。
+- `desk.session_feed_events`：历史同步个人事件（`event_seq, user_id, event_type, session_id, schema_version, payload, dedupe_key, created_at`），`event_seq` 由 `desk.session_stream_state` 单行锁触发器串行分配；`game_completed` 每个参与者用户一条（payload 含聚合后的 `myFinalScore`），隐藏/恢复为 `history_hidden`/`history_restored`。`desk.session_visibility` 保存按用户的隐藏/恢复状态；`desk.session_stream_state` 保存 `last_completion_seq/last_event_seq`。
+- `desk.outbox_messages`：列 `session_id` 取代旧 `game_id`；结束事务为每个参与者用户写入 `live.gameEnded` 消息。Outbox Worker 在 API 进程内以租约、退避、`FOR UPDATE SKIP LOCKED` 投递，不等待客户端 ACK。
+- 其余表：`users`（含 `openid` 唯一、`role`、软删除 `deleted_at`；删除 `province/city/is_disable_recover`）、`user_voice_clips`（昵称语音缓存元数据）、`admin_audit_log`（管理台修改审计，不记录字段值）、`schema_meta`（基线版本与校验和）。用户注销为软删除，不删除 `users` 行，保留 session/历史/事件对 `user_id` 的引用。
 
 ## 运行与质量门禁
 
@@ -55,7 +55,8 @@ npm test             # 默认 TEST_DATABASE_URL=postgresql://moshang@127.0.0.1:5
 npm run smoke        # 需要另行启动 API，且目标是独立测试库
 ```
 
-集成测试每个用例会重建 `desk` schema（`001`→`009`），请只把 `TEST_DATABASE_URL` 指向一次性测试库。可用 `docker compose -f compose.dev.yaml up -d` 或本机 PostgreSQL 17，端口不同时设置 `TEST_DATABASE_URL`。管理台相关单元测试不依赖数据库。
+- **测试保护**：集成测试与测试辅助代码启动前会校验目标数据库名必须以 `_test` 结尾（默认 `moshang_test`），不满足时直接拒绝运行，禁止把 `TEST_DATABASE_URL` 指向生产库；测试每次先用 `DROP SCHEMA desk CASCADE`，再用 `db/schema.sql` 重建 `desk` schema，不执行迁移链。请只把 `TEST_DATABASE_URL` 指向一次性测试库。可用 `docker compose -f compose.dev.yaml up -d` 或本机 PostgreSQL 17，端口不同时设置 `TEST_DATABASE_URL`。管理台相关单元测试不依赖数据库。
+- 本地/测试库首次初始化用 `npm run db:init`（空 `desk` schema）或按需 `npm run db:reset -- --yes`（重建并清空 `desk` schema）；`db:reset` 没有 `--yes` 会直接拒绝。`npm run db:check` 校验 `schema_meta` 版本与校验和。生产环境使用 `:prod` 变体，见 [SERVER.md](SERVER.md)。
 
 本地启动 API（`WX_MOCK=1` 仅用于测试）：
 
@@ -74,12 +75,12 @@ TTS_VOICE_VERSION=edge-1
 ```
 
 ```bash
-npm run migrate
+npm run db:init      # 空库初始化；已有旧结构或需清空重建时改用 npm run db:reset -- --yes
 npm run dev
 npm run smoke
 ```
 
-`npm run smoke` 要求测试库无进行中场次，脚本默认连接 TCP `::1:3101`（可用 `SMOKE_TCP_HOST`、`SMOKE_TCP_PORT` 覆盖）、HTTP `http://127.0.0.1:3100` 与 WebSocket `ws://127.0.0.1:3100/ws`（可用 `SMOKE_HTTP_BASE_URL`、`SMOKE_WS_URL` 覆盖），会用 mock 微信身份创建临时用户并走完：TCP/WebSocket v4 连接与 `req`/`res` 帧、`close` 帧 `4401/4402`、未认证连接、HTTP 回退信封与 Bearer 鉴权、事件轮询、头像 URL 查询参数原样保存、固定房间开局/加入/踢人、Live RPC 与实时推送同 revision、给分幂等、退分、结束 Outbox、个人历史同步/哈希、隐藏可见性、权限与管理员角色实时撤销。设置 `SMOKE_ADMIN_ORIGIN`、`SMOKE_ADMIN_USERNAME`、`SMOKE_ADMIN_PASSWORD` 后还会验证管理台登录、Cookie 属性、CSRF、数据库查询、禁止字段写入以及（开启编辑时）白名单修改与审计；普通测试环境未启用管理台时可省略这些变量，设置时 `SMOKE_ADMIN_ORIGIN` 使用 `http://127.0.0.1:<端口>`。
+`npm run smoke` 要求测试环境为独立测试库且无进行中场次，脚本默认连接 TCP `::1:3101`（可用 `SMOKE_TCP_HOST`、`SMOKE_TCP_PORT` 覆盖）、HTTP `http://127.0.0.1:3100` 与 WebSocket `ws://127.0.0.1:3100/ws`（可用 `SMOKE_HTTP_BASE_URL`、`SMOKE_WS_URL` 覆盖），会用 mock 微信身份创建临时用户并走完：TCP/WebSocket `v5` 连接与 `req`/`res` 帧、`close` 帧 `4401/4402`、未认证连接、HTTP 回退信封与 Bearer 鉴权、事件轮询、头像上传与返回 URL、房间开局/加入/踢人、Live RPC 与实时推送同 revision、给分/退分 `opId` 幂等与反向事件、结束 Outbox、个人历史同步（schema 2）、隐藏可见性、权限与管理员角色实时撤销。设置 `SMOKE_ADMIN_ORIGIN`、`SMOKE_ADMIN_USERNAME`、`SMOKE_ADMIN_PASSWORD` 后还会验证管理台登录、Cookie 属性、CSRF、数据库查询、禁止字段写入以及（开启编辑时）白名单修改与审计；普通测试环境未启用管理台时可省略这些变量，设置时 `SMOKE_ADMIN_ORIGIN` 使用 `http://127.0.0.1:<端口>`。
 
 ## 管理台（仅服务器本机）
 
@@ -89,85 +90,218 @@ npm run smoke
 - 远程访问：在管理终端执行 `ssh -N -L 9443:127.0.0.1:9443 anglao@服务器`，再打开本机 `http://127.0.0.1:9443/admin/`。也可在服务器本机用浏览器访问。
 - 认证：登录后的随机会话只保存在管理进程内存，重启即失效；Cookie 为 `HttpOnly`、`SameSite=Strict`（仅本机 HTTP，不设置 `Secure`），30 分钟空闲过期、8 小时绝对过期。所有修改请求同时校验同源 Origin、会话和 `x-admin-csrf` 请求头。登录失败限速，失败不写数据库。管理接口使用独立 JSON 和真实 HTTP 状态码，不使用小程序统一信封。
 - 只读指标：`GET /admin/api/metrics` 返回主机负载（1/5/15 分钟、CPU、内存、交换区、运行时间）、默认路由网卡的上下行速率与累计字节、API 的连接/业务长连接/连接池指标、PostgreSQL 连接数与状态；其中业务长连接指标合并统计 TCP 与 WebSocket，包含当前在线用户（用户 ID、昵称、连接数、最早连接时间）、当前连接收发字节与合计、当前进程累计收发字节与合计，以及已认证/未认证连接数。累计值从 API 进程本次启动开始，进程重启后归零；字节数是业务长连接应用层收发量（含协议与心跳帧，不含 HTTPS 静态资源）。`GET /admin/api/voice-cache` 返回语音缓存的健康、失败、版本/昵称过期、缺失、大小不符、路径无效和孤儿文件统计。
-- 连接日志：管理台「连接日志」页展示业务 TCP/WebSocket 的连接建立/断开、身份认证成功或失败、退出登录、业务 RPC 请求（含成功与被拒，展示请求路径/操作、结果码与消息；HTTP 回退业务请求以连接 ID `0` 记录，高频事件轮询不逐条记录）以及协议版本不匹配 `4402`、单帧超限等协议异常；每条记录包含客户端 IP（IPv4-mapped 地址规范化为 IPv4，不记录端口；经 Caddy 的 WebSocket/HTTP 连接优先取受信反向代理提供的客户端 IP），支持按类别、结果和关键字（用户、IP、路径、消息）筛选，并在页签可见时每 5 秒刷新。`GET /admin/api/connection-logs?limit=200` 经只读 Unix Socket `/logs` 从 API 进程读取，最多返回最近 500 条，日志只保存在 API 进程内存中，进程重启后清空；不记录 token、openid 或原始报文，消息与路径会清理控制字符并截断，用户昵称由管理进程按用户 ID 从 `desk.users` 解析。该功能不新增数据库表或迁移，也不改变小程序 v4 契约。
-- 数据库：`GET /admin/api/tables` 从 `pg_catalog` 读取 `desk` 表结构；`POST /admin/api/tables/:table/query` 支持列筛选、排序、分页，在 `REPEATABLE READ READ ONLY` 事务中执行并设置 5 秒语句超时；不提供任意 SQL、插入或删除。
-- 受控修改：`POST /admin/api/tables/users/update` 仅在 `ADMIN_DB_WRITES=1` 时可用，只接受昵称、省份和城市，要求主键与 `xmin` 行版本同时匹配；冲突返回 409。昵称复用服务端昵称校验；改名后由游戏 API 现有的语音哈希检查按需重建，管理台不直接操作游戏进程的 TTS 队列。其余 `desk` 表全部只读。
+- 连接日志：管理台「连接日志」页展示业务 TCP/WebSocket 的连接建立/断开、身份认证成功或失败、退出登录、业务 RPC 请求（含成功与被拒，展示请求路径/操作、结果码与消息；HTTP 回退业务请求以连接 ID `0` 记录，高频事件轮询不逐条记录）以及协议版本不匹配 `4402`、单帧超限等协议异常；每条记录包含客户端 IP（IPv4-mapped 地址规范化为 IPv4，不记录端口；经 Caddy 的 WebSocket/HTTP 连接优先取受信反向代理提供的客户端 IP），支持按类别、结果和关键字（用户、IP、路径、消息）筛选，并在页签可见时每 5 秒刷新。`GET /admin/api/connection-logs?limit=200` 经只读 Unix Socket `/logs` 从 API 进程读取，最多返回最近 500 条，日志只保存在 API 进程内存中，进程重启后清空；不记录 token、openid 或原始报文，消息与路径会清理控制字符并截断，用户昵称由管理进程按用户 ID 从 `desk.users` 解析。连接日志与 v5 契约解耦，不改变小程序接口。
+- 数据库：`GET /admin/api/tables` 从 `pg_catalog` 读取 `desk` 表结构（随单基线 schema 自动呈现 `sessions/session_members/score_events` 等新表）；`POST /admin/api/tables/:table/query` 支持列筛选、排序、分页，在 `REPEATABLE READ READ ONLY` 事务中执行并设置 5 秒语句超时；不提供任意 SQL、插入或删除。
+- 受控修改：`POST /admin/api/tables/users/update` 仅在 `ADMIN_DB_WRITES=1` 时可用，只接受昵称（`nickname`），不再允许修改头像、省份或城市；要求主键与 `xmin` 行版本同时匹配，冲突返回 409。昵称复用服务端昵称校验；改名后由游戏 API 现有的语音哈希检查按需重建，管理台不直接操作游戏进程的 TTS 队列；更新时间写 `users.updated_at`。其余 `desk` 表全部只读。
 - 审计：成功的数据修改与审计记录在同一事务写入 `desk.admin_audit_log`，只记录操作者、表、主键、修改列名和时间，不记录字段值；`GET /admin/api/audit` 只返回这些元数据。
 - 语音缓存检查只返回聚合统计和方言名，不返回昵称、用户 ID、文件名或音频；校验路径位于 `STATIC_DIR/voice` 内、不跟随符号链接，不提供试听、下载、删除或重建。
 - 主机指标由只读 `sysmon` 进程读取宿主机 `/proc` 后经共享卷 Unix Socket 提供；公网 API 的只读指标 Socket 提供连接数、在线用户的用户 ID/连接数/连接时间/收发字节与当前进程累计业务流量，不返回 token、openid 或原始报文，也不新增公网监听端口。在线用户昵称由管理进程按用户 ID 从 `desk.users` 解析；昵称解析失败时仍显示用户 ID 和流量。采集器或指标 Socket 不可用时对应区块显示不可用，登录和数据库功能不受影响。
 
-## 接口契约（WebSocket/TCP v4 与 HTTP 回退）
+## 接口契约（WebSocket/TCP v5 与 HTTP 回退）
 
-- 业务方法支持三种通道并共享同一套业务实现、业务码与幂等语义：WebSocket（`wss://anglaoworkshop.xyz/ws`，`protocolVersion: 4`）→ TCP（`anglaoworkshop.xyz:35338`，IPv6 套接字族，UTF-8 JSON 行协议）→ HTTP（`POST https://anglaoworkshop.xyz/api/v1<path>`）。前端按该优先级自动切换；服务端允许同一用户在多通道/多端短暂并存，任一连接建立或关闭都不改变登录态、房间成员状态或触发离开房间。
+- 业务方法支持三种通道并共享同一套业务实现、业务码与幂等语义：WebSocket（`wss://anglaoworkshop.xyz/ws`，`protocolVersion: 5`）→ TCP（`anglaoworkshop.xyz:35338`，IPv6 套接字族，UTF-8 JSON 行协议）→ HTTP（`POST https://anglaoworkshop.xyz/api/v1<path>`）。前端按该优先级自动切换；服务端允许同一用户在多通道/多端短暂并存，任一连接建立或关闭都不改变登录态、房间成员状态或触发离开房间。
 - 持久连接业务调用：`req.path` 为业务方法路径（如 `/live/giveScore`，以 `/` 开头），`req.data` 为请求体；响应 `res` 帧的 `code / msg / data` 语义：`200` 成功、`201` 业务失败（`msg` 可直接展示）、`202` 登录失效/未认证、`203` 未注册、`205` 对局不存在/已结束/无权访问、`206` 业务拒绝；失败时 `data` 为 `null`。
-- HTTP 回退：`POST /api/v1<path>` 请求体为 JSON 对象，需认证方法携带 `Authorization: Bearer <jwttoken>`；服务端始终以 HTTP 200 返回 `{ code, msg, data, encoding?, serverTime? }` 业务信封，字段语义与持久连接一致；业务失败也返回 HTTP 200 + 业务码。二进制方法（`/live/getInviteCode`、`/voice/getClip`）成功时 `code: 200`、`encoding: 'base64'` 且 `data` 为 base64 字符串，失败时 `data: null` 且无 `encoding`。`/user/uploadAvatar` 的 base64 仍放在 `data.data`，HTTP bodyLimit 与持久连接单帧上限均为 12 MiB。
-- 事件轮询：`POST /api/v1/events/poll`（需认证，请求 `{ cursor: string }`，响应 `data: { cursor, frames, reset }`）。首次 `cursor: ""` 返回当前游标、`frames: []`、`reset: false` 且不回放历史；后续返回游标之后的 `live.scores` / `live.structureChanged` / `live.gameEnded` / `live.kicked` 推送帧（结构与持久连接推送相同，带 `protocolVersion: 4`）；游标失效、缓冲溢出或用户重新认证返回 `reset: true` 与新的可用游标。
-- 版本类 BIGINT（`revision`、`completionSeq`、`eventSeq`、同步游标）在 JSON 中均为十进制字符串；事件轮询 `cursor` 也是十进制字符串。
+- 版本类字段在 JSON 中均为十进制字符串：`revision`、`completionSeq`、`eventSeq`、`eventId`、`refundOf`、同步游标与事件轮询 `cursor`。`memberId` 为不透明字符串，不得与 `userId` 混用。
+- HTTP 回退：`POST /api/v1<path>` 请求体为 JSON 对象，需认证方法携带 `Authorization: Bearer <jwttoken>`；服务端始终以 HTTP 200 返回 `{ code, msg, data, encoding?, serverTime? }` 业务信封，字段语义与持久连接一致；业务失败也返回 HTTP 200 + 业务码。二进制方法（`/live/getInviteCode`、`/voice/getClip`）成功时 `code: 200`、`encoding: 'base64'` 且 `data` 为 base64 字符串，失败时 `data: null` 且无 `encoding`。`/user/uploadAvatar` 的 base64 放在 `data.data`，HTTP bodyLimit 与持久连接单帧上限均为 12 MiB。
+- 事件轮询：`POST /api/v1/events/poll`（需认证，请求 `{ cursor: string }`，响应 `data: { cursor, frames, reset }`）。首次 `cursor: ""` 返回当前游标、`frames: []`、`reset: false` 且不回放历史；后续返回游标之后的 `live.scores` / `live.structureChanged` / `live.gameEnded` / `live.kicked` 推送帧（结构与持久连接推送相同，带 `protocolVersion: 5`）；游标失效、缓冲溢出或用户重新认证返回 `reset: true` 与新的可用游标。
+- **相对旧版删除/改名的契约**：删除 `/user/closeRecover`、`/live/getCurrent`；用户对象删除 `province/city/isDisableRecover`；`/user/register` 与 `/user/updateUserInfo` 不再接收 `avatarUrl`；`/live/setOnlookers` 入参改为 `{toOnlookerMemberIds, toPlayerMemberIds}`（旧字段 `isOnlooker/notOnlooker` 移除）；`/live/kickMembers` 入参改为 `{memberIds}`（旧 `kickIdArr` 移除）；`/live/giveScore` 入参改为 `{receiverMemberId, score, opId}`（旧 `receiverId` 移除，`opId` 必填）；`/live/refundScore` 入参改为 `{eventId, opId}`（旧 `recordId` 移除，`opId` 必填）；Live 快照与历史删除 `records/recordsLength/isTaiBanHadRecord/change/contentHash/recordCount` 及旧 `senderId/receiverId/score/totalScore/finalScore` 字段。上述注册/资料更新/给分/退分/旁观/踢人请求体为严格对象校验，携带已删除或未知字段会返回 `201`「参数包含不支持的字段」，不会静默忽略。完整前后对照与前端缓存/同步策略见 [docs/frontend-v5-migration-report.md](docs/frontend-v5-migration-report.md)。
+- 旧客户端不兼容：旧 v4 持久连接在握手帧/认证帧/请求帧收到后先下发 `close`（`4402`）再关闭；旧版小程序无法继续使用，必须与前端 v5 在同一发布窗口切换（运维步骤见 [SERVER.md](SERVER.md) 与 [RELEASE.md](RELEASE.md)）。
+
+### 公共 DTO
+
+用户对象（`/user/getUserInfo` 等返回）：
+
+```ts
+{ _id: string; nickname: string; avatarUrl: string | null; role: 'user' | 'admin' }
+```
+
+`MemberDto`（Live 快照、历史详情、管理历史列表统一使用）：
+
+```ts
+{
+  memberId: string;                 // 成员行唯一标识；给分/退分/踢人/旁观切换一律使用它
+  userId: string | null;            // 关联账号；taiban/virtual 为 null
+  name: string;
+  avatarUrl: string | null;
+  color: string | null;
+  kind: 'player' | 'onlooker' | 'taiban' | 'virtual';
+  state: 'active' | 'left' | 'kicked';
+  score: number;                    // 该成员行由事件账本求和得到的总分
+  isMaster: boolean;
+  isAdmin: boolean;
+  isOnlooker: boolean;
+  isVirtual: boolean;
+  isTaiBan: boolean;
+  isActive: boolean;
+  isParticipant: boolean;           // 真实用户成员行（player/onlooker 且 userId 非空）
+  joinedAt: string;
+  leftAt: string | null;
+}
+```
+
+`ScoreEventDto`（事件账本，Live 快照面与历史统一使用）：
+
+```ts
+{
+  eventId: string;                  // 十进制字符串，对应 score_events.id
+  kind: 'give' | 'refund';
+  fromMemberId: string;
+  toMemberId: string;
+  amount: number;                   // 正整数
+  refundOf: string | null;          // refund 时指向原 give 的 eventId
+  actorUserId: string;
+  opId: string;
+  createdAt: string;
+}
+```
+
+`LiveSnapshot`（`/live/getSnapshot`、`/live/getMyRooms` 的单场快照，`/live/getRooms` 的 `active` 摘要字段为其子集）：
+
+```ts
+{
+  gameId: string;                   // session id
+  roomNo: number;
+  status: 1 | 2;
+  gameName: string;
+  masterId: string;                 // 桌主用户 id
+  revision: string;
+  createTime: string;
+  endTime: string | null;
+  viewerRole: 'user' | 'admin';
+  isActiveMember: boolean;
+  members: MemberDto[];             // 进行中仅活动成员；已结束含全部历史成员行（含 left/kicked 与重入旧行）
+  adminIds: string[];               // 在座真实管理员的用户 id
+  canBeKickOutMemberIds: string[];  // 查看者为管理员时可踢的成员 memberId
+  events: ScoreEventDto[];          // 按 eventId 升序
+  eventCount: number;               // score_events 总行数（give + refund）
+  taiBanHadEvent: boolean;          // 任一事件涉及 taiban 成员
+  isShowRevokeBtn: boolean;         // 查看者为管理员、session 进行中且存在尚未 refund 的 give 事件
+}
+```
 
 ### User
 
-- `/user/login`（公开）、`/user/register`（公开）、`/user/closeRecover`（公开，当前返回 `201`「当前版本不支持账号找回」）。
-- `/user/getUserInfo`、`/user/updateUserInfo`、`/user/uploadAvatar`（`req.data.data` 为 base64，可带 data URL 前缀；服务端单帧上限 12 MiB）、`/user/logOff`（成功响应送达后服务端关闭该用户全部已认证持久连接，WebSocket 与 TCP 均关闭；客户端清空连接认证状态并继续维护未认证连接或 HTTP 通道）。
-- `/user/updateUserInfo` 将 `avatarUrl` 按字符串原样保存（允许带 `?v=<时间戳>` 查询参数）并由 `/user/getUserInfo` 原样返回；静态头像路由忽略查询参数，旧头像清理同样忽略查询参数。
+- `/user/login`（公开，`{code}` → `{jwttoken, memberId}`）、`/user/register`（公开，只接收 `{nickname, code}`）。`/user/closeRecover` 已删除。登录响应的 `memberId` 是历史字段名，值等于用户 `_id`（账号 id），不是场次成员 `MemberDto.memberId`；场次成员身份以 `/live/join` 返回或快照/历史中的 `memberId` 为准。
+- `/user/getUserInfo` 返回用户对象 `{_id, nickname, avatarUrl, role}`；`/user/updateUserInfo` 只接收 `{nickname}`，不再更新头像 URL、省份或城市；`/user/uploadAvatar`（`req.data.data` 为 base64，可带 data URL 前缀；服务端单帧上限 12 MiB）是唯一头像更新入口，返回 `{url}` 并清理旧头像。`/user/logOff` 成功响应送达后服务端关闭该用户全部已认证持久连接，WebSocket 与 TCP 均关闭；客户端清空连接认证状态并继续维护未认证连接或 HTTP 通道。
+- 昵称由服务端清洗/校验（去首尾空白、非空、最多 15 个字）；注册后异步触发昵称语音缓存生成，改名后按需重建。
 
 ### Live
 
-`req.path`：`/live/getSnapshot`、`/live/getMyRooms`（当前用户全部进行中房间快照，按 `roomNo` 升序）、`/live/getCurrent`（旧版单房间兼容接口，新前端不再调用）、`/live/getRooms`（管理员）、`/live/startRoom`（管理员）、`/live/join`、`/live/giveScore`（`opId` 幂等）、`/live/refundScore`、`/live/endGame`、`/live/renameGame`、`/live/shiftMaster`、`/live/setOnlookers`、`/live/kickMembers`、`/live/addTaiBan`、`/live/closeTaiBan`、`/live/getInviteCode`（管理员，PNG 以 base64 返回）。
+`req.path`：`/live/getSnapshot`、`/live/getMyRooms`、`/live/getRooms`（管理员）、`/live/startRoom`（管理员）、`/live/join`、`/live/giveScore`、`/live/refundScore`（管理员）、`/live/endGame`（管理员）、`/live/renameGame`（管理员）、`/live/shiftMaster`（管理员）、`/live/setOnlookers`（管理员）、`/live/kickMembers`（管理员）、`/live/addTaiBan`（管理员）、`/live/closeTaiBan`（管理员）、`/live/getInviteCode`（管理员，PNG 以 base64 返回）。`/live/getCurrent` 已删除，新前端统一使用 `/live/getMyRooms`。
 
-- `/live/getMyRooms`：登录后请求 `{}`，返回 `{ rooms: LiveSnapshot[] }`；仅包含当前用户已加入（`left_at IS NULL` 且非台板/虚拟成员）的 `status: 1` 对局，含在座与旁观成员，排除被踢/已退出/已结束，按 `roomNo` 升序；全部快照在同一 `REPEATABLE READ READ ONLY` 事务内构建。前端同步：新前端首页与后台改用该接口替代 `/live/getCurrent`，旧后端会返回 `201`「接口不存在」，需后端先上线再发布小程序。
-- `/live/getCurrent` 保留用于兼容旧前端，返回单个当前进行中对局快照或 `null`。
-- `/live/endGame` 结束时若没有任何真实用户成员（仅有台板/虚拟成员也算空房间）且没有给分流水，会删除该 `live_games` 记录且不生成历史，返回的 `completionSeq` 为 `null`。
+- `/live/getSnapshot`：请求 `{gameId}`；在 `REPEATABLE READ READ ONLY` 单事务内读取 session、成员、事件与角色。普通用户进行中仅可读取自己为活动成员的场次，已结束场次可读取自己参与过（含 `left/kicked` 历史行）的场次；管理员可读取任意场次。无权限/不存在返回 `205`。
+- `/live/getMyRooms`：请求 `{}`，返回 `{rooms: LiveSnapshot[]}`；仅包含当前用户已加入（`session_members.user_id=当前用户`、`state='active'`、`kind IN ('player','onlooker')`）的 `status: 1` 场次，含在座与旁观成员，排除被踢/已离桌/已结束，按 `roomNo` 升序；全部快照在同一 `REPEATABLE READ READ ONLY` 事务内构建。
+- `/live/getRooms`（管理员）：返回 `{rooms: [{roomNo, label, active: LiveRoomSummary | null}]}`，房间来自 `desk.rooms WHERE enabled` 按 `room_no` 升序。`active` 为 `{gameId, roomNo, gameName, createTime, memberCount, eventCount, revision, members}`：`memberCount` 为活动真实成员（`player/onlooker`）数，`members` 为活动非旁观成员 `MemberDto[]`（含台板/虚拟），`eventCount` 为事件总数。
+- `/live/startRoom`（管理员）：请求 `{roomNo}`；房间必须存在于 `desk.rooms` 且 `enabled=true`；同一房间进行中时返回业务失败。成功后生成新 session，名称取房间 `label`，并创建默认活动台板成员（`kind='taiban'`），返回 `{roomNo, gameId, revision}`（`revision` 为 `'1'`）。
+- `/live/join`：请求 `{gameId?, roomNo?}`。仅给 `roomNo` 时解析该房间当前进行中 session，未开局/已结束返回 `205`；同时给 `roomNo` 与 `gameId` 且不一致返回业务失败。返回 `{gameId, roomNo, revision, status, memberId}`。同一用户活动成员已存在时复用原成员行与 `memberId`（不改 revision、不广播）；若此前被踢出该场（存在 `state='kicked'` 行）返回 `205`；人数达到上限（活动真实成员 50）返回 `206`；否则新建 `player` 成员行并递增 revision、广播 `live.structureChanged`。离桌后重入会新建成员行，旧行与旧分数保留。
+- `/live/giveScore`：请求 `{gameId, receiverMemberId, score, opId}`；`score` 为 1–99 整数，`opId` 必填（1–64 字符）。给分方必须是当前用户在该场的活动 `player` 成员，收分方必须是同场活动成员且非旁观者，不能给自己给分。成功追加 `give` 事件、递增 revision，返回给分响应（见下）并推送 `live.scores`。
+- `/live/refundScore`（管理员）：请求 `{gameId, eventId, opId}`；`eventId` 为原 `give` 事件 id，`opId` 必填。只能退 give 事件，追加反向 `refund` 事件（`from/to` 互换、`amount` 相同、`refundOf=eventId`），原事件不变；同一 give 只可退一次。重复退分（同 `opId` 或该 give 已存在 refund）不追加新事件，返回已存在退款事件、当前总分与 revision，`duplicate: true`。
+- 给分/退分响应与 `live.scores` 推送共用字段：
 
-- 所有写操作在事务中锁定 `live_games` 行、校验管理员/成员权限、修改成员/流水并递增 `revision`；结束后拒绝任何 Live 写操作。
-- `/live/getSnapshot` 在 `REPEATABLE READ READ ONLY` 单事务内读取对局、成员、流水、角色，避免跨快照版本不一致。
-- 管理员身份每次请求从 `desk.users.role` 读取，不信任 token 内角色。
+```ts
+{
+  gameId: string;
+  revision: string;
+  cause: 'give' | 'refund';
+  scores: Array<{ memberId: string; score: number }>;  // 当前活动成员绝对总分快照
+  event: ScoreEventDto;                                // 本次新事件或幂等命中的原事件
+  eventCount: number;
+  taiBanHadEvent: boolean;
+}
+```
+
+  响应额外包含 `duplicate: boolean` 与 `isShowRevokeBtn: boolean`；推送不含这两个查看者相关字段。幂等：同一用户在同一 session 使用相同 `opId` 重复请求且参数一致时返回原事件与当前状态并标记 `duplicate: true`，参数不一致返回业务失败「幂等键已被其他请求使用，请重试」。退分响应同样适用。
+
+- `/live/endGame`（管理员）：请求 `{gameId}`；返回 `{gameId, revision, completionSeq, endedAt, alreadyEnded}`。已结束 session 再次结束返回原 `completionSeq` 与 `alreadyEnded: true`。若 session 既无真实用户成员行（`player/onlooker`）也无任何事件，结束会删除该 session 且不生成历史，返回 `completionSeq: null`。否则在同一事务内分配 `completionSeq`、更新 `status=2/ended_at/revision`，为每个参与者用户（按 `user_id` 聚合其在参与者成员行上的分数）写入一条 `game_completed` 个人 feed 事件与一条 `live.gameEnded` Outbox 消息；不复制成员或流水。
+- `/live/renameGame`（管理员）：`{gameId, gameName}`，名称去首尾空白、非空、最多 20 个字；返回 `{gameId, revision}`。
+- `/live/shiftMaster`（管理员）：`{gameId, newMasterId}`；`newMasterId` 为目标用户 id，目标必须是当前场次活动真实 `player` 成员且 `role='admin'`，不能是当前桌主；返回 `{gameId, revision}`。
+- `/live/setOnlookers`（管理员）：`{gameId, toOnlookerMemberIds, toPlayerMemberIds}`，数组元素为成员 `memberId`；仅可切换活动真实成员，两个数组不可重叠；返回 `{gameId, revision}`。
+- `/live/kickMembers`（管理员）：`{gameId, memberIds}`，元素为成员 `memberId`；仅可踢当前无事件、非管理员、活动真实成员（`player/onlooker`），台板/虚拟不在 `canBeKickOutMemberIds` 中。被踢成员行改为 `state='kicked', left_at=now()`；返回 `{gameId, revision}`，向被踢用户推送 `live.kicked` 并向其余活动成员广播 `live.structureChanged`。被踢用户不可再加入该场（`205`）。
+- `/live/addTaiBan` / `/live/closeTaiBan`（管理员）：请求 `{gameId}`；`addTaiBan` 在无活动台板时新增台板成员（`kind='taiban'`, `userId=null`）；`closeTaiBan` 仅在台板没有分数与事件时移除台板成员，否则业务失败。均返回 `{gameId, revision}` 并广播结构变化。
+- `/live/getInviteCode`（管理员）：请求 `{roomNo}`；房间必须存在且启用；返回 PNG 的 base64。二维码 scene 使用房间编号 `roomNo`，不绑定单场 `gameId`；管理员可提前生成打印，扫码按房间编号解析当前进行中 session；官方小程序码不可用时降级标准二维码。
+- 所有 Live 写操作在事务中锁定 `desk.sessions` 行、校验管理员/成员权限、追加事件或变更成员并递增 `revision`；已结束 session 拒绝任何 Live 写操作；管理员身份每次请求从 `desk.users.role` 读取，不信任 token 内角色。
 
 ### History
 
-- `/history/sync`：请求 `{cursor, snapshotCursor?, limit?}`，返回 `{schemaVersion, snapshotCursor, nextCursor, hasMore, resetRequired, events}`。同一轮分页固定 `snapshotCursor`；`resetRequired` 要求客户端从游标 0 重建本地索引。
-- `/history/getGame`：仅参与者可读；服务端校验 schema、哈希、排序、退款一致性、成员账本净额与总分和为 0。
-- `/history/setVisibility`：只允许参与者隐藏/恢复自己的历史，写入可见性状态并生成个人事件，不改历史快照。
+- `/history/sync`：请求 `{cursor?, snapshotCursor?, limit?}`（`cursor` 默认 `'0'`，`limit` 1–100 默认 50），返回 `{schemaVersion: 2, snapshotCursor, nextCursor, hasMore, resetRequired, events}`。同一轮分页固定 `snapshotCursor`；`resetRequired` 为 `true` 时客户端应从游标 `'0'` 全量重建本地历史索引。`events` 项为 `{eventSeq, eventType, gameId, schemaVersion: 2, payload, createdAt}`：`game_completed` 的 payload 为 `{gameId, completionSeq, roomNo, gameName, endedAt, finalRevision, participantCount, eventCount, myFinalScore}`；`history_hidden`/`history_restored` 的 payload 为 `{gameId, visible}`。
+- `/history/getGame`：请求 `{gameId}`；仅参与者（该场次任意真实用户成员行 `player/onlooker`，含 `left/kicked` 历史行）可读，否则 `205`。返回 `HistoryDetail`（schema 2）：
+
+```ts
+{
+  schemaVersion: 2;
+  gameId: string;
+  roomNo: number;
+  gameName: string;
+  startedAt: string;                // session.started_at
+  completionSeq: string;
+  finalRevision: string;
+  endedAt: string;
+  participantCount: number;         // 参与者成员行数（重入多行分别计数）
+  eventCount: number;               // score_events 总行数（give + refund）
+  members: MemberDto[];             // 全部成员行（含旁观/台板/虚拟/离桌/被踢/重入旧行）
+  events: ScoreEventDto[];          // 按 eventId 升序
+}
+```
+
+  不再返回 `contentHash/recordCount/records`，服务端不再生成或校验历史内容哈希；账本一致性由数据库不可变约束、外键与领域校验（每个成员 `score` 等于其事件净额、桌内净分和为 0、退分反向引用等）保证。
+- `/history/setVisibility`：请求 `{gameId, visible}`；只允许参与者隐藏/恢复自己的历史，写入 `desk.session_visibility` 并生成个人 feed 事件，不改 session、成员或事件账本；返回 `{gameId, visible, changed, eventSeq}`（幂等未变化时 `changed:false, eventSeq:null`）。
 
 ### Admin History（独立入口）
 
-- `/admin/history/list`：支持 `roomNo/endedFrom/endedTo/userId/minScore/maxScore/beforeCompletionSeq/limit`，使用 `completionSeq` 键集分页，禁止 OFFSET；不读取个人隐藏状态。每项附带 `startedAt`（原场次开始时间，旧数据回退到最早成员加入时间）和当前展示用非旁观成员 `members`（含最终分数）。
-- `/admin/history/getGame`：管理员在线获取任意历史详情，并附带 `startedAt`。
-- `/admin/history/users`：管理员用户目录（按创建时间键集分页）。
+- `/admin/history/list`：管理员；支持 `roomNo/endedFrom/endedTo/userId/minScore/maxScore/beforeCompletionSeq/limit`，使用 `completionSeq` 键集分页（降序，禁止 OFFSET），不读取个人隐藏状态。返回 `{items, hasMore, nextBeforeCompletionSeq}`；每项为 `{gameId, completionSeq, roomNo, gameName, startedAt, endedAt, finalRevision, participantCount, eventCount, userScore, members}`，`startedAt` 为原 session 开始时间，`members` 为 `MemberDto[]`（全部成员行，含重入历史行），不含 `contentHash/recordCount`。`userId/minScore/maxScore` 使用该用户在该 session 所有参与者成员行的分数之和：`userId` 需在该 session 存在参与者行；仅指定 `minScore/maxScore` 而缺少 `userId` 返回业务失败；`userScore` 在无 `userId` 时为 `null`，否则为该聚合分数。
+- `/admin/history/getGame`：管理员在线获取任意历史详情，返回 `HistoryDetail`（与 `/history/getGame` 相同结构，含 `startedAt`）。
+- `/admin/history/users`：管理员用户目录，按 `created_at/id` 键集分页（`beforeCreateTime` 与 `beforeUserId` 必须成对出现）。每项为 `{id, nickname, avatarUrl, role, totalNum, totalScore, lastPlayedAt}`；`totalNum` 为有该用户参与者行的已完成 session 数（`DISTINCT session`），`totalScore` 为该用户所有参与者成员行分数之和（重入累加），`lastPlayedAt` 为这些已完成 session 的最晚 `ended_at`；返回 `{items, hasMore, nextBeforeCreateTime, nextBeforeUserId}`。
 - 管理员角色被撤销后，下一次管理员请求立即返回业务失败；普通历史接口仍要求参与者关系。
 
 ### Voice（昵称语音缓存）
 
-- `/voice/getRoomVoices`：鉴权；请求 `{ gameId, dialect }`，校验调用者可访问该场次，返回 `{ voiceVersion, members: [{ userId, nameHash, available }] }`（在座且可计分的普通成员；台板/虚拟/旁观不生成）。
-- `/voice/getClip`：鉴权，返回 `encoding: 'base64'` 的 MP3 base64；请求 `{ gameId, userId, dialect }`，仅当该用户当前注册昵称的缓存已生成（`status=ready`、哈希与版本匹配）时返回，否则错误 `res`（`code: 201`，`data: null`）由客户端回退默认无名播报。
+- `/voice/getRoomVoices`：鉴权；请求 `{ gameId, dialect }`，按新表校验调用者可访问该场次（管理员或该场次成员），返回 `{ voiceVersion, members: [{ userId, nameHash, available }] }`，成员为当前在座可计分普通成员（活动 `player`）；台板/虚拟/旁观不生成。
+- `/voice/getClip`：鉴权，返回 `encoding: 'base64'` 的 MP3 base64；请求 `{ gameId, userId, dialect }`，按新表校验访问与目标用户在该场次的成员关系，仅当该用户当前注册昵称的缓存已生成（`status=ready`、哈希与版本匹配）时返回，否则错误 `res`（`code: 201`，`data: null`）由客户端回退默认无名播报。路径与返回仍按 `userId` 提供，不使用 `memberId`。
 - 用户注册与改名后异步触发：昵称清洗只保留中文、英文、数字，按 4 种音色（普通话、东北话、陕西话、粤语）用 Edge TTS 生成片段，写入 `STATIC_DIR/voice/<dialect>/<userId>.mp3` 与 `desk.user_voice_clips`；改名先删除旧文件/记录再生成，清洗后为空则只删除。失败记录为 `failed`，房间查询会再次排队生成。
 - 配置见 `.env.example` 的 `TTS_*` 与 `FFMPEG_PATH`；`TTS_MOCK=1` 仅用于测试/冒烟，生产拒绝启动。昵称片段不通过公开静态路由暴露。
 
-### 持久连接（WebSocket / TCP，protocolVersion: 4）
+### 持久连接（WebSocket / TCP，protocolVersion: 5）
 
 - 生产地址：WebSocket `wss://anglaoworkshop.xyz/ws` 由宿主机 443 发布到 Caddy 并反代 `api:3100`（Caddy 同时承载 `https://anglaoworkshop.xyz` 的 `/api/v1`、`/healthz` 与 `/static/avatars/*`）；TCP 为 `anglaoworkshop.xyz:35338`。`api` 公网入口在同一 35338 端口按首字节把 TLS（`0x16`）转发到 Caddy `caddy:443`，其余流量进入原始 TCP 业务服务（保留真实客户端地址）；容器内 `PORT=3100`、`TCP_PORT=3101`（业务 TCP，IPv6 双栈 `::`）、`INGRESS_PORT=35338`；本地开发可设 `INGRESS_PORT=0` 关闭入口，直接连接 `TCP_PORT`。
 - WebSocket 每条文本消息承载一帧 JSON（不要求 `\n`，服务端兼容换行分隔的消息）；TCP 为 UTF-8 JSON 行协议，每帧一行 JSON + `\n`，按字节流处理任意分片/粘包、忽略空行并兼容 `\r\n`。两者单帧上限均不小于 12 MiB（`MAX_FRAME_BYTES = 12 MiB`）。
-- `session.ts` 统一两通道的帧处理：所有客户端与服务端帧均携带 `protocolVersion: 4`；版本不匹配时先下发 JSON `close` 帧（`code: 4402`）再关闭连接；token 无效/过期时先下发 `close` 帧（`code: 4401`）再关闭连接并清除认证状态；未知帧忽略。WebSocket 关闭码不承载业务语义，业务码在 JSON `close` 帧中。
-- 连接建立后保持常驻（不因未认证或未发送 `auth` 关闭）；有 token 时发送 `{type:'auth', protocolVersion:4, token}`，`auth` 可在任意时刻再次发送以绑定或刷新连接身份，成功返回 `authOk`（并重置该用户事件轮询缓冲）；公开方法可在未认证连接调用，受保护方法返回 `code: 202` 且不关闭连接。
-- 业务请求帧 `{type:'req', protocolVersion:4, id, path, data}`（`id` 满足 `/^[A-Za-z0-9_-]{1,64}$/`，同连接内唯一）；服务端对每个 `id` 至多返回一个 `res` 帧，未知 `path` 返回 `201`「接口不存在」；并发请求可乱序响应。
-- 服务端帧：`authOk`、`ping`、`pong`、`res`、`close`、`live.scores`、`live.structureChanged`、`live.gameEnded`、`live.kicked`；所有帧带 `protocolVersion: 4`，其中 `authOk`/`ping`/`pong`/`res`/`close` 与业务推送带 `serverTime`。服务端每 30 秒向所有打开连接（含未认证连接）发送 `ping`，收到 `ping` 回复 `pong`。
-- 推送由共享 Hub 按用户维度发送，并同时写入该用户的事件轮询缓冲：`live.scores` 以绝对总分 + `revision` 合并，给分/退分响应的 `revision` 与推送相同；`live.structureChanged` 仅作为刷新信号；持久连接帧不传历史详情，`live.gameEnded` 只触发个人历史同步；`live.kicked` 要求被踢者离开房间。
+- `session.ts` 统一两通道的帧处理：所有客户端与服务端帧均携带 `protocolVersion: 5`；版本不匹配（包括旧 v4 帧）时先下发 JSON `close` 帧（`code: 4402`）再关闭连接；token 无效/过期时先下发 `close` 帧（`code: 4401`）再关闭连接并清除认证状态；未知帧忽略。WebSocket 关闭码不承载业务语义，业务码在 JSON `close` 帧中。
+- 连接建立后保持常驻（不因未认证或未发送 `auth` 关闭）；有 token 时发送 `{type:'auth', protocolVersion:5, token}`，`auth` 可在任意时刻再次发送以绑定或刷新连接身份，成功返回 `authOk`（并重置该用户事件轮询缓冲）；公开方法（仅 `/user/login`、`/user/register`）可在未认证连接调用，受保护方法返回 `code: 202` 且不关闭连接。
+- 业务请求帧 `{type:'req', protocolVersion:5, id, path, data}`（`id` 满足 `/^[A-Za-z0-9_-]{1,64}$/`，同连接内唯一）；服务端对每个 `id` 至多返回一个 `res` 帧，未知 `path` 返回 `201`「接口不存在」；并发请求可乱序响应。
+- 服务端帧：`authOk`、`ping`、`pong`、`res`、`close`、`live.scores`、`live.structureChanged`、`live.gameEnded`、`live.kicked`；所有帧带 `protocolVersion: 5`，其中 `authOk`/`ping`/`pong`/`res`/`close` 与业务推送带 `serverTime`。服务端每 30 秒向所有打开连接（含未认证连接）发送 `ping`，收到 `ping` 回复 `pong`。
+- 推送帧：
+  - `live.scores`：`{type:'live.scores', protocolVersion:5, gameId, revision, cause, scores, event, eventCount, taiBanHadEvent, serverTime}`，`scores` 为 `[{memberId, score}]` 绝对总分快照；`event` 为 `ScoreEventDto`。给分/退分响应的 `revision` 与本次推送相同。
+  - `live.structureChanged`：`{type:'live.structureChanged', protocolVersion:5, gameId, revision, serverTime}`，仅作为刷新信号。
+  - `live.gameEnded`：`{type:'live.gameEnded', protocolVersion:5, gameId, revision, completionSeq, serverTime}`，由 Outbox Worker 投递，只触发客户端个人历史同步。
+  - `live.kicked`：`{type:'live.kicked', protocolVersion:5, gameId, revision, serverTime}`，要求被踢者离开房间。
+- 推送由共享 Hub 按用户维度发送（同一用户多端/多通道都会收到），并同时写入该用户的事件轮询缓冲：`live.scores` 以绝对总分 + `revision` 合并；持久连接帧不传历史详情；`notify.ts` 同时完成 Hub 广播与轮询缓冲写入，不得只广播而不入缓冲。
 - 客户端请求超时（默认 10 秒、`/user/login` 20 秒、`/user/uploadAvatar` 30 秒）由客户端本地处理，服务端保证每个 `id` 至多一次 `res`。
 
 ### HTTP 回退与事件轮询
 
-- `POST /api/v1<path>` 映射表与第 2 节路径一致（如 `/api/v1/admin/history/list`）；`Authorization: Bearer <jwttoken>` 认证，token 无效/未携带时受保护方法返回业务码 `202`（HTTP 200 信封），公开方法不携带 Authorization 也可调用。`/user/logOff` 成功响应完成后通过 Hub 关闭该用户全部已认证 WebSocket/TCP 连接。
-- `POST /api/v1/events/poll` 需认证，请求体 `{ "cursor": "string" }`；响应 `data: { cursor, frames, reset }`。首次 `cursor: ""` 返回当前游标、`frames: []`、`reset: false`、不回放历史；后续返回该游标之后的推送帧与新游标；缓冲失效、缓冲溢出或用户重新认证时返回 `reset: true` 与可用游标，客户端应做一次全量刷新。推送帧只包含当前用户有权限接收的对局事件。
-- 微信公众平台服务器域名需配置：socket 合法域名 `wss://anglaoworkshop.xyz`、request 合法域名 `https://anglaoworkshop.xyz`、TCP 合法域名 `anglaoworkshop.xyz`（不填端口；TCP 实际连接端口 `35338` 由代码维护）。前端升级后如仍连接旧后端（缺少 `/ws`、`/api/v1` 或 `/events/poll`）会降级失败或无法收到 HTTP 推送；本次后端必须先上线再发布新版小程序。
+- `POST /api/v1<path>` 映射表与上节路径一致（如 `/api/v1/admin/history/list`）；`Authorization: Bearer <jwttoken>` 认证，token 无效/未携带时受保护方法返回业务码 `202`（HTTP 200 信封），公开方法不携带 Authorization 也可调用。`/user/logOff` 成功响应完成后通过 Hub 关闭该用户全部已认证 WebSocket/TCP 连接。
+- `POST /api/v1/events/poll` 需认证，请求体 `{ "cursor": "string" }`；响应 `data: { cursor, frames, reset }`。首次 `cursor: ""` 返回当前游标、`frames: []`、`reset: false`、不回放历史；后续返回该游标之后的推送帧（均为 `protocolVersion: 5`）与新游标；缓冲失效、缓冲溢出或用户重新认证时返回 `reset: true` 与可用游标，客户端应做一次全量刷新。推送帧只包含当前用户有权限接收的对局事件。
+- 微信公众平台服务器域名需配置：socket 合法域名 `wss://anglaoworkshop.xyz`、request 合法域名 `https://anglaoworkshop.xyz`、TCP 合法域名 `anglaoworkshop.xyz`（不填端口；TCP 实际连接端口 `35338` 由代码维护）。v5 后端与旧 v4 客户端不兼容，发布窗口内需先部署后端与重建数据，再发布 v5 小程序；旧版客户端届时无法连接。
 
-## 数据库命名与自动备份
+## 数据库基线、重置与自动备份
 
-- 数据库命名：生产库固定 `moshang`，测试库使用独立 `moshang_test`（`TEST_DATABASE_URL`），禁止把测试指向生产库。对象统一位于 `desk` schema，表名小写 snake_case 并按领域前缀（`live_*`、`history_*`、`outbox_*`、`user_*`、`admin_*`），索引 `idx_<表名>_<用途>`、唯一索引 `uq_<表名>_<用途>`，迁移文件按 `migrations/00N_snake_case.sql` 顺序编号且已应用迁移不可修改。
-- 自动备份：`compose.yaml` 的 `backup` 服务使用 PostgreSQL 17 客户端每 12 小时（`BACKUP_INTERVAL_SECONDS=43200`）执行一次 `pg_dump -Fc`，校验通过后写入命名卷 `backups`；文件名为 `moshang-YYYYMMDDTHHMMSSZ.dump`（UTC），只保留最近 3 份（`BACKUP_KEEP=3`），失败时保留已有备份并在日志中记录。
-- 迁移 `009_drop_legacy_tables.sql` 会删除历史旧表，执行前必须先完成数据库备份；备份卷与恢复步骤、异地保存要求见 [SERVER.md](SERVER.md) 第 5 节。
+- 结构唯一来源为 `db/schema.sql`；不再维护 `migrations/` 顺序迁移文件或 `desk.schema_migrations`。数据库脚本：
+
+  | 命令 | 实现 | 行为 |
+  |---|---|---|
+  | `npm run db:init` | `tsx scripts/db.ts init` | 仅允许空 `desk` schema；按 `db/schema.sql` 创建并写入 `schema_meta` |
+  | `npm run db:init:prod` | `node dist/scripts/db.js init` | 镜像内首次部署初始化，规则同上 |
+  | `npm run db:reset` | `tsx scripts/db.ts reset` | 必须显式 `--yes`，否则直接拒绝；`DROP SCHEMA desk CASCADE` 后按基线重建并写校验和 |
+  | `npm run db:reset:prod` | `node dist/scripts/db.js reset` | 生产重置；只有在停机、完成并验证可恢复离机备份后才可执行 `-- --yes` |
+  | `npm run db:check` | `tsx scripts/db.ts check` | 校验 `desk.schema_meta` 的 `version` 与 `checksum` 是否与 `db/schema.sql` 一致 |
+  | `npm run db:check:prod` | `node dist/scripts/db.js check` | 镜像内的只读校验 |
+
+- `db:init` 不删除已有对象；目标库已存在 `desk` 表时会被拒绝，需要清空重建只能使用 `db:reset -- --yes`（会丢失当前 `desk` schema 全部数据）。`db:reset`/`db:reset:prod` 不会自动备份，也不会交互确认；生产执行前必须按 [SERVER.md](SERVER.md) 第 5 节完成停机备份与可恢复性验证，否则可能丢失全部用户、场次、历史与账本数据。
+- 数据库命名：生产库固定 `moshang`，测试库使用独立 `moshang_test`（`TEST_DATABASE_URL`），禁止把测试指向生产库；集成测试/测试辅助代码强制校验目标库名以 `_test` 结尾。对象统一位于 `desk` schema；会话中心为 `sessions/session_*`，其余为 `users/rooms/score_events/outbox_messages/user_voice_clips/admin_audit_log/schema_meta`；索引 `idx_<表名>_<用途>`、唯一索引 `uq_<表名>_<用途>`。
+- 自动备份：`compose.yaml` 的 `backup` 服务使用 PostgreSQL 17 客户端每 12 小时（`BACKUP_INTERVAL_SECONDS=43200`）执行一次 `pg_dump -Fc`，校验通过后写入命名卷 `backups`；文件名为 `moshang-YYYYMMDDTHHMMSSZ.dump`（UTC），只保留最近 3 份（`BACKUP_KEEP=3`），失败时保留已有备份并在日志中记录。自动备份只覆盖本机卷；v5 转换或 `db:reset:prod` 前必须另行复制到离机位置并验证可恢复。
+- 备份卷与恢复步骤、生产重建和回退流程见 [SERVER.md](SERVER.md) 第 5 节与第 4 节。
 
 ## 已知验证边界
 
-- 当前仓库已在本机真实 PostgreSQL 17.6 上验证 DDL、并发、触发器、事件序号、同步分页、Outbox、权限、迁移导入/校验和冒烟；验证环境不是 Docker Compose/Caddy。
-- 持久连接与回退协议层由 `test/tcp-protocol.test.ts`、`test/framing.test.ts`、`test/multiprotocol.test.ts` 覆盖：TCP/WebSocket v4 帧、行分帧/分片/粘包/CRLF、`close` 帧 `4401/4402`、鉴权、未认证连接、并发/重复 `id`、HTTP 回退信封与 Bearer 鉴权、事件轮询游标与 reset、头像 URL 查询参数；公网入口分流由 `test/ingress.test.ts` 覆盖；依赖 PostgreSQL 的业务链路以 `test/integration.test.ts` 与 `npm run smoke` 为准。
-- 管理台改动在开发机通过类型检查、构建和不依赖数据库的管理单元测试；开发机没有 PostgreSQL、Docker 和 Node 26，数据库集成测试、完整 `npm test`、`npm run smoke` 以及本机管理台/SSH 转发的 Compose 部署仍需在测试服务器按 `RELEASE.md` 验证。
+- 本次 v5 破坏性重构尚未在真实 PostgreSQL 17 上完成集成测试与冒烟：开发机没有 PostgreSQL 17 测试库、Docker/Caddy 运行环境与真实小程序。`npm test`（含 `_test` 库保护、单基线重建与 v5 集成用例）、`npm run smoke`、v5 三通道真实长连接、`db:reset:prod -- --yes` 停机重建、真实 443 证书/WSS/HTTP 回退/微信公众平台域名校验、管理台页面与完整 Compose 部署，均需在独立测试环境或服务器发布窗口验证。是否已验证及结果以 [RELEASE.md](RELEASE.md) 本次条目为准，不得把本文件或契约文档当作已通过集成测试的证明。
+- 协议与回退层测试位于 `test/tcp-protocol.test.ts`、`test/framing.test.ts`、`test/multiprotocol.test.ts`，公网入口分流由 `test/ingress.test.ts` 覆盖，依赖 PostgreSQL 的业务链路以 `test/integration.test.ts` 与 `npm run smoke` 为准；测试库启动前必须校验 `_test` 后缀。管理台单元测试不依赖数据库，管理台登录、SSH 转发与 Compose 部署仍需在测试服务器按 `RELEASE.md` 验证。
 - 微信开发者工具编译、真机离线文件 API/存储预算、真实微信 `jscode2session` 与官方小程序码未在本机验证，发布前必须人工完成。

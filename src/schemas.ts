@@ -20,16 +20,12 @@ export const loginSchema = z.object({
 
 export const registerSchema = z.object({
   nickname: z.string().max(100, '昵称过长'),
-  avatarUrl: z.string().max(512, '头像地址过长').default(''),
   code: z.string().min(1, '缺少登录凭证'),
-});
+}).strict();
 
 export const updateUserSchema = z.object({
   nickname: z.string().max(100, '昵称过长'),
-  avatarUrl: z.string().max(512, '头像地址过长').default(''),
-  province: z.string().max(64, '省份过长').optional(),
-  city: z.string().max(64, '城市过长').optional(),
-});
+}).strict();
 
 export const uploadAvatarSchema = z.object({
   data: z.string().min(1, '缺少图片数据'),
@@ -38,7 +34,7 @@ export const uploadAvatarSchema = z.object({
 export const emptySchema = z.object({});
 
 export const roomNoSchema = z.object({
-  roomNo: z.coerce.number().int('房间编号无效').min(1, '房间编号无效').max(3, '房间编号无效'),
+  roomNo: z.coerce.number().int('房间编号无效').min(1, '房间编号无效').max(32767, '房间编号无效'),
 });
 
 export const liveGameSchema = z.object({
@@ -47,20 +43,21 @@ export const liveGameSchema = z.object({
 
 export const liveJoinSchema = z.object({
   gameId: idSchema.optional(),
-  roomNo: z.coerce.number().int('房间编号无效').min(1, '房间编号无效').max(3, '房间编号无效').optional(),
+  roomNo: z.coerce.number().int('房间编号无效').min(1, '房间编号无效').max(32767, '房间编号无效').optional(),
 });
 
 export const giveScoreSchema = z.object({
   gameId: idSchema,
-  receiverId: z.string().trim().min(1, '请选择收分人').max(64, '参数过长'),
+  receiverMemberId: z.string().trim().min(1, '请选择收分人').max(64, '参数过长'),
   score: z.number().int('分数须为整数'),
-  opId: z.string().trim().max(64, '参数过长').optional(),
-});
+  opId: z.string().trim().min(1, '缺少幂等键').max(64, '参数过长'),
+}).strict();
 
 export const refundScoreSchema = z.object({
   gameId: idSchema,
-  recordId: z.string().trim().min(1, '缺少流水编号').max(64, '参数过长'),
-});
+  eventId: decimalSchema.refine((value) => value !== '0', '缺少事件编号'),
+  opId: z.string().trim().min(1, '缺少幂等键').max(64, '参数过长'),
+}).strict();
 
 export const roomVoicesSchema = z.object({
   gameId: idSchema,
@@ -85,14 +82,14 @@ export const shiftMasterSchema = z.object({
 
 export const setOnlookerSchema = z.object({
   gameId: idSchema,
-  isOnlooker: z.array(z.string().max(64, '参数过长')).default([]),
-  notOnlooker: z.array(z.string().max(64, '参数过长')).default([]),
-});
+  toOnlookerMemberIds: z.array(z.string().max(64, '参数过长')).default([]),
+  toPlayerMemberIds: z.array(z.string().max(64, '参数过长')).default([]),
+}).strict();
 
 export const kickOutMembersSchema = z.object({
   gameId: idSchema,
-  kickIdArr: z.array(z.string().max(64, '参数过长')).min(1, '请选择要踢出的玩家'),
-});
+  memberIds: z.array(z.string().max(64, '参数过长')).min(1, '请选择要踢出的玩家'),
+}).strict();
 
 export const historySyncSchema = z.object({
   cursor: decimalSchema.optional(),
@@ -106,7 +103,7 @@ export const setVisibilitySchema = z.object({
 });
 
 export const adminHistoryListSchema = z.object({
-  roomNo: z.coerce.number().int('房间编号无效').min(1, '房间编号无效').max(3, '房间编号无效').optional(),
+  roomNo: z.coerce.number().int('房间编号无效').min(1, '房间编号无效').max(32767, '房间编号无效').optional(),
   endedFrom: isoDateTimeSchema.optional(),
   endedTo: isoDateTimeSchema.optional(),
   userId: z.string().trim().min(1, '用户参数无效').max(64, '参数过长').optional(),

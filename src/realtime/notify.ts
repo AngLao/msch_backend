@@ -1,16 +1,16 @@
 import { pool } from '../db.js';
-import type { LiveScoreChange, LiveScoreEntry } from '../types.js';
+import type { LiveScoresPayload } from '../types.js';
 import { eventStreams } from './events.js';
 import { hub } from './hub.js';
 import { PROTOCOL_VERSION, nowIso } from './protocol.js';
 
 export async function activeRecipientIds(gameId: string): Promise<string[]> {
   const res = await pool.query<{ user_id: string }>(
-    `SELECT user_id FROM desk.live_members
-     WHERE game_id = $1
-       AND left_at IS NULL
-       AND is_tai_ban = false
-       AND is_virtual = false`,
+    `SELECT user_id FROM desk.session_members
+     WHERE session_id = $1
+       AND state = 'active'
+       AND user_id IS NOT NULL
+       AND kind IN ('player', 'onlooker')`,
     [gameId],
   );
   return res.rows.map((row) => row.user_id);
@@ -25,20 +25,7 @@ function pushToUsers(userIds: Iterable<string>, frame: Record<string, unknown>):
   for (const userId of userIds) pushToUser(userId, frame);
 }
 
-export interface LiveScoresNotification {
-  gameId: string;
-  revision: string;
-  cause: 'give' | 'refund';
-  scores: LiveScoreEntry[];
-  senderId: string;
-  receiverId: string;
-  score: number;
-  recordsLength: number;
-  isTaiBanHadRecord: boolean;
-  change: LiveScoreChange;
-}
-
-export async function notifyLiveScores(notification: LiveScoresNotification): Promise<void> {
+export async function notifyLiveScores(notification: LiveScoresPayload): Promise<void> {
   const ids = await activeRecipientIds(notification.gameId);
   if (ids.length === 0) return;
   const frame = {

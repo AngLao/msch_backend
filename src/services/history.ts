@@ -7,10 +7,10 @@ import type {
   HistoryCompletedPayload,
   HistoryDetail,
   HistoryFeedEvent,
-  HistoryFeedEventRow,
   HistorySyncResult,
   HistoryVisibilityPayload,
   HistoryVisibilityResult,
+  SessionFeedEventRow,
 } from '../types.js';
 import { isoRequired, requireUser } from './common.js';
 import { loadHistoryDetail } from './history-core.js';
@@ -28,7 +28,7 @@ function assertCursor(value: string, label: string): string {
   return value;
 }
 
-function mapFeedEvent(row: HistoryFeedEventRow): HistoryFeedEvent {
+function mapFeedEvent(row: SessionFeedEventRow): HistoryFeedEvent {
   if (row.schema_version !== HISTORY_FEED_SCHEMA_VERSION) {
     throw new Error(`unsupported history feed schemaVersion ${row.schema_version}`);
   }
@@ -40,7 +40,7 @@ function mapFeedEvent(row: HistoryFeedEventRow): HistoryFeedEvent {
     return {
       eventSeq: row.event_seq,
       eventType: 'game_completed',
-      gameId: row.game_id,
+      gameId: row.session_id,
       schemaVersion: row.schema_version,
       payload: payload as HistoryCompletedPayload,
       createdAt: isoRequired(row.created_at),
@@ -50,7 +50,7 @@ function mapFeedEvent(row: HistoryFeedEventRow): HistoryFeedEvent {
     return {
       eventSeq: row.event_seq,
       eventType: row.event_type,
-      gameId: row.game_id,
+      gameId: row.session_id,
       schemaVersion: row.schema_version,
       payload: payload as HistoryVisibilityPayload,
       createdAt: isoRequired(row.created_at),
@@ -76,10 +76,10 @@ export async function syncHistory(
 
   return withReadOnlySnapshot(async (client) => {
     const headRes = await client.query<{ last_event_seq: string }>(
-      'SELECT last_event_seq FROM desk.history_stream_state WHERE id = 1',
+      'SELECT last_event_seq FROM desk.session_stream_state WHERE id = 1',
     );
     const head = headRes.rows[0]?.last_event_seq;
-    if (head === undefined) throw new Error('history_stream_state is missing');
+    if (head === undefined) throw new Error('session_stream_state is missing');
     const snapshot = requestedSnapshot ?? head;
     const invalid =
       compareDecimal(cursor, head) > 0 ||
@@ -96,9 +96,9 @@ export async function syncHistory(
       };
     }
 
-    const res = await client.query<HistoryFeedEventRow>(
+    const res = await client.query<SessionFeedEventRow>(
       `SELECT *
-       FROM desk.history_feed_events
+       FROM desk.session_feed_events
        WHERE user_id = $1
          AND event_seq > $2::bigint
          AND event_seq <= $3::bigint
@@ -126,8 +126,11 @@ export async function getHistoryGame(userId: string, gameId: string): Promise<Hi
     const user = await requireUser(client, userId);
     if (!user) throw new BizError(CODE_UNREGISTERED, '请先完成注册');
     const allowed = await client.query<{ game_id: string }>(
-      `SELECT game_id FROM desk.history_members
-       WHERE game_id = $1 AND user_id = $2 AND is_participant = true`,
+      `SELECT m.session_id AS game_id
+       FROM desk.session_members m
+       JOIN desk.sessions s ON s.id = m.session_id AND s.status = 2
+       WHERE m.session_id = $1 AND m.user_id = $2
+         AND m.kind IN ('player', 'onlooker')`,
       [gameId, userId],
     );
     if (!allowed.rows[0]) throw new BizError(CODE_GONE, '历史对局不存在或无权访问');
@@ -149,21 +152,24 @@ export async function setHistoryVisibility(
     const user = await requireUser(client, userId);
     if (!user) throw new BizError(CODE_UNREGISTERED, '请先完成注册');
     const allowed = await client.query<{ game_id: string }>(
-      `SELECT game_id FROM desk.history_members
-       WHERE game_id = $1 AND user_id = $2 AND is_participant = true`,
+      `SELECT m.session_id AS game_id
+       FROM desk.session_members m
+       JOIN desk.sessions s ON s.id = m.session_id AND s.status = 2
+       WHERE m.session_id = $1 AND m.user_id = $2
+         AND m.kind IN ('player', 'onlooker')`,
       [gameId, userId],
     );
     if (!allowed.rows[0]) throw new BizError(CODE_GONE, '历史对局不存在或无权操作');
 
     await client.query(
-      `INSERT INTO desk.history_visibility (owner_user_id, game_id, visible)
+      `INSERT INTO desk.session_visibility (owner_user_id, session_id, visible)
        VALUES ($1, $2, true)
-       ON CONFLICT (owner_user_id, game_id) DO NOTHING`,
+       ON CONFLICT (owner_user_id, session_id) DO NOTHING`,
       [userId, gameId],
     );
     const currentRes = await client.query<{ visible: boolean }>(
-      `SELECT visible FROM desk.history_visibility
-       WHERE owner_user_id = $1 AND game_id = $2
+      `SELECT visible FROM desk.session_visibility
+       WHERE owner_user_id = $1 AND session_id = $2
        FOR UPDATE`,
       [userId, gameId],
     );
@@ -173,18 +179,18 @@ export async function setHistoryVisibility(
       return { gameId, visible, changed: false, eventSeq: null };
     }
     await client.query(
-      `UPDATE desk.history_visibility
+      `UPDATE desk.session_visibility
        SET visible = $3,
            hidden_at = CASE WHEN $3 THEN NULL ELSE now() END,
            updated_at = now()
-       WHERE owner_user_id = $1 AND game_id = $2`,
+       WHERE owner_user_id = $1 AND session_id = $2`,
       [userId, gameId, visible],
     );
     const eventType = visible ? 'history_restored' : 'history_hidden';
     const payload: HistoryVisibilityPayload = { gameId, visible };
     const eventRes = await client.query<{ event_seq: string }>(
-      `INSERT INTO desk.history_feed_events
-         (user_id, event_type, game_id, schema_version, payload, dedupe_key)
+      `INSERT INTO desk.session_feed_events
+         (user_id, event_type, session_id, schema_version, payload, dedupe_key)
        VALUES ($1, $2, $3, $4, $5::jsonb, $6)
        RETURNING event_seq`,
       [

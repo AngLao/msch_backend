@@ -19,7 +19,7 @@ COPY package.json package-lock.json ./
 RUN npm ci --omit=dev && npm cache clean --force
 COPY --from=build /app/dist ./dist
 COPY admin ./admin
-COPY migrations ./migrations
+COPY db ./db
 RUN mkdir -p /data/static/avatars /data/monitor && chown -R node:node /data /app
 USER node
 EXPOSE 3100 3101 35338

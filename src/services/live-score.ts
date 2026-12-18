@@ -2,273 +2,280 @@ import type pg from 'pg';
 import { withTransaction } from '../db.js';
 import { requireGiveScore } from '../domain.js';
 import { BizError, CODE_BUSINESS, CODE_GONE } from '../errors.js';
-import { newId } from '../ids.js';
 import { notifyLiveScores } from '../realtime/notify.js';
 import type {
-  LiveRecordRow,
   LiveScoreResult,
-  LiveScoreChange,
+  ScoreEventRow,
   UserRow,
 } from '../types.js';
-import { isoRequired, requireAdmin, requireUser } from './common.js';
+import { requireAdmin, requireUser } from './common.js';
 import {
-  activeLiveScores,
-  getLiveMembership,
-  incrementLiveRevision,
-  liveRecordStats,
-  lockLiveGame,
-  requireRunningLiveGame,
-  toLiveRecordDto,
+  activeScores,
+  eventStats,
+  getActiveMembershipByUser,
+  getMemberById,
+  incrementSessionRevision,
+  lockSession,
+  requireRunningSession,
+  toScoreEventDto,
 } from './live-core.js';
 
 export interface GiveScoreInput {
   gameId: string;
-  receiverId: string;
+  receiverMemberId: string;
   score: number;
-  opId?: string | undefined;
+  opId: string;
 }
 
-async function buildDuplicateGiveResult(
+async function resultForEvent(
   client: pg.PoolClient,
   gameId: string,
   revision: string,
-  prior: LiveRecordRow,
+  eventRow: ScoreEventRow,
+  cause: ScoreEventRow['kind'],
   viewer: UserRow,
+  duplicate: boolean,
 ): Promise<LiveScoreResult> {
-  const stats = await liveRecordStats(client, gameId);
+  const event = toScoreEventDto(eventRow);
+  const stats = await eventStats(client, gameId);
   return {
     gameId,
     revision,
-    cause: 'give',
-    scores: await activeLiveScores(client, gameId),
-    senderId: prior.sender_id,
-    receiverId: prior.receiver_id,
-    score: prior.score,
-    recordsLength: stats.recordsLength,
-    isTaiBanHadRecord: stats.taiBanHadRecord,
-    isShowRevokeBtn: viewer.role === 'admin' && stats.hasUnrefunded,
-    duplicate: true,
-    change: { kind: 'none' },
+    cause,
+    scores: await activeScores(client, gameId),
+    event,
+    eventCount: stats.eventCount,
+    taiBanHadEvent: stats.taiBanHadEvent,
+    duplicate,
+    isShowRevokeBtn: viewer.role === 'admin' && stats.hasUnrefundedGive,
   };
 }
 
-async function adjustMemberScores(
+async function findEventByOp(
   client: pg.PoolClient,
   gameId: string,
-  senderId: string,
-  receiverId: string,
-  senderDelta: number,
-  receiverDelta: number,
-): Promise<void> {
-  const senderRes = await client.query(
-    `UPDATE desk.live_members SET total_score = total_score + $3
-     WHERE game_id = $1 AND user_id = $2 AND left_at IS NULL`,
-    [gameId, senderId, senderDelta],
+  actorUserId: string,
+  opId: string,
+): Promise<ScoreEventRow | null> {
+  const res = await client.query<ScoreEventRow>(
+    `SELECT * FROM desk.score_events
+     WHERE session_id = $1 AND actor_user_id = $2 AND op_id = $3`,
+    [gameId, actorUserId, opId],
   );
-  const receiverRes = await client.query(
-    `UPDATE desk.live_members SET total_score = total_score + $3
-     WHERE game_id = $1 AND user_id = $2 AND left_at IS NULL`,
-    [gameId, receiverId, receiverDelta],
+  return res.rows[0] ?? null;
+}
+
+async function insertEvent(
+  client: pg.PoolClient,
+  input: {
+    sessionId: string;
+    kind: ScoreEventRow['kind'];
+    fromMemberId: string;
+    toMemberId: string;
+    amount: number;
+    refundOf: string | null;
+    actorUserId: string;
+    opId: string;
+  },
+): Promise<ScoreEventRow> {
+  const res = await client.query<ScoreEventRow>(
+    `INSERT INTO desk.score_events
+       (session_id, kind, from_member_id, to_member_id, amount, refund_of, actor_user_id, op_id)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+     RETURNING *`,
+    [
+      input.sessionId,
+      input.kind,
+      input.fromMemberId,
+      input.toMemberId,
+      input.amount,
+      input.refundOf,
+      input.actorUserId,
+      input.opId,
+    ],
   );
-  if (senderRes.rowCount !== 1 || receiverRes.rowCount !== 1) {
-    throw new BizError(CODE_BUSINESS, '成员状态已变化，请刷新后重试');
-  }
+  const row = res.rows[0];
+  if (!row) throw new Error('score event insert failed');
+  return row;
 }
 
 export async function giveScore(userId: string, input: GiveScoreInput): Promise<LiveScoreResult> {
   const score = requireGiveScore(input.score);
-  const receiverId = input.receiverId.trim();
-  if (!receiverId) throw new BizError(CODE_BUSINESS, '请选择收分人');
-  if (receiverId === userId) throw new BizError(CODE_BUSINESS, '不能给自己给分');
-  const opId = input.opId?.trim() || null;
+  const receiverMemberId = input.receiverMemberId.trim();
+  const opId = input.opId.trim();
+  if (!receiverMemberId) throw new BizError(CODE_BUSINESS, '请选择收分人');
+  if (!opId) throw new BizError(CODE_BUSINESS, '缺少幂等键');
 
-  const result = await withTransaction(async (client) => {
+  const outcome = await withTransaction(async (client) => {
     const viewer = await requireUser(client, userId);
-    const game = requireRunningLiveGame(await lockLiveGame(client, input.gameId));
+    const session = requireRunningSession(await lockSession(client, input.gameId));
 
-    if (opId) {
-      const priorRes = await client.query<LiveRecordRow>(
-        `SELECT * FROM desk.live_records
-         WHERE game_id = $1 AND sender_id = $2 AND op_id = $3`,
-        [game.id, userId, opId],
-      );
-      const prior = priorRes.rows[0];
-      if (prior) {
-        if (prior.receiver_id !== receiverId || prior.score !== score) {
-          throw new BizError(CODE_BUSINESS, '幂等键已被其他请求使用，请重试');
-        }
-        return {
-          response: await buildDuplicateGiveResult(
-            client,
-            game.id,
-            game.revision,
-            prior,
-            viewer,
-          ),
-          notify: null,
-        };
+    const prior = await findEventByOp(client, session.id, userId, opId);
+    if (prior) {
+      if (
+        prior.kind !== 'give' ||
+        prior.to_member_id !== receiverMemberId ||
+        Number(prior.amount) !== score
+      ) {
+        throw new BizError(CODE_BUSINESS, '幂等键已被其他请求使用，请重试');
       }
+      return {
+        result: await resultForEvent(
+          client,
+          session.id,
+          session.revision,
+          prior,
+          'give',
+          viewer,
+          true,
+        ),
+        notify: false,
+      };
     }
 
-    const sender = await getLiveMembership(client, game.id, userId);
-    if (!sender || sender.left_at !== null) {
+    const sender = await getActiveMembershipByUser(client, session.id, userId);
+    if (!sender) {
       throw new BizError(CODE_GONE, '你已不在该对局中');
     }
-    if (sender.is_tai_ban || sender.is_virtual || sender.is_onlooker) {
+    if (sender.kind !== 'player') {
       throw new BizError(CODE_BUSINESS, '当前成员状态不能给分');
     }
-    const receiver = await getLiveMembership(client, game.id, receiverId);
-    if (!receiver || receiver.left_at !== null) {
+    if (sender.id === receiverMemberId) {
+      throw new BizError(CODE_BUSINESS, '不能给自己给分');
+    }
+    const receiver = await getMemberById(client, session.id, receiverMemberId);
+    if (!receiver || receiver.state !== 'active') {
       throw new BizError(CODE_BUSINESS, '收分人不在本桌');
     }
-    if (receiver.is_onlooker) throw new BizError(CODE_BUSINESS, '旁观者不能收分');
+    if (receiver.kind === 'onlooker') {
+      throw new BizError(CODE_BUSINESS, '旁观者不能收分');
+    }
 
-    const senderBefore = Number(sender.total_score);
-    const receiverBefore = Number(receiver.total_score);
-    await adjustMemberScores(client, game.id, userId, receiverId, -score, score);
-
-    const inserted = await client.query<LiveRecordRow>(
-      `INSERT INTO desk.live_records
-         (id, game_id, sender_id, receiver_id, score, sbs, sas, rbs, ras, op_id)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-       RETURNING *`,
-      [
-        newId(),
-        game.id,
-        userId,
-        receiverId,
-        score,
-        senderBefore,
-        senderBefore - score,
-        receiverBefore,
-        receiverBefore + score,
-        opId,
-      ],
-    );
-    const record = inserted.rows[0];
-    if (!record) throw new Error('live record insert failed');
-    const revision = await incrementLiveRevision(client, game.id);
-    const stats = await liveRecordStats(client, game.id);
-    const response: LiveScoreResult = {
-      gameId: game.id,
-      revision,
-      cause: 'give',
-      scores: await activeLiveScores(client, game.id),
-      senderId: userId,
-      receiverId,
-      score,
-      recordsLength: stats.recordsLength,
-      isTaiBanHadRecord: stats.taiBanHadRecord,
-      isShowRevokeBtn: viewer.role === 'admin' && stats.hasUnrefunded,
-      duplicate: false,
-      change: { kind: 'give', record: toLiveRecordDto(record) },
+    const eventRow = await insertEvent(client, {
+      sessionId: session.id,
+      kind: 'give',
+      fromMemberId: sender.id,
+      toMemberId: receiver.id,
+      amount: score,
+      refundOf: null,
+      actorUserId: userId,
+      opId,
+    });
+    const revision = await incrementSessionRevision(client, session.id);
+    return {
+      result: await resultForEvent(client, session.id, revision, eventRow, 'give', viewer, false),
+      notify: true,
     };
-    return { response, notify: response };
   });
-
-  if (result.notify) {
-    const { isShowRevokeBtn: _viewerFlag, duplicate: _duplicate, ...notification } = result.notify;
-    await notifyLiveScores(notification).catch((error: unknown) => {
+  if (outcome.notify) {
+    await notifyLiveScores(scoreNotification(outcome.result)).catch((error: unknown) => {
       console.error('[notify] live scores failed', error);
     });
   }
-  return result.response;
+  return outcome.result;
 }
 
 export interface RefundScoreInput {
   gameId: string;
-  recordId: string;
+  eventId: string;
+  opId: string;
+}
+
+function canonicalEventId(value: string): string {
+  if (!/^[1-9][0-9]{0,18}$/.test(value)) {
+    throw new BizError(CODE_BUSINESS, '事件编号格式不正确');
+  }
+  return value;
 }
 
 export async function refundScore(
   userId: string,
   input: RefundScoreInput,
 ): Promise<LiveScoreResult> {
-  const recordId = input.recordId.trim();
-  if (!recordId) throw new BizError(CODE_BUSINESS, '缺少流水编号');
+  const eventId = canonicalEventId(input.eventId.trim());
+  const opId = input.opId.trim();
+  if (!opId) throw new BizError(CODE_BUSINESS, '缺少幂等键');
 
-  const result = await withTransaction(async (client) => {
+  const outcome = await withTransaction(async (client) => {
     const viewer = await requireAdmin(client, userId);
-    const game = requireRunningLiveGame(await lockLiveGame(client, input.gameId));
-    const found = await client.query<LiveRecordRow>(
-      `SELECT * FROM desk.live_records
-       WHERE game_id = $1 AND id = $2
-       FOR UPDATE`,
-      [game.id, recordId],
-    );
-    const record = found.rows[0];
-    if (!record) throw new BizError(CODE_BUSINESS, '流水不存在');
-    const stats = await liveRecordStats(client, game.id);
+    const session = requireRunningSession(await lockSession(client, input.gameId));
 
-    if (record.is_refunded) {
+    const priorOp = await findEventByOp(client, session.id, userId, opId);
+    if (priorOp) {
+      if (priorOp.kind !== 'refund' || priorOp.refund_of !== eventId) {
+        throw new BizError(CODE_BUSINESS, '幂等键已被其他请求使用，请重试');
+      }
       return {
-        response: {
-          gameId: game.id,
-          revision: game.revision,
-          cause: 'refund',
-          scores: await activeLiveScores(client, game.id),
-          senderId: record.sender_id,
-          receiverId: record.receiver_id,
-          score: record.score,
-          recordsLength: stats.recordsLength,
-          isTaiBanHadRecord: stats.taiBanHadRecord,
-          isShowRevokeBtn: viewer.role === 'admin' && stats.hasUnrefunded,
-          duplicate: true,
-          change: { kind: 'none' },
-        } satisfies LiveScoreResult,
-        notify: null as LiveScoreResult | null,
+        result: await resultForEvent(
+          client,
+          session.id,
+          session.revision,
+          priorOp,
+          'refund',
+          viewer,
+          true,
+        ),
+        notify: false,
       };
     }
 
-    await adjustMemberScores(
-      client,
-      game.id,
-      record.sender_id,
-      record.receiver_id,
-      record.score,
-      -record.score,
+    const originalRes = await client.query<ScoreEventRow>(
+      `SELECT * FROM desk.score_events
+       WHERE session_id = $1 AND id = $2`,
+      [session.id, eventId],
     );
-    const updatedRes = await client.query<LiveRecordRow>(
-      `UPDATE desk.live_records
-       SET is_refunded = true, refunded_at = clock_timestamp()
-       WHERE game_id = $1 AND id = $2
-       RETURNING *`,
-      [game.id, record.id],
-    );
-    const updated = updatedRes.rows[0];
-    if (!updated || !updated.refunded_at) throw new Error('live record refund failed');
-    const revision = await incrementLiveRevision(client, game.id);
-    const nextStats = await liveRecordStats(client, game.id);
-    const change: LiveScoreChange = {
-      kind: 'refund',
-      recordId: updated.id,
-      refundedAt: isoRequired(updated.refunded_at),
-      senderId: updated.sender_id,
-      receiverId: updated.receiver_id,
-      score: updated.score,
-    };
-    const response: LiveScoreResult = {
-      gameId: game.id,
-      revision,
-      cause: 'refund',
-      scores: await activeLiveScores(client, game.id),
-      senderId: updated.sender_id,
-      receiverId: updated.receiver_id,
-      score: updated.score,
-      recordsLength: nextStats.recordsLength,
-      isTaiBanHadRecord: nextStats.taiBanHadRecord,
-      isShowRevokeBtn: viewer.role === 'admin' && nextStats.hasUnrefunded,
-      duplicate: false,
-      change,
-    };
-    return { response, notify: response };
-  });
+    const original = originalRes.rows[0];
+    if (!original) throw new BizError(CODE_BUSINESS, '流水不存在');
+    if (original.kind !== 'give') {
+      throw new BizError(CODE_BUSINESS, '只能退还给分事件');
+    }
 
-  if (result.notify) {
-    const { isShowRevokeBtn: _viewerFlag, duplicate: _duplicate, ...notification } = result.notify;
-    await notifyLiveScores(notification).catch((error: unknown) => {
+    const existingRefundRes = await client.query<ScoreEventRow>(
+      'SELECT * FROM desk.score_events WHERE refund_of = $1',
+      [original.id],
+    );
+    const existingRefund = existingRefundRes.rows[0];
+    if (existingRefund) {
+      return {
+        result: await resultForEvent(
+          client,
+          session.id,
+          session.revision,
+          existingRefund,
+          'refund',
+          viewer,
+          true,
+        ),
+        notify: false,
+      };
+    }
+
+    const eventRow = await insertEvent(client, {
+      sessionId: session.id,
+      kind: 'refund',
+      fromMemberId: original.to_member_id,
+      toMemberId: original.from_member_id,
+      amount: Number(original.amount),
+      refundOf: original.id,
+      actorUserId: userId,
+      opId,
+    });
+    const revision = await incrementSessionRevision(client, session.id);
+    return {
+      result: await resultForEvent(client, session.id, revision, eventRow, 'refund', viewer, false),
+      notify: true,
+    };
+  });
+  if (outcome.notify) {
+    await notifyLiveScores(scoreNotification(outcome.result)).catch((error: unknown) => {
       console.error('[notify] live scores failed', error);
     });
   }
-  return result.response;
+  return outcome.result;
+}
+
+export type { GiveScoreInput as GiveScoreRequest };
+export function scoreNotification(result: LiveScoreResult) {
+  const { duplicate: _duplicate, isShowRevokeBtn: _viewerFlag, ...payload } = result;
+  return payload;
 }

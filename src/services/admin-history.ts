@@ -2,16 +2,17 @@ import { pool } from '../db.js';
 import { isCanonicalDecimal } from '../domain/canonical.js';
 import { BizError, CODE_BUSINESS, CODE_GONE } from '../errors.js';
 import type {
-  AdminHistoryDetail,
   AdminHistoryItem,
   AdminHistoryListResult,
-  AdminHistoryMember,
   AdminHistoryUser,
   AdminHistoryUsersResult,
-  HistoryGameRow,
-  HistoryMemberRow,
+  HistoryDetail,
+  MemberDto,
+  SessionMemberScoredRow,
+  SessionRow,
 } from '../types.js';
-import { iso, isoRequired, requireAdmin } from './common.js';
+import { iso, isoRequired, requireAdmin, rolesOf } from './common.js';
+import { listMembers, toMemberDto } from './live-core.js';
 import { loadHistoryDetail } from './history-core.js';
 
 export interface AdminHistoryListInput {
@@ -56,101 +57,122 @@ export async function adminListHistory(
   }
 
   const params: unknown[] = [];
-  let where = 'WHERE TRUE';
+  let where = 'WHERE s.status = 2';
   if (input.roomNo !== undefined) {
     params.push(input.roomNo);
-    where += ` AND g.room_no = $${params.length}`;
+    where += ` AND s.room_no = $${params.length}`;
   }
   if (input.endedFrom) {
     params.push(input.endedFrom);
-    where += ` AND g.ended_at >= $${params.length}::timestamptz`;
+    where += ` AND s.ended_at >= $${params.length}::timestamptz`;
   }
   if (input.endedTo) {
     params.push(input.endedTo);
-    where += ` AND g.ended_at <= $${params.length}::timestamptz`;
+    where += ` AND s.ended_at <= $${params.length}::timestamptz`;
   }
   if (before !== undefined) {
     params.push(before);
-    where += ` AND g.completion_seq < $${params.length}::bigint`;
+    where += ` AND s.completion_seq < $${params.length}::bigint`;
   }
+
   let userScoreExpr = 'NULL::integer';
+  let userExistsClause = '';
   if (userId) {
     params.push(userId);
     const userIndex = params.length;
-    where += ` AND EXISTS (
-      SELECT 1 FROM desk.history_members m
-      WHERE m.game_id = g.game_id AND m.user_id = $${userIndex} AND m.is_participant = true`;
-    if (minScore !== undefined) {
-      params.push(minScore);
-      where += ` AND m.final_score >= $${params.length}`;
-    }
-    if (maxScore !== undefined) {
-      params.push(maxScore);
-      where += ` AND m.final_score <= $${params.length}`;
-    }
-    where += ')';
-    userScoreExpr = `(SELECT m.final_score FROM desk.history_members m
-      WHERE m.game_id = g.game_id AND m.user_id = $${userIndex}
-        AND m.is_participant = true LIMIT 1)`;
+    userExistsClause = ` AND EXISTS (
+      SELECT 1 FROM desk.session_members um
+      WHERE um.session_id = s.id AND um.user_id = $${userIndex}
+        AND um.kind IN ('player', 'onlooker')
+    )`;
+    userScoreExpr = `(
+      SELECT COALESCE(sum(ms.member_score), 0)::integer
+      FROM (
+        SELECT COALESCE((
+          SELECT sum(CASE WHEN e.to_member_id = m.id THEN e.amount ELSE -e.amount END)
+          FROM desk.score_events e
+          WHERE e.session_id = m.session_id
+            AND (e.to_member_id = m.id OR e.from_member_id = m.id)
+        ), 0)::integer AS member_score
+        FROM desk.session_members m
+        WHERE m.session_id = s.id AND m.user_id = $${userIndex}
+          AND m.kind IN ('player', 'onlooker')
+      ) ms
+    )`;
+  }
+
+  const innerSql = `
+    SELECT s.*, ${userScoreExpr} AS user_score
+    FROM desk.sessions s
+    ${where}
+    ${userExistsClause}
+  `;
+  let outerWhere = 'WHERE TRUE';
+  if (minScore !== undefined) {
+    params.push(minScore);
+    outerWhere += ` AND q.user_score >= $${params.length}`;
+  }
+  if (maxScore !== undefined) {
+    params.push(maxScore);
+    outerWhere += ` AND q.user_score <= $${params.length}`;
   }
   params.push(limit + 1);
-  const res = await pool.query<HistoryGameRow & { user_score: number | null; started_at: Date }>(
-    `SELECT g.*, ${userScoreExpr} AS user_score,
-       COALESCE(
-         lg.create_time,
-         (SELECT min(hm.joined_at) FROM desk.history_members hm WHERE hm.game_id = g.game_id),
-         g.ended_at
-       ) AS started_at
-     FROM desk.history_games g
-     LEFT JOIN desk.live_games lg ON lg.id = g.game_id
-     ${where}
-     ORDER BY g.completion_seq DESC
+  const res = await pool.query<SessionRow & { user_score: number | null }>(
+    `SELECT * FROM (${innerSql}) q
+     ${outerWhere}
+     ORDER BY q.completion_seq DESC
      LIMIT $${params.length}`,
     params,
   );
   const hasMore = res.rows.length > limit;
   const rows = hasMore ? res.rows.slice(0, limit) : res.rows;
-  const gameIds = rows.map((row) => row.game_id);
-  const memberRows =
-    gameIds.length > 0
-      ? (
-          await pool.query<HistoryMemberRow>(
-            `SELECT * FROM desk.history_members
-             WHERE game_id = ANY($1::text[]) AND is_onlooker = false
-             ORDER BY game_id ASC, is_tai_ban DESC, joined_at ASC, user_id ASC`,
-            [gameIds],
-          )
-        ).rows
-      : [];
-  const membersByGame = new Map<string, AdminHistoryMember[]>();
-  for (const row of memberRows) {
-    const list = membersByGame.get(row.game_id) ?? [];
-    list.push({
-      userId: row.user_id,
-      name: row.name,
-      avatarUrl: row.avatar_url,
-      color: row.color,
-      finalScore: Number(row.final_score),
-      isTaiBan: row.is_tai_ban,
-      isVirtual: row.is_virtual,
-      isOnlooker: row.is_onlooker,
-    });
-    membersByGame.set(row.game_id, list);
+  const sessionIds = rows.map((row) => row.id);
+
+  const membersBySession = new Map<string, SessionMemberScoredRow[]>();
+  const userIds = new Set<string>();
+  for (const sessionId of sessionIds) {
+    const memberRows = await listMembers(pool, sessionId, false);
+    membersBySession.set(sessionId, memberRows);
+    for (const member of memberRows) {
+      if (member.user_id !== null) userIds.add(member.user_id);
+    }
   }
-  const items: AdminHistoryItem[] = rows.map((row) => ({
-    gameId: row.game_id,
-    completionSeq: row.completion_seq,
-    roomNo: row.room_no,
-    gameName: row.game_name,
-    startedAt: isoRequired(row.started_at),
-    endedAt: isoRequired(row.ended_at),
-    finalRevision: row.final_revision,
-    participantCount: row.participant_count,
-    recordCount: row.record_count,
-    contentHash: row.content_hash.trim(),
-    userScore: row.user_score === null ? null : Number(row.user_score),
-    members: membersByGame.get(row.game_id) ?? [],
-  }));
+  const roleMap = await rolesOf(pool, [...userIds]);
+  const adminIds = new Set(
+    [...userIds].filter((memberUserId) => roleMap.get(memberUserId) === 'admin'),
+  );
+  const eventCounts = new Map<string, number>();
+  if (sessionIds.length > 0) {
+    const countRes = await pool.query<{ session_id: string; event_count: string }>(
+      `SELECT session_id, count(*)::text AS event_count
+       FROM desk.score_events
+       WHERE session_id = ANY($1::text[])
+       GROUP BY session_id`,
+      [sessionIds],
+    );
+    for (const row of countRes.rows) {
+      eventCounts.set(row.session_id, Number(row.event_count));
+    }
+  }
+
+  const items: AdminHistoryItem[] = rows.map((row) => {
+    const members: MemberDto[] = (membersBySession.get(row.id) ?? []).map((member) =>
+      toMemberDto(member, row.master_id, adminIds),
+    );
+    return {
+      gameId: row.id,
+      completionSeq: row.completion_seq as string,
+      roomNo: row.room_no,
+      gameName: row.name,
+      startedAt: isoRequired(row.started_at),
+      endedAt: isoRequired(row.ended_at ?? row.started_at),
+      finalRevision: row.revision,
+      participantCount: members.filter((member) => member.isParticipant).length,
+      eventCount: eventCounts.get(row.id) ?? 0,
+      userScore: row.user_score === null ? null : Number(row.user_score),
+      members,
+    };
+  });
   return {
     items,
     hasMore,
@@ -161,19 +183,11 @@ export async function adminListHistory(
 export async function adminGetHistoryGame(
   viewerId: string,
   gameId: string,
-): Promise<AdminHistoryDetail> {
+): Promise<HistoryDetail> {
   await requireAdmin(pool, viewerId);
   const detail = await loadHistoryDetail(pool, gameId);
   if (!detail) throw new BizError(CODE_GONE, '历史对局不存在');
-  const startRes = await pool.query<{ started_at: Date }>(
-    `SELECT COALESCE(
-       (SELECT create_time FROM desk.live_games WHERE id = $1),
-       (SELECT min(joined_at) FROM desk.history_members WHERE game_id = $1),
-       $2::timestamptz
-     ) AS started_at`,
-    [gameId, detail.endedAt],
-  );
-  return { ...detail, startedAt: isoRequired(startRes.rows[0]?.started_at ?? detail.endedAt) };
+  return detail;
 }
 
 export interface AdminHistoryUsersInput {
@@ -202,7 +216,18 @@ export async function adminListHistoryUsers(
   let cursorClause = '';
   if (beforeTime !== undefined && input.beforeUserId !== undefined) {
     params.push(beforeTime, input.beforeUserId);
-    cursorClause = `AND (u.create_time, u.id) < ($${params.length - 1}::timestamptz, $${params.length}::varchar)`;
+    const userIdParam = params.length;
+    // JS Date 只有毫秒精度，不能直接用返回的 ISO 时间做微秒键集比较；
+    // 在库内按游标用户 id 取回原始 created_at（未删除用户的时间不会变化）。
+    params.push(input.beforeUserId);
+    const lookupParam = params.length;
+    cursorClause = `AND (u.created_at, u.id) < (
+      COALESCE(
+        (SELECT cu.created_at FROM desk.users cu WHERE cu.id = $${lookupParam}),
+        $${userIdParam - 1}::timestamptz
+      ),
+      $${userIdParam}::varchar
+    )`;
   }
   params.push(limit + 1);
   const res = await pool.query<{
@@ -210,26 +235,45 @@ export async function adminListHistoryUsers(
     nickname: string;
     avatar_url: string | null;
     role: 'user' | 'admin';
-    create_time: Date;
+    created_at: Date;
     total_num: string;
     total_score: string;
     last_played_at: Date | null;
   }>(
-    `SELECT u.id, u.nickname, u.avatar_url, u.role, u.create_time,
-       stats.total_num::text AS total_num,
-       stats.total_score::text AS total_score,
-       stats.last_played_at
+    `SELECT u.id, u.nickname, u.avatar_url, u.role, u.created_at,
+       counts.total_num,
+       scores.total_score,
+       counts.last_played_at
      FROM desk.users u
-     CROSS JOIN LATERAL (
-       SELECT count(*) AS total_num,
-              COALESCE(sum(m.final_score), 0) AS total_score,
-              max(g.ended_at) AS last_played_at
-       FROM desk.history_members m
-       JOIN desk.history_games g ON g.game_id = m.game_id
-       WHERE m.user_id = u.id AND m.is_participant = true
-     ) stats
+     LEFT JOIN LATERAL (
+       SELECT count(*)::text AS total_num,
+              max(s.ended_at) AS last_played_at
+       FROM desk.sessions s
+       WHERE s.status = 2
+         AND EXISTS (
+           SELECT 1 FROM desk.session_members m
+           WHERE m.session_id = s.id AND m.user_id = u.id
+             AND m.kind IN ('player', 'onlooker')
+         )
+     ) counts ON true
+     LEFT JOIN LATERAL (
+       SELECT COALESCE(sum(x.member_score), 0)::text AS total_score
+       FROM desk.sessions s
+       CROSS JOIN LATERAL (
+         SELECT COALESCE((
+           SELECT sum(CASE WHEN e.to_member_id = m.id THEN e.amount ELSE -e.amount END)
+           FROM desk.score_events e
+           WHERE e.session_id = m.session_id
+             AND (e.to_member_id = m.id OR e.from_member_id = m.id)
+         ), 0)::integer AS member_score
+         FROM desk.session_members m
+         WHERE m.session_id = s.id AND m.user_id = u.id
+           AND m.kind IN ('player', 'onlooker')
+       ) x
+       WHERE s.status = 2
+     ) scores ON true
      WHERE u.deleted_at IS NULL ${cursorClause}
-     ORDER BY u.create_time DESC, u.id DESC
+     ORDER BY u.created_at DESC, u.id DESC
      LIMIT $${params.length}`,
     params,
   );
@@ -248,7 +292,7 @@ export async function adminListHistoryUsers(
   return {
     items,
     hasMore,
-    nextBeforeCreateTime: last ? isoRequired(last.create_time) : null,
+    nextBeforeCreateTime: last ? isoRequired(last.created_at) : null,
     nextBeforeUserId: last?.id ?? null,
   };
 }

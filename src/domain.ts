@@ -6,21 +6,6 @@ export const MAX_GIVE_SCORE = 99;
 export const MIN_GIVE_SCORE = 1;
 export const MAX_DESK_MEMBERS = 50;
 export const MAX_AVATAR_BYTES = 5 * 1024 * 1024;
-export const DEFAULT_AVATAR_PATH = '/images/my132.jpg';
-
-export const FIXED_ROOM_NUMBERS = [1, 2, 3] as const;
-export type FixedRoomNo = (typeof FIXED_ROOM_NUMBERS)[number];
-
-export function isFixedRoomNo(value: number): value is FixedRoomNo {
-  return value === 1 || value === 2 || value === 3;
-}
-
-export function roomLabelOf(roomNo: number): string {
-  if (roomNo === 1) return '大房';
-  if (roomNo === 2) return '小房';
-  if (roomNo === 3) return '四楼';
-  return `${roomNo}号桌`;
-}
 
 export type ImageExt = 'jpg' | 'png' | 'webp' | 'gif';
 
@@ -58,20 +43,6 @@ export function sanitizeVoiceNickname(raw: string): string {
   return Array.from(cleaned).slice(0, MAX_NICKNAME_LENGTH).join('');
 }
 
-export function normalizeAvatarUrl(raw: string | null | undefined): string | null {
-  const value = (raw ?? '').trim();
-  if (!value) return null;
-  if (value === DEFAULT_AVATAR_PATH) return value;
-  if (/^https?:\/\//i.test(value)) {
-    if (value.length > 512) throw new BizError(CODE_BUSINESS, '头像地址过长');
-    return value;
-  }
-  if (/^\/static\/avatars\/[a-f0-9]{24}\.(jpg|png|webp|gif)(?:\?[^\s]*)?$/.test(value)) {
-    return value;
-  }
-  throw new BizError(CODE_BUSINESS, '头像地址无效');
-}
-
 export function detectImageType(buffer: Buffer): ImageExt | null {
   if (buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) {
     return 'jpg';
@@ -101,16 +72,4 @@ export function detectImageType(buffer: Buffer): ImageExt | null {
     return 'webp';
   }
   return null;
-}
-
-export function canRefundRecord(params: {
-  deskStatus: number;
-  isRefunded: boolean;
-  isAdmin: boolean;
-}): boolean {
-  return params.isAdmin && params.deskStatus === 1 && !params.isRefunded;
-}
-
-export function parseOrder(value: string): 'ASC' | 'DESC' {
-  return value === 'ASC' ? 'ASC' : 'DESC';
 }

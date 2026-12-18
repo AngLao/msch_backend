@@ -1,150 +1,101 @@
 import type { Db } from '../db.js';
 import {
+  assertHistoryDetail,
   HISTORY_SCHEMA_VERSION,
-  hashHistoryContent,
+  sortHistoryEvents,
   sortHistoryMembers,
-  sortHistoryRecords,
-  validateHistoryDetail,
 } from '../domain/history.js';
 import type {
-  HistoryCompletedPayload,
   HistoryDetail,
-  HistoryDetailMember,
-  HistoryDetailRecord,
-  HistoryGameRow,
-  HistoryMemberRow,
-  HistoryRecordRow,
+  MemberDto,
+  ScoreEventDto,
+  SessionMemberScoredRow,
+  SessionRow,
 } from '../types.js';
-import { iso, isoRequired } from './common.js';
+import { isoRequired, rolesOf } from './common.js';
+import {
+  listEvents,
+  listMembers,
+  toMemberDto,
+  toScoreEventDto,
+} from './live-core.js';
 
 export interface HistoryDetailInput {
   schemaVersion: number;
   gameId: string;
   roomNo: number;
   gameName: string;
+  startedAt: string;
   completionSeq: string;
   finalRevision: string;
   endedAt: string;
-  members: HistoryDetailMember[];
-  records: HistoryDetailRecord[];
+  members: MemberDto[];
+  events: ScoreEventDto[];
 }
 
 export function buildHistoryDetail(input: HistoryDetailInput): HistoryDetail {
   const members = sortHistoryMembers(input.members);
-  const records = sortHistoryRecords(input.records);
-  const base = {
+  const events = sortHistoryEvents(input.events);
+  const detail: HistoryDetail = {
     schemaVersion: input.schemaVersion,
     gameId: input.gameId,
     roomNo: input.roomNo,
     gameName: input.gameName,
+    startedAt: input.startedAt,
     completionSeq: input.completionSeq,
     finalRevision: input.finalRevision,
     endedAt: input.endedAt,
     participantCount: members.filter((member) => member.isParticipant).length,
-    recordCount: records.length,
+    eventCount: events.length,
     members,
-    records,
+    events,
   };
-  const detail: HistoryDetail = {
-    ...base,
-    contentHash: hashHistoryContent(base),
-  };
-  const issues = validateHistoryDetail(detail);
-  if (issues.length > 0) {
-    throw new Error(`history integrity check failed: ${issues[0] ?? 'unknown'}`);
-  }
-  return detail;
+  return assertHistoryDetail(detail);
 }
 
-export function memberFromHistoryRow(row: HistoryMemberRow): HistoryDetailMember {
-  return {
-    userId: row.user_id,
-    name: row.name,
-    avatarUrl: row.avatar_url,
-    color: row.color,
-    finalScore: Number(row.final_score),
-    isParticipant: row.is_participant,
-    isOnlooker: row.is_onlooker,
-    isVirtual: row.is_virtual,
-    isTaiBan: row.is_tai_ban,
-    joinedAt: isoRequired(row.joined_at),
-    leftAt: iso(row.left_at),
-    leftReason: row.left_reason,
-  };
-}
+export async function loadHistoryDetail(
+  db: Db,
+  gameId: string,
+): Promise<HistoryDetail | null> {
+  const sessionRes = await db.query<SessionRow>(
+    'SELECT * FROM desk.sessions WHERE id = $1 AND status = 2',
+    [gameId],
+  );
+  const session = sessionRes.rows[0];
+  if (!session || !session.completion_seq || !session.ended_at) return null;
 
-export function recordFromHistoryRow(row: HistoryRecordRow): HistoryDetailRecord {
-  return {
-    recordId: row.record_id,
-    senderId: row.sender_id,
-    receiverId: row.receiver_id,
-    score: Number(row.score),
-    senderScoreBefore: Number(row.sbs),
-    senderScoreAfter: Number(row.sas),
-    receiverScoreBefore: Number(row.rbs),
-    receiverScoreAfter: Number(row.ras),
-    createdAt: isoRequired(row.created_at),
-    isRefunded: row.is_refunded,
-    refundedAt: iso(row.refunded_at),
-  };
-}
-
-export function historyDetailFromRows(
-  game: HistoryGameRow,
-  members: HistoryMemberRow[],
-  records: HistoryRecordRow[],
-): HistoryDetail {
-  const detail = buildHistoryDetail({
-    schemaVersion: game.schema_version,
-    gameId: game.game_id,
-    roomNo: game.room_no,
-    gameName: game.game_name,
-    completionSeq: game.completion_seq,
-    finalRevision: game.final_revision,
-    endedAt: isoRequired(game.ended_at),
-    members: members.map(memberFromHistoryRow),
-    records: records.map(recordFromHistoryRow),
+  const memberRows = await listMembers(db, gameId, false);
+  const members = await buildMemberDtos(db, session, memberRows);
+  const events = (await listEvents(db, gameId)).map(toScoreEventDto);
+  return buildHistoryDetail({
+    schemaVersion: HISTORY_SCHEMA_VERSION,
+    gameId: session.id,
+    roomNo: session.room_no,
+    gameName: session.name,
+    startedAt: isoRequired(session.started_at),
+    completionSeq: session.completion_seq,
+    finalRevision: session.revision,
+    endedAt: isoRequired(session.ended_at),
+    members,
+    events,
   });
-  if (detail.contentHash !== game.content_hash.trim()) {
-    throw new Error(`history contentHash mismatch for ${game.game_id}`);
-  }
-  return detail;
 }
 
-export async function loadHistoryDetail(db: Db, gameId: string): Promise<HistoryDetail | null> {
-  const gameRes = await db.query<HistoryGameRow>(
-    'SELECT * FROM desk.history_games WHERE game_id = $1',
-    [gameId],
+export async function buildMemberDtos(
+  db: Db,
+  session: SessionRow,
+  memberRows: SessionMemberScoredRow[],
+): Promise<MemberDto[]> {
+  const userIds = [
+    ...new Set(
+      memberRows
+        .map((row) => row.user_id)
+        .filter((userId): userId is string => userId !== null),
+    ),
+  ];
+  const roleMap = await rolesOf(db, userIds);
+  const adminIds = new Set(userIds.filter((userId) => roleMap.get(userId) === 'admin'));
+  return memberRows.map((row) =>
+    toMemberDto(row, session.master_id, adminIds),
   );
-  const game = gameRes.rows[0];
-  if (!game) return null;
-  const membersRes = await db.query<HistoryMemberRow>(
-    'SELECT * FROM desk.history_members WHERE game_id = $1',
-    [gameId],
-  );
-  const recordsRes = await db.query<HistoryRecordRow>(
-    'SELECT * FROM desk.history_records WHERE game_id = $1',
-    [gameId],
-  );
-  return historyDetailFromRows(game, membersRes.rows, recordsRes.rows);
 }
-
-export function completedPayloadOf(
-  detail: HistoryDetail,
-  myFinalScore: number,
-): HistoryCompletedPayload {
-  return {
-    gameId: detail.gameId,
-    completionSeq: detail.completionSeq,
-    roomNo: detail.roomNo,
-    gameName: detail.gameName,
-    endedAt: detail.endedAt,
-    finalRevision: detail.finalRevision,
-    participantCount: detail.participantCount,
-    recordCount: detail.recordCount,
-    contentHash: detail.contentHash,
-    myFinalScore,
-  };
-}
-
-export const HISTORY_DETAIL_SCHEMA_VERSION = HISTORY_SCHEMA_VERSION;

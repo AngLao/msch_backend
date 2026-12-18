@@ -1,6 +1,103 @@
 # 服务器后端更新记录
 
-本仓库为独立后端仓库 `msch_backend`；服务器部署、更新、备份与恢复、凭据轮换和故障排查以 [SERVER.md](SERVER.md) 为准。拆分前合并仓库时期的历史发布记录见 [docs/legacy-release-notes.md](docs/legacy-release-notes.md)。
+本仓库为独立后端仓库 `msch_backend`；服务器部署、更新、数据库初始化/重置、备份与恢复、凭据轮换和故障排查以 [SERVER.md](SERVER.md) 为准。拆分前合并仓库时期的历史发布记录已归档，不再随本仓库维护。
+
+## 2026-12-19 桌次中心破坏性重构：协议 v5 与单基线事件账本数据库
+
+本次发布提交：
+- 代码、测试与文档：`本次提交`（`refactor(core): 桌次中心重构与协议 v5`）。
+- 发布记录：本次发布记录提交（`docs(release): 记录桌次中心重构与协议 v5`）。
+
+### 内容与数据影响
+
+#### 破坏性数据模型与数据库重建
+
+- 数据库改为**单一基线 `db/schema.sql`**：删除 `migrations/` 顺序迁移链、`desk.schema_migrations` 与全部旧 `001`–`009` 迁移文件；Docker 镜像改为复制 `db/`，不再复制 `migrations/`。新增 `scripts/db.ts` 与 npm 脚本：`db:init`（仅允许空 `desk` schema，写 `desk.schema_meta`）、`db:reset`（必须显式 `--yes`，`DROP SCHEMA desk CASCADE` 后按基线重建）、`db:check`（比较 `schema_meta` 的版本与校验和），以及对应编译产物变体 `db:init:prod`、`db:reset:prod`、`db:check:prod`。当前基线 `schema_meta.version=1`、`checksum` 为 `db/schema.sql` 的 SHA-256。
+- 表结构改为「桌次（session）中心」：`sessions` 同时承载进行中牌桌（`status=1`）与已结束历史（`status=2`），历史直接复用同一份 `session_members` 与 `score_events` 事件账本，不再复制 `history_games/history_members/history_records`，不再生成或校验 `contentHash`，不再维护 `recordCount`/`records`。旧 `live_*`、`history_*` 表与 legacy 表均不再存在。
+- 新表：`rooms`（`room_no, label, enabled`，基线初始化 1/2/3 号桌大房/小房/四楼；业务按表读取与校验，不再写死 1–3）、`sessions`、`session_members`、`score_events`、`session_feed_events`、`session_visibility`、`session_stream_state`、`outbox_messages`（`session_id` 取代 `game_id`）、`user_voice_clips`、`admin_audit_log`、`schema_meta`；`users` 删除 `province/city/is_disable_recover`，并改用 `created_at/updated_at`。
+- 成员与账本语义：`session_members.id` 即对外 `memberId`，是成员唯一标识；`kind` 为 `player/onlooker/taiban/virtual`，`state` 为 `active/left/kicked`；台板/虚拟成员 `user_id=null`，不再依赖固定 `userId`。同一用户离桌后重入会新建成员行，旧行保留 `state='left'` 与旧分数；`/live/join` 复用活动成员、被踢者返回 `205`、否则新建成员行。`score_events` 只追加、不更新、不删除，成员分数由事件求和得到，不再存储 `total_score`、`sbs/sas/rbs/ras`、`is_refunded`；给分/退分均必填 `opId`，`(session_id, actor_user_id, op_id)` 与 `refund_of` 唯一，退分追加反向 `refund` 事件且原 give 事件不变；重复请求返回原结果并标记 `duplicate: true`。数据库触发器/外键继续拒绝修改已结束 session、已结束 session 的成员与事件、`score_events` 更新/删除/截断与 `session_feed_events` 变更。
+- **数据丢失边界**：v4→v5 不提供旧用户、进行中场次、历史或流水的搬运/导入脚本，v5 不读取旧 v4 表结构。生产升级必须先停机并完成可恢复的离机备份，再执行 `db:reset:prod -- --yes` 把 `desk` schema 重建为空 v5 基线；旧用户、场次、历史、成员、流水、可见性与旧管理员全部丢弃。自动备份卷只保留最近 3 份，升级后新备份会滚动覆盖旧备份，因此升级前必须把 v4 备份复制到服务器之外并验证可读取；如需回退 v4，只能同时恢复该旧备份并部署旧版代码。
+- 测试保护：集成测试/测试辅助代码启动前必须校验目标数据库名以 `_test` 结尾（默认 `moshang_test`），否则拒绝运行；测试每次 `DROP SCHEMA desk CASCADE` 后用 `db/schema.sql` 重建。`db:init` 仅允许空 `desk` schema；`db:reset` 没有 `--yes` 直接拒绝，不做交互确认；生产只允许在停机、备份并验证后执行 `db:reset:prod -- --yes`。
+
+#### 协议 v5、DTO 与接口变更
+
+- 持久连接协议升级为 `protocolVersion: 5`：WebSocket/TCP 的 `req`/`res`、`auth`/`authOk`、`ping`/`pong`、`close`、全部业务推送与 Outbox `live.gameEnded` 均使用 v5；旧 v4 帧在握手/认证/请求时先收到 `close` 帧（`4402`）再被关闭，token 无效仍为 `4401`。HTTP 回退 `/api/v1<path>` 与事件轮询 `/api/v1/events/poll` 保留，轮询返回的推送帧同样为 v5。
+- 删除接口与字段：删除 `/user/closeRecover`、`/live/getCurrent`；公开方法只剩 `/user/login`、`/user/register`；`/user/register` 只接收 `{nickname, code}`；`/user/updateUserInfo` 只接收 `{nickname}`，头像只由 `/user/uploadAvatar` 更新（返回 `{url}` 并清理旧头像）；用户对象固定为 `{_id, nickname, avatarUrl, role}`，不再有 `province/city/isDisableRecover`；管理台 `users` 只允许修改 `nickname`。其余业务路径保留，响应里的 `gameId` 仍表示 session id。
+- 统一 DTO：`MemberDto` 使用 `memberId`、`userId`（可空）、`kind`、`state`、`score`、`isMaster/isAdmin/isOnlooker/isVirtual/isTaiBan/isActive/isParticipant`、`joinedAt/leftAt`；`ScoreEventDto` 使用 `eventId`（十进制字符串）、`kind`、`fromMemberId`、`toMemberId`、`amount`、`refundOf`、`actorUserId`、`opId`、`createdAt`。`LiveSnapshot` 以 `members: MemberDto[]`、`events: ScoreEventDto[]`、`eventCount`、`taiBanHadEvent`、`canBeKickOutMemberIds` 替代旧 `records/recordsLength/isTaiBanHadRecord/canBeKickOutIds`；`isShowRevokeBtn` 仅当查看者为管理员、session 进行中且存在尚未被 refund 的 give 事件时为 `true`。`eventCount` 为 give+refund 事件总行数。
+- 给分/退分：`/live/giveScore` 入参改为 `{gameId, receiverMemberId, score, opId}`（旧 `receiverId` 移除，`opId` 必填）；`/live/refundScore` 入参改为 `{gameId, eventId, opId}`（旧 `recordId` 移除，`opId` 必填，`eventId` 为原 give 事件）。响应与 `live.scores` 推送共用 `{gameId, revision, cause, scores: [{memberId, score}], event, eventCount, taiBanHadEvent}`；响应额外含 `duplicate` 与 `isShowRevokeBtn`，推送不含这两个查看者字段。给分/退分响应体与推送使用同一份增量数据。
+- 其他 Live 入参：`/live/setOnlookers` 改为 `{gameId, toOnlookerMemberIds, toPlayerMemberIds}`（成员 `memberId` 数组，旧 `isOnlooker/notOnlooker` 移除）；`/live/kickMembers` 改为 `{gameId, memberIds}`（旧 `kickIdArr` 移除）；`/live/shiftMaster` 的 `newMasterId` 为活动真实管理员成员的用户 id；`/live/startRoom` 校验 `desk.rooms` 存在且启用，创建新 session 并带默认活动台板成员；`/live/endGame` 对既无真实用户成员行也无事件的 session 删除之并返回 `completionSeq: null`，否则只冻结 session、写个人 feed 事件与 Outbox，不复制历史。
+- 历史 schema 2：`HISTORY_SCHEMA_VERSION = 2`、`HISTORY_FEED_SCHEMA_VERSION = 2`。`HistoryDetail` 为 `{schemaVersion: 2, gameId, roomNo, gameName, startedAt, completionSeq, finalRevision, endedAt, participantCount, eventCount, members, events}`，不再含 `contentHash/recordCount/records`；`/history/getGame` 仅参与者（真实用户成员行，含 `left/kicked` 历史行）可读；`/history/sync` 的 `game_completed` payload 改为 `{gameId, completionSeq, roomNo, gameName, endedAt, finalRevision, participantCount, eventCount, myFinalScore}`，隐藏/恢复 payload 仍为 `{gameId, visible}`。`myFinalScore` 与 `userScore` 为该用户在 session 内所有参与者成员行分数之和；`participantCount` 为参与者成员行数（重入多行分别计数）。
+- 管理历史：`/admin/history/list` 列表项改为 `{gameId, completionSeq, roomNo, gameName, startedAt, endedAt, finalRevision, participantCount, eventCount, userScore, members}`，不含 `contentHash/recordCount`；`members` 为 `MemberDto[]`（全部成员行，含重入历史行）；管理员详情即 `HistoryDetail`；`userId/minScore/maxScore` 按该用户在该 session 所有参与者成员行分数之和筛选；`/admin/history/users` 的 `totalNum` 按有该用户参与者行的已完成 session 数（`DISTINCT session`）统计，`totalScore` 按参与者成员行分数之和统计。管理员身份仍以 `desk.users.openid` 定位、`role` 从数据库读取，撤销后立即生效。
+- 推送帧：`live.scores` 为 `{type, protocolVersion: 5, gameId, revision, cause, scores, event, eventCount, taiBanHadEvent, serverTime}`；`live.structureChanged`/`live.kicked` 为 `{type, protocolVersion: 5, gameId, revision, serverTime}`；`live.gameEnded` 为 `{type, protocolVersion: 5, gameId, revision, completionSeq, serverTime}`。`live.gameEnded` 只触发历史同步，`live.kicked` 要求被踢者离开房间，结构变化仅推送刷新信号。
+- 语音接口路径与 `{gameId, dialect}` / `{gameId, userId, dialect}` 不变，访问检查改查新表，`/voice/getRoomVoices` 只返回当前在座可计分普通成员（活动 `player`）的 `userId/nameHash/available`，`/voice/getClip` 返回仍按 `userId`。
+
+#### 前端必须同步发布
+
+- 本次是后端协议与业务契约的破坏性升级：旧 v4 小程序在 v5 后端上会收到 `close 4402`，无法继续使用；必须与前端 v5 同窗口切换。上线顺序为：服务器停机备份 → 执行 v5 数据库重建 → 启动 v5 API → 立即发布并验证 v5 小程序。旧版前端不需要也不能单独连接 v5 后端。
+- 前端改造报告见 [docs/frontend-v5-migration-report.md](docs/frontend-v5-migration-report.md)，至少覆盖：协议版本 5，本地缓存/离线格式版本建议由 `1` 升到 `2`（按用户与格式版本隔离、持久缓存、`invalid`/epoch/`pendingOps`、缓存失效与刷新、冷启动/前台/重连/各推送/轮询 `reset`/登录登出）；`records→events`、`totalScore/finalScore→score`、`contentHash/recordCount` 移除、历史 schema 2、推送帧字段；成员以 `memberId` 标识（同一用户在同一场次可能因离桌重入拥有多个成员行，旧行保留）、台板/虚拟成员 `userId` 为 `null`；给分/退分必填 `opId` 且退分传 `eventId`；头像只能通过 `/user/uploadAvatar` 更新；`/live/getCurrent` 改 `/live/getMyRooms`，不依赖 `adminIds`/`isMaster` 等前端自算；乐观更新必须按 `revision` 单调合并并以服务端绝对 `scores` 校准；多设备与重连后的收敛策略；迁移步骤与回归测试清单。
+- 前端仓库 `msch_frontend` 独立发布，本次后端改动不修改前端仓库；前端仓库的 `docs/backend-api.md` 由前端仓库自己的会话同步更新。注意 `/user/login` 响应仍为 `{jwttoken, memberId}`，其中 `memberId` 是历史字段名、值等于用户 `_id`（账号 id），不是场次成员 `MemberDto.memberId`；场次成员身份以 `/live/join` 或快照/历史中的 `memberId` 为准。
+
+### 推送与服务器更新命令（维护者手动执行）
+
+本次为破坏性升级，`db:reset:prod -- --yes` 会清空全部旧数据；**未完成可恢复离机备份与验证前不得执行**。更完整的首次部署、回滚与恢复说明见 [SERVER.md](SERVER.md) 第 4、5 节。
+
+```bash
+# 本地：推送（本次提交不自动推送）
+git push origin main
+
+# 服务器：拉取并构建 v5 镜像（此时不要启动新 api）
+cd /home/anglao/msch_backend
+git status --short
+git pull --ff-only origin main
+chmod 600 .env
+docker compose build api
+# 已启用管理台 profile 时取消下面两行注释：
+# docker compose --profile admin build
+# docker compose --profile admin up -d
+
+# 停机并做可恢复的离机备份（必须在服务器之外保留并验证副本）
+docker compose stop api caddy backup
+install -d -m 700 /home/anglao/msch-backups
+backup="/home/anglao/msch-backups/moshang-pre-v5-$(date -u +%Y%m%dT%H%M%SZ).dump"
+docker compose exec -T db pg_dump -U moshang -d moshang -Fc > "$backup"
+docker compose exec -T db pg_restore --list < "$backup" > /dev/null
+ls -lh "$backup"
+# 将 "$backup" 复制到另一台机器/对象存储并确认可读取；仅留在本机不算可恢复备份
+# 如还需保留升级前自动备份卷内容，先按 SERVER.md 5.1 复制到宿主机目录再离机保存
+
+# 用新镜像重建空 v5 数据库并校验（破坏性；没有 --yes 直接拒绝；不会自动备份）
+docker compose run --rm --no-deps api npm run db:reset:prod -- --yes
+docker compose run --rm --no-deps api npm run db:check:prod
+
+# 启动并验证
+docker compose up -d
+docker compose ps
+docker compose logs --tail=100 api backup
+curl -fsS https://anglaoworkshop.xyz/healthz
+
+# 新库没有管理员：管理员微信注册后按 openid 授权
+docker compose exec api npm run admin -- grant '<openid>'
+```
+
+- 首次部署（空 `pgdata` 数据卷）不使用 `db:reset:prod`，改为 `docker compose run --rm --no-deps api npm run db:init:prod`，再执行 `db:check:prod` 和 `docker compose up -d`。
+- 本次无新增必填环境变量、无 Caddyfile 必改项；构建镜像即可。未启用管理台 profile 时跳过管理台相关命令。API 重启后既有连接由客户端重连机制恢复；协议 v4 客户端会被 `4402` 拒绝，请在升级窗口立即发布并验证 v5 小程序。
+- 旧 v4 数据没有自动搬运：如需留档，保留升级前离机备份离线存放；v5 不可直接读取该备份。回退 v4 只能恢复升级前备份并部署旧版代码，恢复后写入的 v5 数据会丢失。
+- `db:reset`/`db:reset:prod` 没有 `--yes` 会直接拒绝，生产只允许停机、完成并验证离机备份后执行。不要手工修改 `desk.schema_meta`，也不要把旧 `migrate` 命令用于本次或后续部署。
+
+### 验证步骤与本次结果
+
+```bash
+npm run typecheck
+npm run build
+npm test          # 需要独立 PostgreSQL 17 测试库；目标库名必须 _test 结尾
+npm run smoke     # 需要独立测试环境与 WX_MOCK 配置
+npm run db:check  # 本地库基线校验；生产环境用 db:check:prod
+```
+
+- 已验证（开发机，随环境 Node `v24.22.3`；通过其自带的 `tsc`/`tsx` 直接执行等价命令，环境 PATH 中无 `node`/`npm` 命令）：`tsc --noEmit`（类型检查）与 `tsc -p tsconfig.json`（构建）均退出码 0。文档 `AGENTS.md`、`README.md`、`SERVER.md`、`RELEASE.md` 与 `docs/frontend-v5-migration-report.md` 已按 v5 契约更新并完成文档自检，清除了当前操作指南中的旧迁移链/v4 描述（历史发布记录除外）；文档自检不能替代真机验证。
+- 已验证（开发机，临时嵌入式 PostgreSQL 引擎 PGlite 0.6.3 通过 TCP `127.0.0.1:55432` 提供，仅用于本次验证，不是仓库依赖）：`db/schema.sql` 在新库可执行，`db:reset` 无 `--yes` 拒绝、`db:reset --yes` 重建、`db:check` 通过、`db:init` 可在无 schema 时初始化且非空 schema 拒绝；旧表/旧字段不存在；约束/触发器拒绝修改历史账本与已结束 session。集成测试共 `25` 项：排除 3 项需要真实并发事务阻塞语义的用例后，连同全部单元测试共 `83` 项，`80` 通过、`3` 项 Windows Unix Socket 平台用例跳过、`0` 失败；`并发结束只产生一条 completionSeq 与一组 feed/outbox…` 单独实跑通过；`eventSeq 由 session_stream_state 行锁…` 与 `getSnapshot 在单一 REPEATABLE READ…` 两项在 PGlite 单后端下阻塞连接池，**未在本次验证通过**。由 API（tsx 启动）+ PGlite 运行 `scripts/smoke.ts` 退出码 0，覆盖 TCP/WebSocket v5 帧与关闭码、鉴权、HTTP 回退/事件轮询、注册/登录/头像、房间/成员 `memberId`、给分退分与幂等、`live.scores/live.gameEnded` 推送、Outbox、历史 schema 2 同步与可见性、权限与踢人；管理台数据库直接经真实新 schema 验证了只允许改 `nickname`、版本冲突、审计及非白名单拒绝；可选管理台冒烟因未配置独立管理进程与 Unix Socket 跳过。
+- 未验证：真实 PostgreSQL 17 服务/Docker Compose 上的完整 `npm test`（尤其上述 2 项行锁/事务隔离并发用例）、`db:init:prod`/`db:reset:prod` 容器执行、`npm run smoke` 的管理台可选链路（API 指标 Unix Socket）、真实浏览器管理台、Compose 构建、生产备份/恢复与 v4→v5 切换演练、真实微信 `jscode2session`/官方小程序码、`msch_frontend` 实际编译与真机联调。**本次不得宣称已在真实 PostgreSQL 17 上通过完整 `npm test` 或真实三通道冒烟**；发布前必须在独立 PostgreSQL 17 测试库重跑完整 `npm test` 和独立测试环境冒烟，补记真实结果后再推送上线；如失败先修复。
+- 发布前补记要求：在独立 PostgreSQL 17 测试库执行 `npm test`（确认 `_test` 保护生效）、在独立测试环境执行 `npm run smoke`，并记录真实结果；如任一失败，不得推送或上线，修复后再补记。
 
 ## 2026-12-18 适配三通道（WebSocket / TCP / HTTP 回退）与事件轮询
 

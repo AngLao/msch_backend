@@ -1,176 +1,67 @@
 import type {
   HistoryDetail,
-  HistoryDetailMember,
-  HistoryDetailRecord,
+  MemberDto,
+  ScoreEventDto,
 } from '../types.js';
-import { canonicalJson, compareAscii, isCanonicalDecimal } from './canonical.js';
-import { sha256Hex } from './sha256.js';
+import { compareAscii, compareDecimal, isCanonicalDecimal } from './canonical.js';
 
-export const HISTORY_SCHEMA_VERSION = 1;
-export const HISTORY_FEED_SCHEMA_VERSION = 1;
-
-const SHA256_HEX_PATTERN = /^[a-f0-9]{64}$/;
+export const HISTORY_SCHEMA_VERSION = 2;
+export const HISTORY_FEED_SCHEMA_VERSION = 2;
 
 function isIsoTimestamp(value: string): boolean {
   const time = Date.parse(value);
   return Number.isFinite(time) && new Date(time).toISOString() === value;
 }
 
-export function normalizeHistoryMember(member: HistoryDetailMember): HistoryDetailMember {
+export function normalizeHistoryMember(member: MemberDto): MemberDto {
   return {
+    memberId: member.memberId,
     userId: member.userId,
     name: member.name,
     avatarUrl: member.avatarUrl,
     color: member.color,
-    finalScore: member.finalScore,
-    isParticipant: member.isParticipant,
+    kind: member.kind,
+    state: member.state,
+    score: member.score,
+    isMaster: member.isMaster,
+    isAdmin: member.isAdmin,
     isOnlooker: member.isOnlooker,
     isVirtual: member.isVirtual,
     isTaiBan: member.isTaiBan,
+    isActive: member.isActive,
+    isParticipant: member.isParticipant,
     joinedAt: member.joinedAt,
     leftAt: member.leftAt,
-    leftReason: member.leftReason,
   };
 }
 
-export function normalizeHistoryRecord(record: HistoryDetailRecord): HistoryDetailRecord {
-  return {
-    recordId: record.recordId,
-    senderId: record.senderId,
-    receiverId: record.receiverId,
-    score: record.score,
-    senderScoreBefore: record.senderScoreBefore,
-    senderScoreAfter: record.senderScoreAfter,
-    receiverScoreBefore: record.receiverScoreBefore,
-    receiverScoreAfter: record.receiverScoreAfter,
-    createdAt: record.createdAt,
-    isRefunded: record.isRefunded,
-    refundedAt: record.refundedAt,
-  };
-}
-
-export function sortHistoryMembers(members: HistoryDetailMember[]): HistoryDetailMember[] {
+export function sortHistoryMembers(members: MemberDto[]): MemberDto[] {
   return members
     .map(normalizeHistoryMember)
-    .sort((a, b) => compareAscii(a.userId, b.userId));
-}
-
-export function sortHistoryRecords(records: HistoryDetailRecord[]): HistoryDetailRecord[] {
-  return records
-    .map(normalizeHistoryRecord)
     .sort(
       (a, b) =>
-        compareAscii(a.createdAt, b.createdAt) || compareAscii(a.recordId, b.recordId),
+        compareAscii(a.joinedAt, b.joinedAt) || compareAscii(a.memberId, b.memberId),
     );
 }
 
-/** 固定字段集合；顺序由内容规范化决定，不依赖 JSON.stringify 的属性顺序。 */
-export function historyContentOf(
-  detail: Omit<HistoryDetail, 'contentHash'> | HistoryDetail,
-): Record<string, unknown> {
+export function normalizeHistoryEvent(event: ScoreEventDto): ScoreEventDto {
   return {
-    schemaVersion: detail.schemaVersion,
-    gameId: detail.gameId,
-    roomNo: detail.roomNo,
-    gameName: detail.gameName,
-    completionSeq: detail.completionSeq,
-    finalRevision: detail.finalRevision,
-    endedAt: detail.endedAt,
-    participantCount: detail.participantCount,
-    recordCount: detail.recordCount,
-    members: sortHistoryMembers(detail.members),
-    records: sortHistoryRecords(detail.records),
+    eventId: event.eventId,
+    kind: event.kind,
+    fromMemberId: event.fromMemberId,
+    toMemberId: event.toMemberId,
+    amount: event.amount,
+    refundOf: event.refundOf,
+    actorUserId: event.actorUserId,
+    opId: event.opId,
+    createdAt: event.createdAt,
   };
 }
 
-export function canonicalHistoryContent(
-  detail: Omit<HistoryDetail, 'contentHash'> | HistoryDetail,
-): string {
-  return canonicalJson(historyContentOf(detail));
-}
-
-export function hashHistoryContent(
-  detail: Omit<HistoryDetail, 'contentHash'> | HistoryDetail,
-): string {
-  return sha256Hex(canonicalHistoryContent(detail));
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-function validateMemberShape(value: unknown): string[] {
-  if (!isRecord(value)) return ['member is not an object'];
-  const issues: string[] = [];
-  const stringFields = ['userId', 'name', 'joinedAt'] as const;
-  for (const field of stringFields) {
-    if (typeof value[field] !== 'string') issues.push(`member.${field} must be string`);
-  }
-  for (const field of ['avatarUrl', 'color', 'leftAt', 'leftReason'] as const) {
-    const item = value[field];
-    if (item !== null && typeof item !== 'string') {
-      issues.push(`member.${field} must be string or null`);
-    }
-  }
-  if (typeof value.userId === 'string' && value.userId === '') {
-    issues.push('member.userId must not be empty');
-  }
-  if (typeof value.name === 'string' && value.name === '') {
-    issues.push('member.name must not be empty');
-  }
-  for (const field of ['isParticipant', 'isOnlooker', 'isVirtual', 'isTaiBan'] as const) {
-    if (typeof value[field] !== 'boolean') issues.push(`member.${field} must be boolean`);
-  }
-  if (!Number.isSafeInteger(value.finalScore)) {
-    issues.push('member.finalScore must be integer');
-  }
-  if (typeof value.joinedAt === 'string' && !isIsoTimestamp(value.joinedAt)) {
-    issues.push('member.joinedAt must be ISO timestamp');
-  }
-  if (typeof value.leftAt === 'string' && !isIsoTimestamp(value.leftAt)) {
-    issues.push('member.leftAt must be ISO timestamp');
-  }
-  if (value.leftAt === null && value.leftReason !== null) {
-    issues.push('member.leftReason must be null when leftAt is null');
-  }
-  return issues;
-}
-
-function validateRecordShape(value: unknown): string[] {
-  if (!isRecord(value)) return ['record is not an object'];
-  const issues: string[] = [];
-  for (const field of ['recordId', 'senderId', 'receiverId', 'createdAt'] as const) {
-    if (typeof value[field] !== 'string') issues.push(`record.${field} must be string`);
-  }
-  if (typeof value.recordId === 'string' && value.recordId === '') {
-    issues.push('record.recordId must not be empty');
-  }
-  for (const field of [
-    'score',
-    'senderScoreBefore',
-    'senderScoreAfter',
-    'receiverScoreBefore',
-    'receiverScoreAfter',
-  ] as const) {
-    if (!Number.isSafeInteger(value[field])) issues.push(`record.${field} must be integer`);
-  }
-  if (typeof value.score === 'number' && value.score <= 0) {
-    issues.push('record.score must be positive');
-  }
-  if (typeof value.isRefunded !== 'boolean') issues.push('record.isRefunded must be boolean');
-  if (value.refundedAt !== null && typeof value.refundedAt !== 'string') {
-    issues.push('record.refundedAt must be string or null');
-  }
-  if (typeof value.refundedAt === 'string' && !isIsoTimestamp(value.refundedAt)) {
-    issues.push('record.refundedAt must be ISO timestamp');
-  }
-  if (value.isRefunded !== (value.refundedAt !== null)) {
-    issues.push('record refund state does not match refundedAt');
-  }
-  if (typeof value.createdAt === 'string' && !isIsoTimestamp(value.createdAt)) {
-    issues.push('record.createdAt must be ISO timestamp');
-  }
-  return issues;
+export function sortHistoryEvents(events: ScoreEventDto[]): ScoreEventDto[] {
+  return events
+    .map(normalizeHistoryEvent)
+    .sort((a, b) => compareDecimal(a.eventId, b.eventId));
 }
 
 export function validateHistoryDetail(detail: HistoryDetail): string[] {
@@ -179,88 +70,208 @@ export function validateHistoryDetail(detail: HistoryDetail): string[] {
     issues.push('unsupported schemaVersion');
   }
   if (typeof detail.gameId !== 'string' || detail.gameId === '') issues.push('invalid gameId');
-  if (!Number.isInteger(detail.roomNo) || detail.roomNo < 1 || detail.roomNo > 3) {
-    issues.push('invalid roomNo');
-  }
+  if (!Number.isInteger(detail.roomNo) || detail.roomNo <= 0) issues.push('invalid roomNo');
   if (typeof detail.gameName !== 'string' || detail.gameName === '') {
     issues.push('invalid gameName');
   }
+  if (!isIsoTimestamp(detail.startedAt)) issues.push('invalid startedAt');
+  if (!isIsoTimestamp(detail.endedAt)) issues.push('invalid endedAt');
   if (!isCanonicalDecimal(detail.completionSeq) || detail.completionSeq === '0') {
     issues.push('invalid completionSeq');
   }
   if (!isCanonicalDecimal(detail.finalRevision) || detail.finalRevision === '0') {
     issues.push('invalid finalRevision');
   }
-  if (!isIsoTimestamp(detail.endedAt)) issues.push('invalid endedAt');
   if (!Number.isSafeInteger(detail.participantCount) || detail.participantCount < 0) {
     issues.push('invalid participantCount');
   }
-  if (!Number.isSafeInteger(detail.recordCount) || detail.recordCount < 0) {
-    issues.push('invalid recordCount');
+  if (!Number.isSafeInteger(detail.eventCount) || detail.eventCount < 0) {
+    issues.push('invalid eventCount');
   }
   if (!Array.isArray(detail.members)) issues.push('members must be array');
-  if (!Array.isArray(detail.records)) issues.push('records must be array');
+  if (!Array.isArray(detail.events)) issues.push('events must be array');
   if (issues.length > 0) return issues;
 
   const memberIds = new Set<string>();
   for (const member of detail.members) {
     for (const issue of validateMemberShape(member)) issues.push(issue);
-    if (memberIds.has(member.userId)) issues.push(`duplicate member ${member.userId}`);
-    memberIds.add(member.userId);
+    if (memberIds.has(member.memberId)) issues.push(`duplicate member ${member.memberId}`);
+    memberIds.add(member.memberId);
   }
   if (detail.participantCount !== detail.members.filter((m) => m.isParticipant).length) {
     issues.push('participantCount mismatch');
   }
   const sortedMembers = sortHistoryMembers(detail.members);
   for (let i = 0; i < detail.members.length; i += 1) {
-    if (detail.members[i]?.userId !== sortedMembers[i]?.userId) {
-      issues.push('members are not sorted by userId');
+    if (detail.members[i]?.memberId !== sortedMembers[i]?.memberId) {
+      issues.push('members are not sorted by joinedAt and memberId');
       break;
     }
   }
 
-  const recordIds = new Set<string>();
-  for (const record of detail.records) {
-    for (const issue of validateRecordShape(record)) issues.push(issue);
-    if (recordIds.has(record.recordId)) issues.push(`duplicate record ${record.recordId}`);
-    recordIds.add(record.recordId);
-    if (!memberIds.has(record.senderId)) issues.push(`missing sender ${record.senderId}`);
-    if (!memberIds.has(record.receiverId)) issues.push(`missing receiver ${record.receiverId}`);
+  const eventIds = new Set<string>();
+  const refundedGiveIds = new Set<string>();
+  for (const event of detail.events) {
+    for (const issue of validateEventShape(event)) issues.push(issue);
+    if (eventIds.has(event.eventId)) issues.push(`duplicate event ${event.eventId}`);
+    eventIds.add(event.eventId);
+    if (!memberIds.has(event.fromMemberId)) {
+      issues.push(`missing from member ${event.fromMemberId}`);
+    }
+    if (!memberIds.has(event.toMemberId)) {
+      issues.push(`missing to member ${event.toMemberId}`);
+    }
   }
-  if (detail.recordCount !== detail.records.length) {
-    issues.push('recordCount mismatch');
+  if (detail.eventCount !== detail.events.length) {
+    issues.push('eventCount mismatch');
   }
-  const sortedRecords = sortHistoryRecords(detail.records);
-  for (let i = 0; i < detail.records.length; i += 1) {
-    if (
-      detail.records[i]?.recordId !== sortedRecords[i]?.recordId ||
-      detail.records[i]?.createdAt !== sortedRecords[i]?.createdAt
-    ) {
-      issues.push('records are not sorted by createdAt and recordId');
+  const sortedEvents = sortHistoryEvents(detail.events);
+  for (let i = 0; i < detail.events.length; i += 1) {
+    if (detail.events[i]?.eventId !== sortedEvents[i]?.eventId) {
+      issues.push('events are not sorted by eventId');
       break;
+    }
+  }
+
+  const byId = new Map(detail.events.map((event) => [event.eventId, event]));
+  for (const event of detail.events) {
+    if (event.kind !== 'refund' || event.refundOf === null) continue;
+    const original = byId.get(event.refundOf);
+    if (!original) {
+      issues.push(`refund target missing ${event.refundOf}`);
+      continue;
+    }
+    if (original.kind !== 'give') issues.push(`refund target is not give ${event.refundOf}`);
+    if (refundedGiveIds.has(event.refundOf)) {
+      issues.push(`duplicate refund for ${event.refundOf}`);
+    }
+    refundedGiveIds.add(event.refundOf);
+    if (original.amount !== event.amount) {
+      issues.push(`refund amount mismatch ${event.refundOf}`);
+    }
+    if (
+      original.fromMemberId !== event.toMemberId ||
+      original.toMemberId !== event.fromMemberId
+    ) {
+      issues.push(`refund direction mismatch ${event.refundOf}`);
     }
   }
 
   const ledger = new Map<string, number>();
   for (const id of memberIds) ledger.set(id, 0);
-  for (const record of detail.records) {
-    if (record.isRefunded) continue;
-    ledger.set(record.senderId, (ledger.get(record.senderId) ?? 0) - record.score);
-    ledger.set(record.receiverId, (ledger.get(record.receiverId) ?? 0) + record.score);
+  for (const event of detail.events) {
+    ledger.set(event.fromMemberId, (ledger.get(event.fromMemberId) ?? 0) - event.amount);
+    ledger.set(event.toMemberId, (ledger.get(event.toMemberId) ?? 0) + event.amount);
   }
   let total = 0;
   for (const member of detail.members) {
-    if ((ledger.get(member.userId) ?? 0) !== member.finalScore) {
-      issues.push(`ledger mismatch for member ${member.userId}`);
+    if ((ledger.get(member.memberId) ?? 0) !== member.score) {
+      issues.push(`ledger mismatch for member ${member.memberId}`);
     }
-    total += member.finalScore;
+    total += member.score;
   }
   if (total !== 0) issues.push('final score sum is not zero');
 
-  if (!SHA256_HEX_PATTERN.test(detail.contentHash)) {
-    issues.push('invalid contentHash');
-  } else if (hashHistoryContent(detail) !== detail.contentHash) {
-    issues.push('contentHash mismatch');
+  return issues;
+}
+
+function validateMemberShape(member: MemberDto): string[] {
+  const issues: string[] = [];
+  for (const field of ['memberId', 'name', 'joinedAt'] as const) {
+    if (typeof member[field] !== 'string' || member[field] === '') {
+      issues.push(`member.${field} must be non-empty string`);
+    }
+  }
+  for (const field of ['userId', 'avatarUrl', 'color', 'leftAt'] as const) {
+    const item = member[field];
+    if (item !== null && typeof item !== 'string') {
+      issues.push(`member.${field} must be string or null`);
+    }
+  }
+  if (!['player', 'onlooker', 'taiban', 'virtual'].includes(member.kind)) {
+    issues.push('member.kind invalid');
+  }
+  if (!['active', 'left', 'kicked'].includes(member.state)) {
+    issues.push('member.state invalid');
+  }
+  if (typeof member.joinedAt === 'string' && !isIsoTimestamp(member.joinedAt)) {
+    issues.push('member.joinedAt must be ISO timestamp');
+  }
+  if (typeof member.leftAt === 'string' && !isIsoTimestamp(member.leftAt)) {
+    issues.push('member.leftAt must be ISO timestamp');
+  }
+  if ((member.state === 'active') !== (member.leftAt === null)) {
+    issues.push('member leftAt does not match state');
+  }
+  if (!Number.isSafeInteger(member.score)) issues.push('member.score must be integer');
+  for (const field of [
+    'isMaster',
+    'isAdmin',
+    'isOnlooker',
+    'isVirtual',
+    'isTaiBan',
+    'isActive',
+    'isParticipant',
+  ] as const) {
+    if (typeof member[field] !== 'boolean') issues.push(`member.${field} must be boolean`);
+  }
+  if (member.isOnlooker !== (member.kind === 'onlooker')) {
+    issues.push('member.isOnlooker does not match kind');
+  }
+  if (member.isVirtual !== (member.kind === 'virtual')) {
+    issues.push('member.isVirtual does not match kind');
+  }
+  if (member.isTaiBan !== (member.kind === 'taiban')) {
+    issues.push('member.isTaiBan does not match kind');
+  }
+  if (member.isActive !== (member.state === 'active')) {
+    issues.push('member.isActive does not match state');
+  }
+  const realUser = member.kind === 'player' || member.kind === 'onlooker';
+  if (member.userId !== null && !realUser) {
+    issues.push('special member must not have userId');
+  }
+  if (realUser && member.userId === null) {
+    issues.push('real member must have userId');
+  }
+  if (member.isParticipant !== (realUser && member.userId !== null)) {
+    issues.push('member.isParticipant does not match kind/user');
+  }
+  return issues;
+}
+
+function validateEventShape(event: ScoreEventDto): string[] {
+  const issues: string[] = [];
+  if (!isCanonicalDecimal(event.eventId) || event.eventId === '0') {
+    issues.push('invalid eventId');
+  }
+  if (event.kind !== 'give' && event.kind !== 'refund') issues.push('invalid event kind');
+  if (typeof event.fromMemberId !== 'string' || event.fromMemberId === '') {
+    issues.push('event.fromMemberId invalid');
+  }
+  if (typeof event.toMemberId !== 'string' || event.toMemberId === '') {
+    issues.push('event.toMemberId invalid');
+  }
+  if (event.fromMemberId === event.toMemberId) {
+    issues.push('event from and to member must differ');
+  }
+  if (!Number.isSafeInteger(event.amount) || event.amount <= 0) {
+    issues.push('event.amount must be positive integer');
+  }
+  if (event.refundOf !== null && !isCanonicalDecimal(event.refundOf)) {
+    issues.push('event.refundOf invalid');
+  }
+  if ((event.kind === 'refund') !== (event.refundOf !== null)) {
+    issues.push('event refund state does not match kind');
+  }
+  if (typeof event.actorUserId !== 'string' || event.actorUserId === '') {
+    issues.push('event.actorUserId invalid');
+  }
+  if (typeof event.opId !== 'string' || event.opId === '') {
+    issues.push('event.opId invalid');
+  }
+  if (typeof event.createdAt !== 'string' || !isIsoTimestamp(event.createdAt)) {
+    issues.push('event.createdAt invalid');
   }
   return issues;
 }

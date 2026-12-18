@@ -1031,23 +1031,6 @@ function openEdit(table, row, result) {
     input.dataset.field = field;
     input.maxLength = field === 'nickname' ? 32 : 64;
     wrapper.append(input);
-    if (field !== 'nickname') {
-      const nullLabel = document.createElement('span');
-      nullLabel.className = 'null-toggle';
-      const checkbox = document.createElement('input');
-      checkbox.type = 'checkbox';
-      checkbox.dataset.nullField = field;
-      checkbox.checked = original === null;
-      checkbox.addEventListener('change', () => {
-        input.disabled = checkbox.checked;
-        if (checkbox.checked) input.value = '';
-      });
-      input.disabled = checkbox.checked;
-      const text = document.createElement('span');
-      text.textContent = '设为 NULL';
-      nullLabel.append(checkbox, text);
-      wrapper.append(nullLabel);
-    }
     container.append(wrapper);
   }
   showError('edit-error', '');
@@ -1068,17 +1051,9 @@ async function saveEdit() {
   const changes = {};
   for (const field of context.fields) {
     const input = $('edit-fields').querySelector(`input[data-field="${field}"]`);
-    const nullToggle = $('edit-fields').querySelector(`input[data-null-field="${field}"]`);
     if (!input) continue;
     const original = context.row.values[field];
-    let desired;
-    if (nullToggle) {
-      if (nullToggle.checked) desired = null;
-      else desired = input.value === '' ? null : input.value;
-    } else {
-      desired = input.value;
-    }
-    if (desired !== original) changes[field] = desired;
+    if (input.value !== original) changes[field] = input.value;
   }
   if (Object.keys(changes).length === 0) {
     showError('edit-error', '没有字段发生变化');

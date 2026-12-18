@@ -88,15 +88,9 @@ register('/user/uploadAvatar', { schema: uploadAvatarSchema }, ({ userId, data }
   userService.uploadAvatar(userId, data.data),
 );
 register('/user/logOff', { schema: emptySchema }, ({ userId }) => userService.logOff(userId));
-register('/user/closeRecover', { auth: false, schema: emptySchema }, () =>
-  userService.closeRecover(),
-);
 
 register('/live/getSnapshot', { schema: liveGameSchema }, ({ userId, data }) =>
   liveQueryService.getSnapshot(userId, data.gameId),
-);
-register('/live/getCurrent', { schema: emptySchema }, ({ userId }) =>
-  liveQueryService.getCurrentGame(userId),
 );
 register('/live/getMyRooms', { schema: emptySchema }, ({ userId }) =>
   liveQueryService.getMyRooms(userId),
@@ -126,10 +120,15 @@ register('/live/shiftMaster', { schema: shiftMasterSchema }, ({ userId, data }) 
   liveManageService.shiftMaster(userId, data.gameId, data.newMasterId),
 );
 register('/live/setOnlookers', { schema: setOnlookerSchema }, ({ userId, data }) =>
-  liveManageService.setOnlookers(userId, data.gameId, data.isOnlooker, data.notOnlooker),
+  liveManageService.setOnlookers(
+    userId,
+    data.gameId,
+    data.toOnlookerMemberIds,
+    data.toPlayerMemberIds,
+  ),
 );
 register('/live/kickMembers', { schema: kickOutMembersSchema }, ({ userId, data }) =>
-  liveManageService.kickMembers(userId, data.gameId, data.kickIdArr),
+  liveManageService.kickMembers(userId, data.gameId, data.memberIds),
 );
 register('/live/addTaiBan', { schema: liveGameSchema }, ({ userId, data }) =>
   liveManageService.addTaiBan(userId, data.gameId),
@@ -207,9 +206,13 @@ export async function dispatchRpc(input: {
       return { code: error.code, msg: error.message, data: null };
     }
     if (error instanceof ZodError) {
+      const issue = error.issues[0];
       return {
         code: CODE_BUSINESS,
-        msg: error.issues[0]?.message ?? '参数错误',
+        msg:
+          issue?.code === 'unrecognized_keys'
+            ? '参数包含不支持的字段'
+            : issue?.message ?? '参数错误',
         data: null,
       };
     }

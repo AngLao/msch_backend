@@ -1,56 +1,56 @@
 import type pg from 'pg';
 import type { Db } from '../db.js';
 import { BizError, CODE_GONE } from '../errors.js';
-import { TAIBAN_ID } from '../ids.js';
 import type {
-  LiveGameRow,
-  LiveMemberDto,
-  LiveMemberRow,
-  LiveRecordDto,
-  LiveRecordRow,
   LiveScoreEntry,
   LiveSnapshot,
+  MemberDto,
+  ScoreEventDto,
+  ScoreEventRow,
+  SessionMemberScoredRow,
+  SessionMemberRow,
+  SessionRow,
 } from '../types.js';
 import { colorFor, getUserRow, iso, isoRequired, rolesOf } from './common.js';
 
-export interface LiveRecordStats {
-  recordsLength: number;
-  taiBanHadRecord: boolean;
-  hasUnrefunded: boolean;
+export interface EventStats {
+  eventCount: number;
+  taiBanHadEvent: boolean;
+  hasUnrefundedGive: boolean;
 }
 
-export function requireLiveGame(game: LiveGameRow | null): LiveGameRow {
-  if (!game) throw new BizError(CODE_GONE, '对局不存在或已结束');
-  return game;
+export function requireSession(session: SessionRow | null): SessionRow {
+  if (!session) throw new BizError(CODE_GONE, '对局不存在或已结束');
+  return session;
 }
 
-export function requireRunningLiveGame(game: LiveGameRow | null): LiveGameRow {
-  const found = requireLiveGame(game);
+export function requireRunningSession(session: SessionRow | null): SessionRow {
+  const found = requireSession(session);
   if (found.status !== 1) throw new BizError(CODE_GONE, '对局已结束');
   return found;
 }
 
-export async function lockLiveGame(
+export async function lockSession(
   client: pg.PoolClient,
   gameId: string,
-): Promise<LiveGameRow | null> {
-  const res = await client.query<LiveGameRow>(
-    'SELECT * FROM desk.live_games WHERE id = $1 FOR UPDATE',
+): Promise<SessionRow | null> {
+  const res = await client.query<SessionRow>(
+    'SELECT * FROM desk.sessions WHERE id = $1 FOR UPDATE',
     [gameId],
   );
   return res.rows[0] ?? null;
 }
 
-export async function incrementLiveRevision(
+export async function incrementSessionRevision(
   client: pg.PoolClient,
   gameId: string,
 ): Promise<string> {
   const res = await client.query<{ revision: string }>(
-    'UPDATE desk.live_games SET revision = revision + 1 WHERE id = $1 RETURNING revision',
+    'UPDATE desk.sessions SET revision = revision + 1 WHERE id = $1 RETURNING revision',
     [gameId],
   );
   const revision = res.rows[0]?.revision;
-  if (!revision) throw new Error('live game revision update failed');
+  if (!revision) throw new Error('session revision update failed');
   return revision;
 }
 
@@ -61,201 +61,275 @@ export async function currentTimestamp(client: pg.PoolClient): Promise<Date> {
   return now;
 }
 
-export async function listLiveMembers(
+export async function listMembers(
   db: Db,
   gameId: string,
   activeOnly: boolean,
-): Promise<LiveMemberRow[]> {
-  const res = await db.query<LiveMemberRow>(
-    `SELECT * FROM desk.live_members
-     WHERE game_id = $1 ${activeOnly ? 'AND left_at IS NULL' : ''}
-     ORDER BY is_tai_ban DESC, joined_at ASC, user_id ASC`,
+): Promise<SessionMemberScoredRow[]> {
+  const res = await db.query<SessionMemberScoredRow>(
+    `SELECT m.*,
+            COALESCE((
+              SELECT sum(
+                CASE WHEN e.to_member_id = m.id THEN e.amount ELSE -e.amount END
+              )
+              FROM desk.score_events e
+              WHERE e.session_id = m.session_id
+                AND (e.to_member_id = m.id OR e.from_member_id = m.id)
+            ), 0)::text AS total_score
+     FROM desk.session_members m
+     WHERE m.session_id = $1 ${activeOnly ? "AND m.state = 'active'" : ''}
+     ORDER BY CASE WHEN m.kind = 'taiban' THEN 0 ELSE 1 END,
+              m.joined_at ASC, m.id ASC`,
     [gameId],
   );
   return res.rows;
 }
 
-export async function getLiveMembership(
+export async function getActiveMembershipByUser(
   db: Db,
   gameId: string,
   userId: string,
-): Promise<LiveMemberRow | null> {
-  const res = await db.query<LiveMemberRow>(
-    'SELECT * FROM desk.live_members WHERE game_id = $1 AND user_id = $2',
+): Promise<SessionMemberScoredRow | null> {
+  const rows = await listMembers(db, gameId, true);
+  return rows.find((row) => row.user_id === userId) ?? null;
+}
+
+export async function getMemberById(
+  db: Db,
+  gameId: string,
+  memberId: string,
+): Promise<SessionMemberScoredRow | null> {
+  const rows = await listMembers(db, gameId, false);
+  return rows.find((row) => row.id === memberId) ?? null;
+}
+
+export async function getAnyMembershipByUser(
+  db: Db,
+  gameId: string,
+  userId: string,
+): Promise<SessionMemberRow | null> {
+  const res = await db.query<SessionMemberRow>(
+    `SELECT * FROM desk.session_members
+     WHERE session_id = $1 AND user_id = $2
+     ORDER BY joined_at DESC, id DESC
+     LIMIT 1`,
     [gameId, userId],
   );
   return res.rows[0] ?? null;
 }
 
-export async function activeLiveScores(db: Db, gameId: string): Promise<LiveScoreEntry[]> {
-  const res = await db.query<{ user_id: string; total_score: number }>(
-    `SELECT user_id, total_score FROM desk.live_members
-     WHERE game_id = $1 AND left_at IS NULL
-     ORDER BY is_tai_ban DESC, joined_at ASC, user_id ASC`,
-    [gameId],
+export async function hasKickedMembershipByUser(
+  db: Db,
+  gameId: string,
+  userId: string,
+): Promise<boolean> {
+  const res = await db.query(
+    `SELECT 1 FROM desk.session_members
+     WHERE session_id = $1 AND user_id = $2 AND state = 'kicked'
+     LIMIT 1`,
+    [gameId, userId],
   );
-  return res.rows.map((row) => ({ userId: row.user_id, totalScore: Number(row.total_score) }));
+  return (res.rowCount ?? 0) > 0;
 }
 
-export async function liveRecordStats(db: Db, gameId: string): Promise<LiveRecordStats> {
+export async function listEvents(db: Db, gameId: string): Promise<ScoreEventRow[]> {
+  const res = await db.query<ScoreEventRow>(
+    `SELECT * FROM desk.score_events
+     WHERE session_id = $1
+     ORDER BY id ASC`,
+    [gameId],
+  );
+  return res.rows;
+}
+
+export async function activeScores(db: Db, gameId: string): Promise<LiveScoreEntry[]> {
+  const rows = await listMembers(db, gameId, true);
+  return rows.map((row) => ({ memberId: row.id, score: Number(row.total_score) }));
+}
+
+export async function eventStats(db: Db, gameId: string): Promise<EventStats> {
   const res = await db.query<{
-    records_length: string;
-    tai_ban_had_record: boolean;
-    has_unrefunded: boolean;
+    event_count: string;
+    tai_ban_had_event: boolean;
+    has_unrefunded_give: boolean;
   }>(
     `SELECT
-       count(*)::text AS records_length,
-       COALESCE(bool_or(sender_id = $2 OR receiver_id = $2), false) AS tai_ban_had_record,
-       COALESCE(bool_or(is_refunded = false), false) AS has_unrefunded
-     FROM desk.live_records
-     WHERE game_id = $1`,
-    [gameId, TAIBAN_ID],
+       (SELECT count(*)::text FROM desk.score_events WHERE session_id = $1) AS event_count,
+       EXISTS (
+         SELECT 1
+         FROM desk.score_events e
+         JOIN desk.session_members m
+           ON m.session_id = e.session_id
+          AND (m.id = e.from_member_id OR m.id = e.to_member_id)
+         WHERE e.session_id = $1 AND m.kind = 'taiban'
+       ) AS tai_ban_had_event,
+       EXISTS (
+         SELECT 1
+         FROM desk.score_events e
+         WHERE e.session_id = $1
+           AND e.kind = 'give'
+           AND NOT EXISTS (
+             SELECT 1 FROM desk.score_events r WHERE r.refund_of = e.id
+           )
+       ) AS has_unrefunded_give`,
+    [gameId],
   );
   const row = res.rows[0];
   return {
-    recordsLength: Number(row?.records_length ?? 0),
-    taiBanHadRecord: Boolean(row?.tai_ban_had_record),
-    hasUnrefunded: Boolean(row?.has_unrefunded),
+    eventCount: Number(row?.event_count ?? 0),
+    taiBanHadEvent: Boolean(row?.tai_ban_had_event),
+    hasUnrefundedGive: Boolean(row?.has_unrefunded_give),
   };
 }
 
 export async function countActiveMembers(db: Db, gameId: string): Promise<number> {
   const res = await db.query<{ count: string }>(
-    `SELECT count(*)::text AS count FROM desk.live_members
-     WHERE game_id = $1 AND left_at IS NULL AND is_tai_ban = false AND is_virtual = false`,
+    `SELECT count(*)::text AS count
+     FROM desk.session_members
+     WHERE session_id = $1
+       AND state = 'active'
+       AND kind IN ('player', 'onlooker')`,
     [gameId],
   );
   return Number(res.rows[0]?.count ?? 0);
 }
 
-export function toLiveMemberDto(
-  row: LiveMemberRow,
+export function toMemberDto(
+  row: SessionMemberScoredRow,
   masterId: string,
   adminIds: Set<string>,
-): LiveMemberDto {
+): MemberDto {
+  const isRealMember = row.kind === 'player' || row.kind === 'onlooker';
   return {
+    memberId: row.id,
     userId: row.user_id,
     name: row.name,
     avatarUrl: row.avatar_url,
-    color: row.color || (row.is_tai_ban ? '#B7791F' : colorFor(row.user_id)),
-    totalScore: Number(row.total_score),
-    isMaster: row.user_id === masterId && !row.is_tai_ban,
-    isAdmin: adminIds.has(row.user_id),
-    isOnlooker: row.is_onlooker,
-    isVirtual: row.is_virtual,
-    isTaiBan: row.is_tai_ban,
-    isActive: row.left_at === null,
+    color:
+      row.color ||
+      (row.kind === 'taiban' ? '#B7791F' : colorFor(row.user_id ?? row.id)),
+    kind: row.kind,
+    state: row.state,
+    score: Number(row.total_score),
+    isMaster: isRealMember && row.user_id === masterId,
+    isAdmin: isRealMember && row.user_id !== null && adminIds.has(row.user_id),
+    isOnlooker: row.kind === 'onlooker',
+    isVirtual: row.kind === 'virtual',
+    isTaiBan: row.kind === 'taiban',
+    isActive: row.state === 'active',
+    isParticipant: isRealMember && row.user_id !== null,
     joinedAt: isoRequired(row.joined_at),
     leftAt: iso(row.left_at),
-    leftReason: row.left_reason,
   };
 }
 
-export function toLiveRecordDto(row: LiveRecordRow): LiveRecordDto {
+export function toScoreEventDto(row: ScoreEventRow): ScoreEventDto {
   return {
-    recordId: row.id,
-    senderId: row.sender_id,
-    receiverId: row.receiver_id,
-    score: row.score,
-    senderScoreBefore: row.sbs,
-    senderScoreAfter: row.sas,
-    receiverScoreBefore: row.rbs,
-    receiverScoreAfter: row.ras,
+    eventId: row.id,
+    kind: row.kind,
+    fromMemberId: row.from_member_id,
+    toMemberId: row.to_member_id,
+    amount: Number(row.amount),
+    refundOf: row.refund_of,
+    actorUserId: row.actor_user_id,
+    opId: row.op_id,
     createdAt: isoRequired(row.created_at),
-    isRefunded: row.is_refunded,
-    refundedAt: iso(row.refunded_at),
   };
 }
 
-export async function kickableLiveMemberIds(
+export async function activeAdminUserIds(db: Db, members: SessionMemberRow[]): Promise<Set<string>> {
+  const userIds = members
+    .filter(
+      (member) =>
+        member.state === 'active' &&
+        member.user_id !== null &&
+        (member.kind === 'player' || member.kind === 'onlooker'),
+    )
+    .map((member) => member.user_id as string);
+  const roleMap = await rolesOf(db, userIds);
+  return new Set(userIds.filter((userId) => roleMap.get(userId) === 'admin'));
+}
+
+export async function kickableMemberIds(
   db: Db,
   gameId: string,
-  activeMembers: LiveMemberRow[],
+  activeMembers: SessionMemberScoredRow[],
   adminIds: Set<string>,
 ): Promise<string[]> {
   const candidates = activeMembers.filter(
     (member) =>
-      !member.is_tai_ban && !member.is_virtual && !adminIds.has(member.user_id),
+      member.state === 'active' &&
+      (member.kind === 'player' || member.kind === 'onlooker') &&
+      member.user_id !== null &&
+      !adminIds.has(member.user_id),
   );
   if (candidates.length === 0) return [];
-  const res = await db.query<{ sender_id: string; receiver_id: string }>(
-    'SELECT sender_id, receiver_id FROM desk.live_records WHERE game_id = $1',
+  const res = await db.query<{ member_id: string }>(
+    `SELECT DISTINCT member_id
+     FROM (
+       SELECT from_member_id AS member_id FROM desk.score_events WHERE session_id = $1
+       UNION
+       SELECT to_member_id AS member_id FROM desk.score_events WHERE session_id = $1
+     ) recorded`,
     [gameId],
   );
-  const recorded = new Set<string>();
-  for (const row of res.rows) {
-    recorded.add(row.sender_id);
-    recorded.add(row.receiver_id);
-  }
-  return candidates
-    .filter((member) => !recorded.has(member.user_id))
-    .map((member) => member.user_id);
+  const recorded = new Set(res.rows.map((row) => row.member_id));
+  return candidates.filter((member) => !recorded.has(member.id)).map((member) => member.id);
 }
 
 /**
- * 必须在同一个读事务（live/getSnapshot 使用 REPEATABLE READ READ ONLY）中调用，
- * 避免 revision、成员、流水来自不同 MVCC 快照。
+ * 必须在同一个读事务（getSnapshot/getMyRooms 使用 REPEATABLE READ READ ONLY）中调用，
+ * 避免 revision、成员、事件来自不同 MVCC 快照。
  */
 export async function buildLiveSnapshot(
   db: Db,
   gameId: string,
   viewerId: string,
 ): Promise<LiveSnapshot> {
-  const gameRes = await db.query<LiveGameRow>(
-    'SELECT * FROM desk.live_games WHERE id = $1',
+  const sessionRes = await db.query<SessionRow>(
+    'SELECT * FROM desk.sessions WHERE id = $1',
     [gameId],
   );
-  const game = requireLiveGame(gameRes.rows[0] ?? null);
+  const session = requireSession(sessionRes.rows[0] ?? null);
   const viewer = await getUserRow(db, viewerId);
   if (!viewer) throw new BizError(203, '请先完成注册');
-  const membership = await getLiveMembership(db, gameId, viewerId);
+  const activeMembership = await getActiveMembershipByUser(db, gameId, viewerId);
   if (viewer.role !== 'admin') {
-    if (!membership) throw new BizError(CODE_GONE, '对局不存在或无权访问');
-    if (game.status === 1 && membership.left_at !== null) {
-      throw new BizError(CODE_GONE, '你已不在该对局中');
+    if (!activeMembership) {
+      const any = await getAnyMembershipByUser(db, gameId, viewerId);
+      if (!any || session.status === 1) {
+        throw new BizError(CODE_GONE, '对局不存在或无权访问');
+      }
     }
   }
 
-  const members = await listLiveMembers(db, gameId, game.status === 1);
-  const roleMap = await rolesOf(db, [...members.map((m) => m.user_id), viewerId]);
-  const adminIds = new Set(
-    members
-      .filter(
-        (member) =>
-          !member.is_tai_ban && !member.is_virtual && roleMap.get(member.user_id) === 'admin',
-      )
-      .map((member) => member.user_id),
-  );
-  const canBeKickOutIds =
-    viewer.role === 'admin' && game.status === 1
-      ? await kickableLiveMemberIds(db, gameId, members, adminIds)
+  const members = await listMembers(db, gameId, session.status === 1);
+  const adminIds = await activeAdminUserIds(db, members);
+  const canKick =
+    viewer.role === 'admin' && session.status === 1
+      ? await kickableMemberIds(db, gameId, members, adminIds)
       : [];
-  const recordRes = await db.query<LiveRecordRow>(
-    `SELECT * FROM desk.live_records
-     WHERE game_id = $1
-     ORDER BY created_at ASC, id ASC`,
-    [gameId],
-  );
-  const records = recordRes.rows.map(toLiveRecordDto);
-  const stats = await liveRecordStats(db, gameId);
+  const eventRows = await listEvents(db, gameId);
+  const events = eventRows.map(toScoreEventDto);
+  const stats = await eventStats(db, gameId);
   const viewerIsAdmin = viewer.role === 'admin';
   return {
-    gameId: game.id,
-    roomNo: game.room_no,
-    status: game.status,
-    gameName: game.game_name,
-    masterId: game.master_id,
-    revision: game.revision,
-    createTime: isoRequired(game.create_time),
-    endTime: iso(game.end_time),
+    gameId: session.id,
+    roomNo: session.room_no,
+    status: session.status,
+    gameName: session.name,
+    masterId: session.master_id,
+    revision: session.revision,
+    createTime: isoRequired(session.started_at),
+    endTime: iso(session.ended_at),
     viewerRole: viewer.role,
-    isActiveMember: membership !== null && membership.left_at === null,
-    members: members.map((member) => toLiveMemberDto(member, game.master_id, adminIds)),
+    isActiveMember: activeMembership !== null,
+    members: members.map((member) => toMemberDto(member, session.master_id, adminIds)),
     adminIds: [...adminIds],
-    canBeKickOutIds,
-    records,
-    recordsLength: stats.recordsLength,
-    isTaiBanHadRecord: stats.taiBanHadRecord,
-    isShowRevokeBtn: viewerIsAdmin && game.status === 1 && stats.hasUnrefunded,
+    canBeKickOutMemberIds: canKick,
+    events,
+    eventCount: stats.eventCount,
+    taiBanHadEvent: stats.taiBanHadEvent,
+    isShowRevokeBtn: viewerIsAdmin && session.status === 1 && stats.hasUnrefundedGive,
   };
 }

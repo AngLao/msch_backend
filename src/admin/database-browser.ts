@@ -70,7 +70,7 @@ export interface AuditEntry {
 }
 
 const WRITABLE_FIELDS: Record<string, readonly string[]> = {
-  users: ['nickname', 'province', 'city'],
+  users: ['nickname'],
 };
 const MAX_FILTERS = 8;
 const MAX_VALUE_LENGTH = 1000;
@@ -400,35 +400,20 @@ export class DatabaseBrowser {
 
     const values: Array<{ column: string; value: unknown }> = [];
     for (const [field, rawValue] of entries) {
-      if (!allowed.has(field)) {
+      if (field !== 'nickname' || !allowed.has(field)) {
         throw new AdminHttpError(422, 'FIELD_NOT_WRITABLE', '该字段不允许修改');
       }
-      if (field === 'nickname') {
-        if (typeof rawValue !== 'string') {
-          throw new AdminHttpError(422, 'INVALID_VALUE', '昵称必须是文本');
-        }
-        try {
-          values.push({ column: field, value: requireNickname(rawValue) });
-        } catch (error) {
-          if (error instanceof BizError) {
-            throw new AdminHttpError(422, 'INVALID_VALUE', error.message);
-          }
-          throw error;
-        }
-        continue;
-      }
-      if (rawValue === null) {
-        values.push({ column: field, value: null });
-        continue;
-      }
       if (typeof rawValue !== 'string') {
-        throw new AdminHttpError(422, 'INVALID_VALUE', '地区必须是文本或空值');
+        throw new AdminHttpError(422, 'INVALID_VALUE', '昵称必须是文本');
       }
-      const trimmed = rawValue.trim();
-      if (Array.from(trimmed).length > 64) {
-        throw new AdminHttpError(422, 'INVALID_VALUE', '地区最多 64 个字');
+      try {
+        values.push({ column: field, value: requireNickname(rawValue) });
+      } catch (error) {
+        if (error instanceof BizError) {
+          throw new AdminHttpError(422, 'INVALID_VALUE', error.message);
+        }
+        throw error;
       }
-      values.push({ column: field, value: trimmed || null });
     }
 
     const params: unknown[] = [];
@@ -436,7 +421,7 @@ export class DatabaseBrowser {
       params.push(value);
       return `${quoteIdentifier(column)} = $${params.length}`;
     });
-    assignments.push('"update_time" = now()');
+    assignments.push('"updated_at" = now()');
     params.push(id);
     const idParam = `$${params.length}`;
     params.push(input.version);
@@ -449,7 +434,7 @@ export class DatabaseBrowser {
         `UPDATE "desk"."users"
          SET ${assignments.join(', ')}
          WHERE "id" = ${idParam} AND xmin = ${versionParam}::xid AND "deleted_at" IS NULL
-         RETURNING "id", "nickname", "province", "city", "update_time",
+         RETURNING "id", "nickname", "updated_at",
                    xmin::text AS "__admin_version"`,
         params,
       );
@@ -472,9 +457,7 @@ export class DatabaseBrowser {
         values: {
           id: String(row.id ?? ''),
           nickname: serializeValue(row.nickname),
-          province: serializeValue(row.province),
-          city: serializeValue(row.city),
-          update_time: serializeValue(row.update_time),
+          updated_at: serializeValue(row.updated_at),
         },
         version: String(row.__admin_version ?? '') || null,
       };

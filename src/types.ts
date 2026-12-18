@@ -1,113 +1,74 @@
 export type UserRole = 'user' | 'admin';
+export type SessionStatus = 1 | 2;
+export type MemberKind = 'player' | 'onlooker' | 'taiban' | 'virtual';
+export type MemberState = 'active' | 'left' | 'kicked';
+export type ScoreEventKind = 'give' | 'refund';
 
 export interface UserRow {
   id: string;
   openid: string;
   nickname: string;
   avatar_url: string | null;
-  province: string | null;
-  city: string | null;
   role: UserRole;
-  is_disable_recover: boolean;
   deleted_at: Date | null;
-  create_time: Date;
-  update_time: Date;
+  created_at: Date;
+  updated_at: Date;
 }
 
-export interface LiveGameRow {
+export interface RoomRow {
+  room_no: number;
+  label: string;
+  enabled: boolean;
+  created_at: Date;
+}
+
+export interface SessionRow {
   id: string;
   room_no: number;
-  status: number;
-  game_name: string;
+  status: SessionStatus;
+  name: string;
   master_id: string;
   revision: string;
   completion_seq: string | null;
-  create_time: Date;
-  end_time: Date | null;
+  started_at: Date;
+  ended_at: Date | null;
 }
 
-export interface LiveMemberRow {
-  game_id: string;
-  user_id: string;
-  name: string;
-  avatar_url: string | null;
-  color: string | null;
-  total_score: number;
-  is_onlooker: boolean;
-  is_virtual: boolean;
-  is_tai_ban: boolean;
-  joined_at: Date;
-  left_at: Date | null;
-  left_reason: string | null;
-}
-
-export interface LiveRecordRow {
+export interface SessionMemberRow {
   id: string;
-  game_id: string;
-  sender_id: string;
-  receiver_id: string;
-  score: number;
-  sbs: number;
-  sas: number;
-  rbs: number;
-  ras: number;
-  op_id: string | null;
-  is_refunded: boolean;
-  refunded_at: Date | null;
-  created_at: Date;
-}
-
-export interface HistoryGameRow {
-  game_id: string;
-  completion_seq: string;
-  room_no: number;
-  game_name: string;
-  master_id: string;
-  schema_version: number;
-  final_revision: string;
-  participant_count: number;
-  record_count: number;
-  ended_at: Date;
-  content_hash: string;
-  created_at: Date;
-}
-
-export interface HistoryMemberRow {
-  game_id: string;
-  user_id: string;
+  session_id: string;
+  user_id: string | null;
+  kind: MemberKind;
+  state: MemberState;
   name: string;
   avatar_url: string | null;
   color: string | null;
-  final_score: number;
-  is_participant: boolean;
-  is_onlooker: boolean;
-  is_virtual: boolean;
-  is_tai_ban: boolean;
   joined_at: Date;
   left_at: Date | null;
-  left_reason: string | null;
 }
 
-export interface HistoryRecordRow {
-  game_id: string;
-  record_id: string;
-  sender_id: string;
-  receiver_id: string;
-  score: number;
-  sbs: number;
-  sas: number;
-  rbs: number;
-  ras: number;
+export interface SessionMemberScoredRow extends SessionMemberRow {
+  total_score: string;
+}
+
+export interface ScoreEventRow {
+  id: string;
+  session_id: string;
+  kind: ScoreEventKind;
+  from_member_id: string;
+  to_member_id: string;
+  amount: number;
+  refund_of: string | null;
+  actor_user_id: string;
+  op_id: string;
   created_at: Date;
-  is_refunded: boolean;
-  refunded_at: Date | null;
 }
 
-export interface HistoryFeedEventRow {
+export interface SessionFeedEventRow {
   event_seq: string;
   user_id: string;
-  event_type: HistoryEventType;
-  game_id: string;
+  event_type: 'game_completed' | 'history_hidden' | 'history_restored';
+  session_id: string;
   schema_version: number;
   payload: unknown;
   dedupe_key: string;
@@ -120,7 +81,7 @@ export interface OutboxMessageRow {
   id: string;
   topic: string;
   recipient_user_id: string;
-  game_id: string;
+  session_id: string;
   completion_seq: string;
   dedupe_key: string;
   payload: unknown;
@@ -133,40 +94,41 @@ export interface OutboxMessageRow {
   created_at: Date;
 }
 
-export interface LiveMemberDto {
-  userId: string;
+export interface MemberDto {
+  memberId: string;
+  userId: string | null;
   name: string;
   avatarUrl: string | null;
-  color: string;
-  totalScore: number;
+  color: string | null;
+  kind: MemberKind;
+  state: MemberState;
+  score: number;
   isMaster: boolean;
   isAdmin: boolean;
   isOnlooker: boolean;
   isVirtual: boolean;
   isTaiBan: boolean;
   isActive: boolean;
+  isParticipant: boolean;
   joinedAt: string;
   leftAt: string | null;
-  leftReason: string | null;
 }
 
-export interface LiveRecordDto {
-  recordId: string;
-  senderId: string;
-  receiverId: string;
-  score: number;
-  senderScoreBefore: number;
-  senderScoreAfter: number;
-  receiverScoreBefore: number;
-  receiverScoreAfter: number;
+export interface ScoreEventDto {
+  eventId: string;
+  kind: ScoreEventKind;
+  fromMemberId: string;
+  toMemberId: string;
+  amount: number;
+  refundOf: string | null;
+  actorUserId: string;
+  opId: string;
   createdAt: string;
-  isRefunded: boolean;
-  refundedAt: string | null;
 }
 
 export interface LiveScoreEntry {
-  userId: string;
-  totalScore: number;
+  memberId: string;
+  score: number;
 }
 
 export interface LiveSnapshot {
@@ -180,45 +142,70 @@ export interface LiveSnapshot {
   endTime: string | null;
   viewerRole: UserRole;
   isActiveMember: boolean;
-  members: LiveMemberDto[];
+  members: MemberDto[];
   adminIds: string[];
-  canBeKickOutIds: string[];
-  records: LiveRecordDto[];
-  recordsLength: number;
-  isTaiBanHadRecord: boolean;
+  canBeKickOutMemberIds: string[];
+  events: ScoreEventDto[];
+  eventCount: number;
+  taiBanHadEvent: boolean;
   isShowRevokeBtn: boolean;
 }
 
-export type LiveScoreChange =
-  | { kind: 'give'; record: LiveRecordDto }
-  | {
-      kind: 'refund';
-      recordId: string;
-      refundedAt: string;
-      senderId: string;
-      receiverId: string;
-      score: number;
-    }
-  | { kind: 'none' };
-
-export interface LiveScoreResult {
+export interface LiveScoresPayload {
   gameId: string;
   revision: string;
-  cause: 'give' | 'refund';
+  cause: ScoreEventKind;
   scores: LiveScoreEntry[];
-  senderId: string;
-  receiverId: string;
-  score: number;
-  recordsLength: number;
-  isTaiBanHadRecord: boolean;
-  isShowRevokeBtn: boolean;
+  event: ScoreEventDto;
+  eventCount: number;
+  taiBanHadEvent: boolean;
+}
+
+export interface LiveScoreResult extends LiveScoresPayload {
   duplicate: boolean;
-  change: LiveScoreChange;
+  isShowRevokeBtn: boolean;
 }
 
 export interface LiveActionResult {
   gameId: string;
   revision: string;
+}
+
+export interface LiveJoinResult extends LiveActionResult {
+  roomNo: number;
+  status: number;
+  memberId: string;
+}
+
+export interface LiveEndResult extends LiveActionResult {
+  completionSeq: string | null;
+  endedAt: string;
+  alreadyEnded: boolean;
+}
+
+export interface LiveRoomSummary {
+  gameId: string;
+  roomNo: number;
+  gameName: string;
+  createTime: string;
+  memberCount: number;
+  eventCount: number;
+  revision: string;
+  members: MemberDto[];
+}
+
+export interface LiveRoom {
+  roomNo: number;
+  label: string;
+  active: LiveRoomSummary | null;
+}
+
+export interface LiveRoomsResult {
+  rooms: LiveRoom[];
+}
+
+export interface LiveMyRoomsResult {
+  rooms: LiveSnapshot[];
 }
 
 export interface UserVoiceClipRow {
@@ -244,94 +231,19 @@ export interface RoomVoicesResult {
   members: RoomVoiceMember[];
 }
 
-export interface LiveJoinResult extends LiveActionResult {
-  roomNo: number;
-  status: number;
-}
-
-export interface LiveEndResult extends LiveActionResult {
-  completionSeq: string | null;
-  endedAt: string;
-  alreadyEnded: boolean;
-}
-
-export interface LiveRoomMember {
-  userId: string;
-  name: string;
-  avatarUrl: string | null;
-  color: string | null;
-  totalScore: number;
-  isTaiBan: boolean;
-  isVirtual: boolean;
-}
-
-export interface LiveRoomSummary {
-  gameId: string;
-  roomNo: number;
-  gameName: string;
-  createTime: string;
-  memberCount: number;
-  recordsLength: number;
-  revision: string;
-  members: LiveRoomMember[];
-}
-
-export interface LiveRoom {
-  roomNo: number;
-  label: string;
-  active: LiveRoomSummary | null;
-}
-
-export interface LiveRoomsResult {
-  rooms: LiveRoom[];
-}
-
-export interface LiveMyRoomsResult {
-  rooms: LiveSnapshot[];
-}
-
-export interface HistoryDetailMember {
-  userId: string;
-  name: string;
-  avatarUrl: string | null;
-  color: string | null;
-  finalScore: number;
-  isParticipant: boolean;
-  isOnlooker: boolean;
-  isVirtual: boolean;
-  isTaiBan: boolean;
-  joinedAt: string;
-  leftAt: string | null;
-  leftReason: string | null;
-}
-
-export interface HistoryDetailRecord {
-  recordId: string;
-  senderId: string;
-  receiverId: string;
-  score: number;
-  senderScoreBefore: number;
-  senderScoreAfter: number;
-  receiverScoreBefore: number;
-  receiverScoreAfter: number;
-  createdAt: string;
-  isRefunded: boolean;
-  refundedAt: string | null;
-}
-
 export interface HistoryDetail {
   schemaVersion: number;
   gameId: string;
   roomNo: number;
   gameName: string;
+  startedAt: string;
   completionSeq: string;
   finalRevision: string;
   endedAt: string;
   participantCount: number;
-  recordCount: number;
-  members: HistoryDetailMember[];
-  records: HistoryDetailRecord[];
-  contentHash: string;
+  eventCount: number;
+  members: MemberDto[];
+  events: ScoreEventDto[];
 }
 
 export interface HistoryCompletedPayload {
@@ -342,8 +254,7 @@ export interface HistoryCompletedPayload {
   endedAt: string;
   finalRevision: string;
   participantCount: number;
-  recordCount: number;
-  contentHash: string;
+  eventCount: number;
   myFinalScore: number;
 }
 
@@ -388,17 +299,6 @@ export interface HistoryVisibilityResult {
   eventSeq: string | null;
 }
 
-export interface AdminHistoryMember {
-  userId: string;
-  name: string;
-  avatarUrl: string | null;
-  color: string | null;
-  finalScore: number;
-  isTaiBan: boolean;
-  isVirtual: boolean;
-  isOnlooker: boolean;
-}
-
 export interface AdminHistoryItem {
   gameId: string;
   completionSeq: string;
@@ -408,15 +308,12 @@ export interface AdminHistoryItem {
   endedAt: string;
   finalRevision: string;
   participantCount: number;
-  recordCount: number;
-  contentHash: string;
+  eventCount: number;
   userScore: number | null;
-  members: AdminHistoryMember[];
+  members: MemberDto[];
 }
 
-export interface AdminHistoryDetail extends HistoryDetail {
-  startedAt: string;
-}
+export type AdminHistoryDetail = HistoryDetail;
 
 export interface AdminHistoryListResult {
   items: AdminHistoryItem[];

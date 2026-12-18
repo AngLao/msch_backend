@@ -15,7 +15,7 @@ let port: number;
 
 async function expectCloseFrame(client: TcpFrameClient, code: number): Promise<void> {
   const frame = await client.next((item) => item.type === 'close');
-  assert.equal(frame.protocolVersion, 4);
+  assert.equal(frame.protocolVersion, 5);
   assert.equal(frame.code, code);
   assert.equal(typeof frame.serverTime, 'string');
   await client.waitForClose();
@@ -41,45 +41,45 @@ after(async () => {
   await realtime.close();
 });
 
-test('协议版本不匹配以 close 帧 4402 断开，无效 token 以 close 帧 4401 断开', async () => {
+test('协议版本不匹配（旧版本 4）以 close 帧 4402 断开，无效 token 以 close 帧 4401 断开', async () => {
   const mismatch = new TcpFrameClient(host, port);
   await mismatch.open();
-  mismatch.send({ type: 'auth', protocolVersion: 3, token: 'x' });
+  mismatch.send({ type: 'auth', protocolVersion: 4, token: 'x' });
   await expectCloseFrame(mismatch, 4402);
   mismatch.close();
 
   const badToken = new TcpFrameClient(host, port);
   await badToken.open();
-  badToken.send({ type: 'auth', protocolVersion: 4, token: 'bad' });
+  badToken.send({ type: 'auth', protocolVersion: 5, token: 'bad' });
   await expectCloseFrame(badToken, 4401);
   badToken.close();
 });
 
-test('未认证连接保持常驻，支持分片/粘包/CRLF/空行与业务码信封', async () => {
+test('未认证连接保持常驻，支持分片/粘包/CRLF/空行、业务码信封与已移除公开方法', async () => {
   const client = new TcpFrameClient(host, port);
   try {
     await client.open();
-    const ping = Buffer.from('{"type":"ping","protocolVersion":4}\n', 'utf8');
+    const ping = Buffer.from('{"type":"ping","protocolVersion":5}\n', 'utf8');
     client.sendRaw(ping.subarray(0, 7));
     client.sendRaw(ping.subarray(7, 19));
     client.sendRaw(ping.subarray(19));
     const pong = await client.next((frame) => frame.type === 'pong');
-    assert.equal(pong.protocolVersion, 4);
+    assert.equal(pong.protocolVersion, 5);
     assert.equal(typeof pong.serverTime, 'string');
 
     client.sendRaw(
       Buffer.from(
-        '\r\n{"type":"unknown","protocolVersion":4}\r\n\n' +
-          '{"type":"ping","protocolVersion":4}\r\n',
+        '\r\n{"type":"unknown","protocolVersion":5}\r\n\n' +
+          '{"type":"ping","protocolVersion":5}\r\n',
         'utf8',
       ),
     );
     const pong2 = await client.next((frame) => frame.type === 'pong');
-    assert.equal(pong2.protocolVersion, 4);
+    assert.equal(pong2.protocolVersion, 5);
 
     client.send({
       type: 'req',
-      protocolVersion: 4,
+      protocolVersion: 5,
       id: 'unauth-1',
       path: '/live/getRooms',
       data: {},
@@ -94,21 +94,23 @@ test('未认证连接保持常驻，支持分片/粘包/CRLF/空行与业务码�
 
     client.send({
       type: 'req',
-      protocolVersion: 4,
-      id: 'public-1',
+      protocolVersion: 5,
+      id: 'removed-1',
       path: '/user/closeRecover',
       data: {},
     });
-    const publicRes = await client.next(
-      (frame) => frame.type === 'res' && frame.id === 'public-1',
+    const removed = await client.next(
+      (frame) => frame.type === 'res' && frame.id === 'removed-1',
     );
-    assert.equal(publicRes.code, 201);
-    assert.equal(publicRes.msg, '当前版本不支持账号找回');
+    // 已移除的公开方法与未知方法行为一致：业务码 201「接口不存在」，且不关闭连接。
+    assert.equal(removed.code, 201);
+    assert.equal(removed.msg, '接口不存在');
+    assert.equal(removed.data, null);
     assert.equal(client.socket.destroyed, false);
 
     client.send({
       type: 'req',
-      protocolVersion: 4,
+      protocolVersion: 5,
       id: 'unknown-1',
       path: '/not/exists',
       data: {},
@@ -119,10 +121,11 @@ test('未认证连接保持常驻，支持分片/粘包/CRLF/空行与业务码�
     assert.equal(unknown.code, 201);
     assert.equal(unknown.msg, '接口不存在');
     assert.equal(unknown.data, null);
+    assert.equal(client.socket.destroyed, false);
 
     client.send({
       type: 'req',
-      protocolVersion: 4,
+      protocolVersion: 5,
       id: 'invalid-data-1',
       path: '/user/login',
       data: 'not-an-object',
@@ -135,7 +138,7 @@ test('未认证连接保持常驻，支持分片/粘包/CRLF/空行与业务码�
 
     client.send({
       type: 'req',
-      protocolVersion: 4,
+      protocolVersion: 5,
       id: 'invalid-schema-1',
       path: '/user/login',
       data: { code: '' },
@@ -149,14 +152,14 @@ test('未认证连接保持常驻，支持分片/粘包/CRLF/空行与业务码�
 
     client.send({
       type: 'req',
-      protocolVersion: 4,
+      protocolVersion: 5,
       id: 'duplicate-1',
       path: '/not/exists',
       data: {},
     });
     client.send({
       type: 'req',
-      protocolVersion: 4,
+      protocolVersion: 5,
       id: 'duplicate-1',
       path: '/not/exists',
       data: {},
@@ -181,18 +184,18 @@ test('auth 可在认证后再次发送刷新身份，重复失败认证以 close
   try {
     await client.open();
     const token1 = await auth.signToken('u1');
-    client.send({ type: 'auth', protocolVersion: 4, token: token1 });
+    client.send({ type: 'auth', protocolVersion: 5, token: token1 });
     const first = await client.next((frame) => frame.type === 'authOk');
     assert.equal(first.userId, 'u1');
-    assert.equal(first.protocolVersion, 4);
+    assert.equal(first.protocolVersion, 5);
 
     const token2 = await auth.signToken('u2');
-    client.send({ type: 'auth', protocolVersion: 4, token: token2 });
+    client.send({ type: 'auth', protocolVersion: 5, token: token2 });
     const second = await client.next((frame) => frame.type === 'authOk');
     assert.equal(second.userId, 'u2');
-    assert.equal(second.protocolVersion, 4);
+    assert.equal(second.protocolVersion, 5);
 
-    client.send({ type: 'auth', protocolVersion: 4, token: 'bad' });
+    client.send({ type: 'auth', protocolVersion: 5, token: 'bad' });
     await expectCloseFrame(client, 4401);
   } finally {
     client.close();
@@ -207,9 +210,9 @@ test('业务 TCP 统计当前在线用户、当前连接传输量与进程累计
   let second: TcpFrameClient | null = null;
   try {
     await first.open();
-    first.send({ type: 'ping', protocolVersion: 4 });
+    first.send({ type: 'ping', protocolVersion: 5 });
     await first.next((frame) => frame.type === 'pong');
-    first.send({ type: 'auth', protocolVersion: 4, token });
+    first.send({ type: 'auth', protocolVersion: 5, token });
     await first.next((frame) => frame.type === 'authOk');
 
     let snapshot = realtime.trafficStats();
@@ -231,7 +234,7 @@ test('业务 TCP 统计当前在线用户、当前连接传输量与进程累计
 
     second = new TcpFrameClient(host, port);
     await second.open();
-    second.send({ type: 'auth', protocolVersion: 4, token });
+    second.send({ type: 'auth', protocolVersion: 5, token });
     await second.next((frame) => frame.type === 'authOk');
     snapshot = realtime.trafficStats();
     const both = snapshot.onlineUsers.find((user) => user.userId === userId);
@@ -272,17 +275,17 @@ test('连接日志记录连接、认证、请求被拒与断开且不泄露 toke
     await client.open();
     client.send({
       type: 'req',
-      protocolVersion: 4,
+      protocolVersion: 5,
       id: 'log-unauth',
       path: '/live/getRooms',
       data: {},
     });
     await client.next((frame) => frame.type === 'res' && frame.id === 'log-unauth');
-    client.send({ type: 'auth', protocolVersion: 4, token });
+    client.send({ type: 'auth', protocolVersion: 5, token });
     await client.next((frame) => frame.type === 'authOk');
     client.send({
       type: 'req',
-      protocolVersion: 4,
+      protocolVersion: 5,
       id: 'log-unknown',
       path: '/not/exists',
       data: {},
@@ -295,13 +298,13 @@ test('连接日志记录连接、认证、请求被拒与断开且不泄露 toke
 
   const badToken = new TcpFrameClient(host, port);
   await badToken.open();
-  badToken.send({ type: 'auth', protocolVersion: 4, token: 'invalid-token-value' });
+  badToken.send({ type: 'auth', protocolVersion: 5, token: 'invalid-token-value' });
   await expectCloseFrame(badToken, 4401);
   badToken.close();
 
   const mismatch = new TcpFrameClient(host, port);
   await mismatch.open();
-  mismatch.send({ type: 'ping', protocolVersion: 3 });
+  mismatch.send({ type: 'ping', protocolVersion: 4 });
   await expectCloseFrame(mismatch, 4402);
   mismatch.close();
 
@@ -405,7 +408,7 @@ test('公网入口原始 TCP 直接交给业务服务并保留真实客户端 IP
       socket.once('connect', () => resolve());
       socket.once('error', reject);
     });
-    socket.write('{"type":"ping","protocolVersion":4}\n');
+    socket.write('{"type":"ping","protocolVersion":5}\n');
     const reply = await new Promise<string>((resolve, reject) => {
       const timer = setTimeout(() => reject(new Error('timed out waiting for pong')), 3000);
       let buffered = '';

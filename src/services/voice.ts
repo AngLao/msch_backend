@@ -14,13 +14,18 @@ import {
   type VoiceDialect,
 } from '../tts/voices.js';
 import type {
-  LiveGameRow,
   RoomVoiceMember,
   RoomVoicesResult,
+  SessionRow,
   UserVoiceClipRow,
 } from '../types.js';
 import { getUserRow, requireUser } from './common.js';
-import { getLiveMembership, listLiveMembers, requireLiveGame } from './live-core.js';
+import {
+  getActiveMembershipByUser,
+  getAnyMembershipByUser,
+  listMembers,
+  requireSession,
+} from './live-core.js';
 
 let voiceQueue: Promise<void> = Promise.resolve();
 const pendingUsers = new Set<string>();
@@ -187,18 +192,20 @@ export function waitForVoiceJobs(): Promise<void> {
   return voiceQueue;
 }
 
-async function requireGameAccess(viewerId: string, gameId: string): Promise<LiveGameRow> {
-  const gameRes = await pool.query<LiveGameRow>(
-    'SELECT * FROM desk.live_games WHERE id = $1',
+async function requireGameAccess(viewerId: string, gameId: string): Promise<SessionRow> {
+  const gameRes = await pool.query<SessionRow>(
+    'SELECT * FROM desk.sessions WHERE id = $1',
     [gameId],
   );
-  const game = requireLiveGame(gameRes.rows[0] ?? null);
+  const game = requireSession(gameRes.rows[0] ?? null);
   const viewer = await requireUser(pool, viewerId);
-  const membership = await getLiveMembership(pool, gameId, viewerId);
   if (viewer.role !== 'admin') {
-    if (!membership) throw new BizError(CODE_GONE, '对局不存在或无权访问');
-    if (game.status === 1 && membership.left_at !== null) {
-      throw new BizError(CODE_GONE, '你已不在该对局中');
+    if (game.status === 1) {
+      const active = await getActiveMembershipByUser(pool, gameId, viewerId);
+      if (!active) throw new BizError(CODE_GONE, '你已不在该对局中');
+    } else {
+      const any = await getAnyMembershipByUser(pool, gameId, viewerId);
+      if (!any) throw new BizError(CODE_GONE, '对局不存在或无权访问');
     }
   }
   return game;
@@ -212,11 +219,11 @@ export async function getRoomVoices(
   if (!isVoiceDialect(dialectRaw)) throw new BizError(CODE_BUSINESS, '方言参数无效');
   const dialect = dialectRaw;
   await requireGameAccess(viewerId, gameId);
-  const members = await listLiveMembers(pool, gameId, true);
+  const members = await listMembers(pool, gameId, true);
   const candidates = members.filter(
-    (member) => !member.is_onlooker && !member.is_tai_ban && !member.is_virtual,
+    (member) => member.kind === 'player' && member.user_id !== null,
   );
-  const ids = candidates.map((member) => member.user_id);
+  const ids = candidates.map((member) => member.user_id as string);
   const usersRes = ids.length
     ? await pool.query<{ id: string; nickname: string }>(
         `SELECT id, nickname FROM desk.users
@@ -235,13 +242,15 @@ export async function getRoomVoices(
 
   const result: RoomVoiceMember[] = [];
   for (const member of candidates) {
-    const nickname = users.get(member.user_id);
+    if (member.user_id === null) continue;
+    const memberUserId = member.user_id;
+    const nickname = users.get(memberUserId);
     if (!nickname) continue;
     const sanitized = sanitizeVoiceNickname(nickname);
     if (!sanitized) continue;
     const nameHash = nameHashOf(dialect, sanitized);
-    const row = clips.get(member.user_id);
-    const expectedPath = clipPath(member.user_id, dialect);
+    const row = clips.get(memberUserId);
+    const expectedPath = clipPath(memberUserId, dialect);
     const available = Boolean(
       row &&
         row.status === 'ready' &&
@@ -250,8 +259,8 @@ export async function getRoomVoices(
         row.path === expectedPath &&
         existsSync(expectedPath),
     );
-    if (!available) scheduleUserVoice(member.user_id);
-    result.push({ userId: member.user_id, nameHash, available });
+    if (!available) scheduleUserVoice(memberUserId);
+    result.push({ userId: memberUserId, nameHash, available });
   }
   return { voiceVersion: config.tts.voiceVersion, members: result };
 }
@@ -265,7 +274,7 @@ export async function getUserVoiceClip(
   if (!isVoiceDialect(dialectRaw)) throw new BizError(CODE_BUSINESS, '方言参数无效');
   const dialect = dialectRaw;
   await requireGameAccess(viewerId, gameId);
-  const membership = await getLiveMembership(pool, gameId, targetUserId);
+  const membership = await getAnyMembershipByUser(pool, gameId, targetUserId);
   if (!membership) throw new BizError(CODE_BUSINESS, '用户不在该对局中');
   const user = await getUserRow(pool, targetUserId);
   if (!user) throw new BizError(CODE_BUSINESS, '语音缓存不可用');

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -131,6 +131,16 @@ test('语音缓存路径与哈希约束', () => {
     voiceNameHash('v1', 'putonghua', '张三'),
     voiceNameHash('v1', 'cantonese', '张三'),
   );
+});
+
+test('管理台前端不硬编码已删除的用户字段与旧表名', () => {
+  const html = readFileSync(resolve('admin/index.html'), 'utf8');
+  const script = readFileSync(resolve('admin/admin.js'), 'utf8');
+  const forbidden =
+    /\b(?:province|city)\b|live_games|live_records|live_members|live_events|history_games|history_members|history_records|history_visibility|history_feed_events|history_stream_state|is_disable_recover/;
+  for (const content of [html, script]) {
+    assert.doesNotMatch(content, forbidden);
+  }
 });
 
 test('只读 Unix Socket 只提供聚合指标并可正常关闭清理', { skip: process.platform === 'win32' }, async () => {
