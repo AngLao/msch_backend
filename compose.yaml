@@ -120,6 +120,10 @@ services:
       interval: 10s
       timeout: 5s
       retries: 10
+    ports:
+      # 仅绑定服务器局域网地址：必须通过 .env 设置 ADMIN_BIND_IP 为内网 IPv4/IPv6，
+      # 不要使用 0.0.0.0、公网地址或反向代理到公网入口；默认回环地址仅用于本机兜底。
+      - "${ADMIN_BIND_IP:-127.0.0.1}:${ADMIN_LOCAL_PORT:-9443}:3200"
     networks:
       - internal
 

@@ -1881,9 +1881,9 @@ function resolveActiveSelfMemberId(snapshot: LiveSnapshot): string | null {
 
 ---
 
-## 13. 2026-12-19 补充：仅 35338 入站与管理台重构
+## 13. 2026-12-19 补充：仅 35338 入站与管理台重构（管理台仅局域网）
 
-服务器安全组/防火墙现在只允许 TCP `35338` 入站。后端已把 TLS/WSS/HTTP 回退/事件轮询/静态头像/管理台全部收敛到同一个 35338 端口（`api` 按首字节把 TLS 转发给容器内 Caddy）；443 不再发布，管理台不再发布宿主机回环端口。前端需同步以下内容：
+服务器公网安全组/防火墙现在只允许 TCP `35338` 入站。后端已把小程序使用的 TLS/WSS/HTTP 回退/事件轮询/静态头像全部收敛到同一个 35338 端口（`api` 按首字节把 TLS 转发给容器内 Caddy）；443 不再发布。Web 管理台独立进程只允许局域网访问：宿主机只把 `admin:3200` 发布到 `.env` 指定的局域网地址 `ADMIN_BIND_IP:ADMIN_LOCAL_PORT`，公网 35338 与 Caddy 不提供 `/admin`。前端需同步以下内容：
 
 - 生产三通道地址统一为带 `:35338`：
   - `WS_URL = wss://anglaoworkshop.xyz:35338/ws`
@@ -1892,5 +1892,5 @@ function resolveActiveSelfMemberId(snapshot: LiveSnapshot): string | null {
   - TCP 仍为 `TCP_HOST = anglaoworkshop.xyz`、`TCP_PORT = 35338`（不填端口时由代码固定端口）。
 - `PUBLIC_BASE_URL` 生产默认改为 `https://anglaoworkshop.xyz:35338`，后端返回的头像等静态 URL 将带该端口；前端展示/缓存头像 URL 时不要硬编码去端口或只接受 443。
 - 微信公众平台合法域名需按实际可配置能力核对（socket/request 若必须带端口则配置带 `:35338` 的地址，TCP 合法域名仍为纯域名并配合前端端口 35338）；上线前在真机确认后台是否接受带端口域名。
-- 管理台是独立进程（`admin` profile），通过 `https://anglaoworkshop.xyz:35338/admin/` 访问，由 Caddy 经 `/admin*` 反代到 `admin:3200`；不放行 443/22/9443 等额外入站端口。前端小程序不需要也不应调用管理台接口。
+- 管理台是独立进程（`admin` profile），仅局域网访问 `http://<ADMIN_BIND_IP>:<ADMIN_LOCAL_PORT>/admin/`（默认端口 9443），不经过公网 Caddy/35338；公网 `https://anglaoworkshop.xyz:35338/admin/` 不提供管理台。前端小程序不需要也不应调用管理台接口，也不要在小程序中暴露管理台地址。
 - 小程序业务协议、DTO、错误码本身未变（仍为 `protocolVersion: 5`）；本次是部署入口与端口收敛 + 管理台内部读取接口重构，后端 `README.md` 已列出新增只读管理接口。

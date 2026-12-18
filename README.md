@@ -82,12 +82,12 @@ npm run smoke
 
 `npm run smoke` 要求测试环境为独立测试库且无进行中场次，脚本默认连接 TCP `::1:3101`（可用 `SMOKE_TCP_HOST`、`SMOKE_TCP_PORT` 覆盖）、HTTP `http://127.0.0.1:3100` 与 WebSocket `ws://127.0.0.1:3100/ws`（可用 `SMOKE_HTTP_BASE_URL`、`SMOKE_WS_URL` 覆盖），会用 mock 微信身份创建临时用户并走完：TCP/WebSocket `v5` 连接与 `req`/`res` 帧、`close` 帧 `4401/4402`、未认证连接、HTTP 回退信封与 Bearer 鉴权、事件轮询、头像上传与返回 URL、房间开局/加入/踢人、Live RPC 与实时推送同 revision、给分/退分 `opId` 幂等与反向事件、结束 Outbox、个人历史同步（schema 2）、隐藏可见性、权限与管理员角色实时撤销。设置 `SMOKE_ADMIN_ORIGIN`、`SMOKE_ADMIN_USERNAME`、`SMOKE_ADMIN_PASSWORD` 后还会验证管理台登录、Cookie 属性、CSRF、数据库查询、禁止字段写入以及（开启编辑时）白名单修改与审计；普通测试环境未启用管理台时可省略这些变量，设置时 `SMOKE_ADMIN_ORIGIN` 使用 `http://127.0.0.1:<端口>`。
 
-## Web 管理台（经唯一入站 35338）
+## Web 管理台（仅局域网访问）
 
-管理台是独立进程，不占用 API 进程路由，也不发布宿主机端口。Compose 使用 `admin` profile 启动 `admin` 与 `sysmon`；`admin` 在 Docker 内网监听 3200，Caddy 经公网唯一入站端口 35338 的 HTTPS 路径 `/admin*` 反代到 `admin:3200`，不需要单独管理域名或管理员 TLS 证书。未启用 profile 时 `/admin*` 无上游，小程序接口不受影响。完整步骤见 [SERVER.md](SERVER.md)。
+管理台是独立进程，不占用 API 进程路由，也不经过公网 Caddy 或 35338 入口。Compose 使用 `admin` profile 启动 `admin` 与 `sysmon`；`admin` 在 Docker 内网监听 3200，宿主机只把 3200 发布到 `.env` 指定的服务器局域网地址 `ADMIN_BIND_IP` 和端口 `ADMIN_LOCAL_PORT`（默认兜底 `127.0.0.1:9443`）。未启用 profile 时不映射管理端口，小程序接口不受影响。公网 `https://anglaoworkshop.xyz:35338/admin/` 不提供管理台，管理台不对外网开放。完整步骤见 [SERVER.md](SERVER.md)。
 
-- 入口：`https://anglaoworkshop.xyz:35338/admin/`。凭据由 `ADMIN_USERNAME` 与 `ADMIN_PASSWORD_HASH` 配置，独立于小程序 JWT；哈希由 `npm run admin:password:prod` 生成。
-- 认证：登录后的随机会话只保存在管理进程内存，重启即失效；Cookie 为 `HttpOnly`、`SameSite=Strict`，经 Caddy HTTPS 转发时自动附加 `Secure`，30 分钟空闲过期、8 小时绝对过期。所有修改请求同时校验同源 Origin、会话和 `x-admin-csrf` 请求头。登录失败限速，失败不写数据库。管理接口使用独立 JSON 和真实 HTTP 状态码，不使用小程序统一信封。
+- 入口：局域网内访问 `http://<ADMIN_BIND_IP>:<ADMIN_LOCAL_PORT>/admin/`（默认端口 `9443`）。凭据由 `ADMIN_USERNAME` 与 `ADMIN_PASSWORD_HASH` 配置，独立于小程序 JWT；哈希由 `npm run admin:password:prod` 生成。不要将 `ADMIN_BIND_IP` 设为 `0.0.0.0`、公网 IP，也不要在公网反向代理或隧道上增加 `/admin` 路由。
+- 认证：登录后的随机会话只保存在管理进程内存，重启即失效；Cookie 为 `HttpOnly`、`SameSite=Strict`，局域网 HTTP 访问时不设置 `Secure`，若经受控 TLS 转发并带 `X-Forwarded-Proto: https` 则自动附加 `Secure`，30 分钟空闲过期、8 小时绝对过期。所有修改请求同时校验同源 Origin、会话和 `x-admin-csrf` 请求头。登录失败限速，失败不写数据库。管理接口使用独立 JSON 和真实 HTTP 状态码，不使用小程序统一信封。
 - v5 业务数据页：`GET /admin/api/overview` 返回业务数据总量、schema 基线、stream 游标与房间/进行中对局；`GET /admin/api/sessions`（支持 `roomNo/userId/search/beforeCompletionSeq/limit`）返回房间选项、进行中对局与历史对局；`GET /admin/api/sessions/:id` 返回 session 摘要、全部成员行（`MemberDto` 口径含离桌/被踢历史行）、计分事件账本（含 from/to 成员名、`refundOf`、被哪个退分事件引用、`opId`、操作者）、个人 feed 事件、历史可见性与 Outbox；`GET /admin/api/users`（`search/includeDeleted/limit/offset`）与 `GET /admin/api/users/:id` 按 v5 口径给用户目录、语音缓存与参与场次；`GET /admin/api/data-flow` 返回 stream 游标、feed/visibility/outbox 流水与最近计分事件。以上接口均需管理台登录会话，只读，并在 `REPEATABLE READ READ ONLY` 事务中执行，语句超时 5 秒。
 - 界面栏目：运行总览（业务数据总览与房间/进行中对局 + 主机/网络/API/PG/在线用户/语音缓存）、对局与账本、用户、数据流、连接日志、数据库、修改记录。对局、用户与数据流页在页签可见时约每 5 秒自动刷新；筛选条件按房间、用户 ID、对局 ID/名称/房主、用户目录搜索等提供。
 - 只读指标：`GET /admin/api/metrics` 返回主机负载（1/5/15 分钟、CPU、内存、交换区、运行时间）、默认路由网卡的上下行速率与累计字节、API 的连接/业务长连接/连接池指标、PostgreSQL 连接数与状态；其中业务长连接指标合并统计 TCP 与 WebSocket，包含当前在线用户（用户 ID、昵称、连接数、最早连接时间）、当前连接收发字节与合计、当前进程累计收发字节与合计，以及已认证/未认证连接数。累计值从 API 进程本次启动开始，进程重启后归零；字节数是业务长连接应用层收发量（含协议与心跳帧，不含 HTTPS 静态资源）。`GET /admin/api/voice-cache` 返回语音缓存的健康、失败、版本/昵称过期、缺失、大小不符、路径无效和孤儿文件统计。
@@ -263,7 +263,7 @@ npm run smoke
 
 ### 持久连接（WebSocket / TCP，protocolVersion: 5）
 
-- 生产地址：服务器仅开放 TCP 35338，所有协议复用该端口。WebSocket `wss://anglaoworkshop.xyz:35338/ws`、HTTP `https://anglaoworkshop.xyz:35338`（`/api/v1`、`/api/v1/events/poll`、`/healthz`、`/static/avatars/*`、`/admin/`）与原始 TCP `anglaoworkshop.xyz:35338` 均由 `api` 入口按首字节分流：TLS（`0x16`）转发到容器内 Caddy `caddy:443`（Caddy 内网反代 `api:3100` 与 `admin:3200`），其余流量进入原始 TCP 业务服务（保留真实客户端地址）。`caddy`、`admin`、`db` 均不发布宿主机端口；容器内 `PORT=3100`、`TCP_PORT=3101`（业务 TCP，IPv6 双栈 `::`）、`INGRESS_PORT=35338`、`INGRESS_TLS_TARGET=caddy:443`；本地开发可设 `INGRESS_PORT=0` 关闭入口，直接连接 `TCP_PORT`。
+- 生产地址：服务器公网仅开放 TCP 35338，业务协议复用该端口。WebSocket `wss://anglaoworkshop.xyz:35338/ws`、HTTP `https://anglaoworkshop.xyz:35338`（`/api/v1`、`/api/v1/events/poll`、`/healthz`、`/static/avatars/*`）与原始 TCP `anglaoworkshop.xyz:35338` 均由 `api` 入口按首字节分流：TLS（`0x16`）转发到容器内 Caddy `caddy:443`（Caddy 内网只反代 `api:3100`，不代理管理台），其余流量进入原始 TCP 业务服务（保留真实客户端地址）。公网入口不提供 `/admin/`；启用 `admin` profile 时管理台只绑定 `.env` 的局域网地址 `ADMIN_BIND_IP:ADMIN_LOCAL_PORT`，不经过 Caddy。`caddy`、`db` 不发布宿主机端口；容器内 `PORT=3100`、`TCP_PORT=3101`（业务 TCP，IPv6 双栈 `::`）、`INGRESS_PORT=35338`、`INGRESS_TLS_TARGET=caddy:443`；本地开发可设 `INGRESS_PORT=0` 关闭入口，直接连接 `TCP_PORT`。
 - WebSocket 每条文本消息承载一帧 JSON（不要求 `\n`，服务端兼容换行分隔的消息）；TCP 为 UTF-8 JSON 行协议，每帧一行 JSON + `\n`，按字节流处理任意分片/粘包、忽略空行并兼容 `\r\n`。两者单帧上限均不小于 12 MiB（`MAX_FRAME_BYTES = 12 MiB`）。
 - `session.ts` 统一两通道的帧处理：所有客户端与服务端帧均携带 `protocolVersion: 5`；版本不匹配（包括旧 v4 帧）时先下发 JSON `close` 帧（`code: 4402`）再关闭连接；token 无效/过期时先下发 `close` 帧（`code: 4401`）再关闭连接并清除认证状态；未知帧忽略。WebSocket 关闭码不承载业务语义，业务码在 JSON `close` 帧中。
 - 连接建立后保持常驻（不因未认证或未发送 `auth` 关闭）；有 token 时发送 `{type:'auth', protocolVersion:5, token}`，`auth` 可在任意时刻再次发送以绑定或刷新连接身份，成功返回 `authOk`（并重置该用户事件轮询缓冲）；公开方法（仅 `/user/login`、`/user/register`）可在未认证连接调用，受保护方法返回 `code: 202` 且不关闭连接。
@@ -304,5 +304,5 @@ npm run smoke
 ## 已知验证边界
 
 - 本次 v5 重构及 35338 单入站/管理台重构尚未在真实 PostgreSQL 17 上完成集成测试与冒烟：开发机没有 PostgreSQL 17 测试库、Docker/Caddy 运行环境与真实小程序。`npm test`（含 `_test` 库保护、单基线重建与 v5 集成用例）、`npm run smoke`、v5 三通道真实长连接、`db:reset:prod -- --yes` 停机重建、35338 单端口 TLS 证书/WSS/HTTP 回退/微信公众平台域名校验、管理台页面与完整 Compose 部署，均需在独立测试环境或服务器发布窗口验证。是否已验证及结果以 [RELEASE.md](RELEASE.md) 本次条目为准，不得把本文件或契约文档当作已通过集成测试的证明。
-- 协议与回退层测试位于 `test/tcp-protocol.test.ts`、`test/framing.test.ts`、`test/multiprotocol.test.ts`，公网入口分流由 `test/ingress.test.ts` 覆盖，依赖 PostgreSQL 的业务链路以 `test/integration.test.ts` 与 `npm run smoke` 为准；测试库启动前必须校验 `_test` 后缀。管理台单元测试不依赖数据库，管理台登录、35338 HTTPS `/admin/` 反代与 Compose 部署仍需在测试服务器按 `RELEASE.md` 验证。
+- 协议与回退层测试位于 `test/tcp-protocol.test.ts`、`test/framing.test.ts`、`test/multiprotocol.test.ts`，公网入口分流由 `test/ingress.test.ts` 覆盖，依赖 PostgreSQL 的业务链路以 `test/integration.test.ts` 与 `npm run smoke` 为准；测试库启动前必须校验 `_test` 后缀。管理台单元测试不依赖数据库，管理台登录、局域网 `ADMIN_BIND_IP` 绑定与 Compose 部署仍需在测试服务器按 `RELEASE.md` 验证。
 - 微信开发者工具编译、真机离线文件 API/存储预算、真实微信 `jscode2session` 与官方小程序码未在本机验证，发布前必须人工完成。

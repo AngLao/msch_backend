@@ -7,12 +7,6 @@ https://{$DOMAIN} {
   }
   encode zstd gzip
   # 公网只开放 TCP 35338：TLS 由 api 入口按首字节转发到 caddy:443。
-  # 同一域名与端口下按路径提供管理台；未启动 admin profile 时仅 /admin* 返回上游错误。
-  @admin path /admin*
-  handle @admin {
-    reverse_proxy admin:3200
-  }
-  handle {
-    reverse_proxy api:3100
-  }
+  # 管理台不经过公网 Caddy，只绑定服务器局域网地址供内网访问。
+  reverse_proxy api:3100
 }
