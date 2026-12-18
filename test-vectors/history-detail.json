@@ -1,0 +1,100 @@
+{
+  "detail": {
+    "schemaVersion": 1,
+    "gameId": "game-vector-001",
+    "roomNo": 2,
+    "gameName": "周五茶局",
+    "completionSeq": "9007199254740993",
+    "finalRevision": "42",
+    "endedAt": "2026-01-02T12:00:00.000Z",
+    "participantCount": 3,
+    "recordCount": 2,
+    "members": [
+      {
+        "userId": "u2",
+        "name": "茶友乙",
+        "avatarUrl": null,
+        "color": "#16A34A",
+        "finalScore": -30,
+        "isParticipant": true,
+        "isOnlooker": false,
+        "isVirtual": false,
+        "isTaiBan": false,
+        "joinedAt": "2026-01-02T10:00:05.000Z",
+        "leftAt": null,
+        "leftReason": null
+      },
+      {
+        "userId": "888888888888888888888888",
+        "name": "台板",
+        "avatarUrl": null,
+        "color": "#F59E0B",
+        "finalScore": 0,
+        "isParticipant": false,
+        "isOnlooker": false,
+        "isVirtual": false,
+        "isTaiBan": true,
+        "joinedAt": "2026-01-02T10:00:09.000Z",
+        "leftAt": null,
+        "leftReason": null
+      },
+      {
+        "userId": "u3",
+        "name": "旁观者",
+        "avatarUrl": "https://example.com/guest.png",
+        "color": "#0EA5E9",
+        "finalScore": 0,
+        "isParticipant": true,
+        "isOnlooker": true,
+        "isVirtual": false,
+        "isTaiBan": false,
+        "joinedAt": "2026-01-02T10:00:03.000Z",
+        "leftAt": null,
+        "leftReason": null
+      },
+      {
+        "userId": "u1",
+        "name": "阿茶",
+        "avatarUrl": "",
+        "color": "#2563EB",
+        "finalScore": 30,
+        "isParticipant": true,
+        "isOnlooker": false,
+        "isVirtual": false,
+        "isTaiBan": false,
+        "joinedAt": "2026-01-02T10:00:01.000Z",
+        "leftAt": null,
+        "leftReason": null
+      }
+    ],
+    "records": [
+      {
+        "recordId": "rec-b",
+        "senderId": "u2",
+        "receiverId": "u1",
+        "score": 30,
+        "senderScoreBefore": 0,
+        "senderScoreAfter": -30,
+        "receiverScoreBefore": 0,
+        "receiverScoreAfter": 30,
+        "createdAt": "2026-01-02T11:05:00.000Z",
+        "isRefunded": false,
+        "refundedAt": null
+      },
+      {
+        "recordId": "rec-a",
+        "senderId": "u1",
+        "receiverId": "u2",
+        "score": 20,
+        "senderScoreBefore": 0,
+        "senderScoreAfter": -20,
+        "receiverScoreBefore": 0,
+        "receiverScoreAfter": 20,
+        "createdAt": "2026-01-02T11:00:00.000Z",
+        "isRefunded": true,
+        "refundedAt": "2026-01-02T11:01:00.000Z"
+      }
+    ]
+  },
+  "contentHash": "d3391ff6debd9be2182a56c2a2c789e0c5b5f31f2ea9258c1fe30772324d1826"
+}

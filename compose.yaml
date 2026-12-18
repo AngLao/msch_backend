@@ -1,0 +1,87 @@
+name: backend
+
+services:
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: moshang
+      POSTGRES_USER: moshang
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U moshang -d moshang"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks:
+      - internal
+
+  api:
+    build: .
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      PORT: 3100
+      DATABASE_URL: postgresql://moshang:${POSTGRES_PASSWORD}@db:5432/moshang
+      JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in .env}
+      WX_APPID: ${WX_APPID:-}
+      WX_SECRET: ${WX_SECRET:-}
+      WX_MOCK: "0"
+      TTS_ENABLED: ${TTS_ENABLED:-1}
+      TTS_MOCK: "0"
+      TTS_BASE_URL: ${TTS_BASE_URL:-https://edge-tts.dayax.net}
+      TTS_VOICE_VERSION: ${TTS_VOICE_VERSION:-edge-1}
+      TTS_TIMEOUT_MS: ${TTS_TIMEOUT_MS:-60000}
+      FFMPEG_PATH: ${FFMPEG_PATH:-ffmpeg}
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-https://anglaoworkshop.xyz:8443}
+      STATIC_DIR: /data/static
+    volumes:
+      - static:/data/static
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:3100/healthz').then((r)=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks:
+      - internal
+
+  caddy:
+    build:
+      context: .
+      dockerfile: Dockerfile.caddy
+    restart: unless-stopped
+    environment:
+      DOMAIN: ${DOMAIN:?set DOMAIN in .env}
+      ALIYUN_ACCESS_KEY_ID: ${ALIYUN_ACCESS_KEY_ID:?set ALIYUN_ACCESS_KEY_ID in .env}
+      ALIYUN_ACCESS_KEY_SECRET: ${ALIYUN_ACCESS_KEY_SECRET:?set ALIYUN_ACCESS_KEY_SECRET in .env}
+    ports:
+      - "8443:8443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      api:
+        condition: service_healthy
+    networks:
+      - internal
+
+volumes:
+  pgdata:
+  static:
+  caddy_data:
+  caddy_config:
+
+networks:
+  internal:

@@ -1,0 +1,382 @@
+# 陌上茶话 · 服务器后端维护手册
+
+更新日期：2026-12-16
+
+本文是 `msch_backend` 仓库对应的服务器部署、日常更新、数据库备份与恢复、凭据轮换和故障排查的统一入口。本机开发与接口说明见 [README.md](README.md)；[docs/backend-planning-report.md](docs/backend-planning-report.md) 与 [docs/backend-development-and-deployment-report.md](docs/backend-development-and-deployment-report.md) 是设计背景，具体运维以本文和仓库实际配置为准。前端小程序位于独立仓库 `msch_frontend`，不在本仓库部署范围内。
+
+以下命令默认由具备 Docker 权限、并能写入 `/home/anglao/moshang_backend` 与 `/home/anglao/moshang-backups` 的部署用户执行；权限不足时只对相应命令使用 `sudo`。
+
+若文档与 `compose.yaml`、`Caddyfile`、`Dockerfile*`、`.env.example` 或前端仓库 `msch_frontend` 的域名配置不一致，以仓库实际配置为准，并同步修订本文。每次具体发布记录见 [RELEASE.md](RELEASE.md)。
+
+## 1. 部署拓扑与固定约定
+
+```text
+微信小程序
+   │ HTTPS / WSS，TCP 8443
+   ▼
+caddy（唯一对外入口；阿里云 DNS-01 自动申请/续期证书）
+   │ Docker 内网 http://api:3100
+   ▼
+api（Node 26 + Fastify，HTTP 与 WebSocket 同进程）
+   │ Docker 内网 5432
+   ▼
+db（PostgreSQL 17）
+```
+
+| 项目 | 当前约定 |
+|---|---|
+| 仓库与后端目录 | 后端独立仓库 `msch_backend`，服务器目录 `/home/anglao/moshang_backend`，即仓库根目录；除特别说明外，`docker compose` 命令都在该目录执行 |
+| Compose 项目名 | `compose.yaml` 顶层 `name: backend`，与原合并仓库时代的项目名一致，用于沿用已有数据卷（`backend_pgdata`、`backend_static`、`backend_caddy_data`、`backend_caddy_config`）；不要修改或删除卷名 |
+| 对外入口 | `https://anglaoworkshop.xyz:8443`，接口前缀 `/api/v1`，WebSocket 路径 `/ws` |
+| 健康检查 | `https://anglaoworkshop.xyz:8443/healthz`，正常返回 `{"status":"ok"}`；数据库不可用返回 HTTP 503 与 `{"status":"error"}` |
+| 入站端口 | 仅 TCP 8443；SSH 22 建议只允许管理 IP 或跳板机。不要开放 80、443、5432、3100 |
+| 出站 | 不做限制；构建需要访问镜像源、npm、Go 模块和 GitHub，运行需要访问微信 API 与阿里云 DNS API |
+| 反向代理 | Caddy 监听 `{$DOMAIN}:8443`，反代到 `api:3100`；WebSocket 由 Caddy 内置代理能力转发 |
+| 证书 | 通过 `github.com/caddy-dns/alidns` 做 DNS-01 验证，不依赖 80/443 入站，也不需要手工创建 TXT 记录；`DOMAIN` 的 DNS 必须托管在阿里云云解析 |
+| API 配置 | `compose.yaml` 固定 `NODE_ENV=production`、`WX_MOCK=0`、`PORT=3100`、`STATIC_DIR=/data/static`，并从 `POSTGRES_PASSWORD` 生成 `DATABASE_URL` |
+| 数据卷 | `pgdata`（数据库）、`static`（上传头像）、`caddy_data`（证书与 ACME 状态）、`caddy_config`；实际卷名带 Compose 项目名前缀，操作时不要依赖手写卷名 |
+| 配置文件 | `Caddyfile` 以只读方式挂载；`.env` 只存在于服务器并被 Git 忽略，权限设为 `600` |
+
+当前仓库的自动化边界：
+
+- 前端地址固定在前端仓库 `msch_frontend` 的 `miniprogram/config/env.ts` 生产配置中；更换域名或端口时，必须同步该文件、微信公众平台的 request/socket/downloadFile 合法域名并重新发布小程序。
+- `compose.yaml` 没有自动备份任务、外部监控告警和日志轮转配置。第 5 节的备份是人工流程，需要另配定时任务与异地复制。
+- 健康检查用于启动顺序和状态展示；容器进入 `unhealthy` 不会自动重启，需要按本文人工处理。
+- 生产镜像由 Docker 构建并按 Compose 服务名管理，没有按 Git 提交保留的镜像标签；代码回滚靠重新构建稳定提交，不能假设旧镜像仍在本地可用。
+
+## 2. 首次部署
+
+### 2.1 前置条件
+
+- Linux 云服务器（Ubuntu 24.04 LTS 即可），已安装 Docker Engine 和 Docker Compose 插件。
+- 域名 A 记录已指向服务器公网 IP，DNS 托管在阿里云云解析；中国大陆服务器还需完成 ICP 备案。
+- 安全组和系统防火墙只放行 TCP 8443，SSH 22 仅对管理来源开放。
+- 已准备小程序 AppID、AppSecret，以及只授予云解析 DNS 权限的阿里云 RAM 子账号 AccessKey。不要使用阿里云主账号 AccessKey，也不要把凭据提交到仓库。
+- 服务器能够拉取 GitHub 仓库，建议使用只读 Deploy Key 或受保护的 HTTPS 凭据；不要把 GitHub Token 拼进克隆 URL 或写入脚本。
+
+### 2.2 拉取仓库
+
+以下使用 `AngLao/msch_backend` 的 SSH 地址为例；仓库为私有或 SSH 未配置时，先在服务器准备好只读访问方式：
+
+```bash
+git clone git@github.com:AngLao/msch_backend.git /home/anglao/moshang_backend
+cd /home/anglao/moshang_backend
+```
+
+如果服务器上仍是拆分前的合并仓库 `/home/anglao/moshang`，按以下顺序切换到独立后端仓库；全程不要执行 `docker compose down -v`：
+
+```bash
+# 1. 先按第 5 节备份数据库，并确认旧目录中的 .env 可用
+cd /home/anglao/moshang/backend
+docker compose down                      # 只停容器，保留数据卷
+cp /home/anglao/moshang/backend/.env /home/anglao/.moshang-backend.env.bak
+chmod 600 /home/anglao/.moshang-backend.env.bak
+
+# 2. 克隆独立后端仓库并复制 .env
+git clone git@github.com:AngLao/msch_backend.git /home/anglao/moshang_backend
+cp /home/anglao/.moshang-backend.env.bak /home/anglao/moshang_backend/.env
+chmod 600 /home/anglao/moshang_backend/.env
+cd /home/anglao/moshang_backend
+docker compose config --services          # 确认项目名为 backend，数据卷名沿用 backend_*
+docker compose up -d
+docker compose ps
+curl -fsS https://anglaoworkshop.xyz:8443/healthz
+```
+
+确认服务与数据正常、观察一段时间后，再删除旧目录 `/home/anglao/moshang` 和临时备份 `.moshang-backend.env.bak`；旧 GitHub 仓库 `AngLao/msch` 仅作历史归档，不再用于部署。
+
+### 2.3 配置 `.env`
+
+```bash
+cd /home/anglao/moshang_backend
+cp .env.example .env
+chmod 600 .env
+vim .env
+```
+
+生产 Compose 实际使用的变量如下，其余 `.env.example` 中的项留给本地开发；生产环境不要依赖 `.env` 覆盖 `compose.yaml` 里固定的值。
+
+| 变量 | 要求 |
+|---|---|
+| `POSTGRES_PASSWORD` | PostgreSQL 用户 `moshang` 的密码。Compose 会直接把它拼进 `DATABASE_URL`，请使用字母、数字或十六进制等 URL 安全字符，例如 `openssl rand -hex 24`；密码中的 `@`、`:`、`/`、`#` 等字符可能破坏连接串。它只在首次初始化 `pgdata` 时生效，之后不会因修改 `.env` 自动变更角色密码 |
+| `JWT_SECRET` | 至少 32 个字符，例如 `openssl rand -hex 32` |
+| `WX_APPID` / `WX_SECRET` | 真实小程序凭据，仅保存在服务器；缺失时生产 API 拒绝启动 |
+| `PUBLIC_BASE_URL` | 当前对外地址 `https://anglaoworkshop.xyz:8443`，用于拼接头像等静态资源 URL |
+| `DOMAIN` | 纯域名，不带协议和端口，例如 `anglaoworkshop.xyz`；用于 Caddy 站点与证书 |
+| `ALIYUN_ACCESS_KEY_ID` / `ALIYUN_ACCESS_KEY_SECRET` | RAM 子账号凭据，供 Caddy 通过 DNS-01 增删验证记录 |
+
+`.env` 是敏感文件：只在服务器维护，权限 `600`，不要提交、不要随数据库备份外传；如确需留副本，应单独加密保存。更换服务器或重新初始化数据卷时，必须重新准备一份有效的 `.env`。
+
+### 2.4 构建、迁移、启动
+
+```bash
+cd /home/anglao/moshang_backend
+docker compose build
+docker compose up -d db
+# 等 docker compose ps 中 db 显示 healthy 后再执行迁移
+docker compose run --rm --no-deps api npm run migrate:prod
+docker compose up -d
+docker compose ps
+docker compose logs --tail=100 api
+docker compose logs --tail=100 caddy
+```
+
+- 首次 `docker compose build` 会构建 `api` 和内置阿里云 DNS 插件的 Caddy 镜像，后者要拉取 Go 模块，可能较慢。中途失败先检查出站网络和 Docker 构建日志。
+- 迁移由 `desk.schema_migrations` 记录，只执行尚未应用的迁移文件；不要手工删除该表记录来“重跑迁移”。
+- `api` 与 `db` 都不发布宿主机端口；只有 `caddy` 发布 8443。
+- Caddy 首次申请证书需要一段时间，失败时看 `docker compose logs caddy`，确认 DNS、RAM 权限、AccessKey 和出站网络。
+
+### 2.5 首次验证
+
+在服务器或外部网络执行：
+
+```bash
+curl -fsS https://anglaoworkshop.xyz:8443/healthz
+# 期望：{"status":"ok"}
+```
+
+若服务器无法回环访问自己的公网域名，可在服务器上用 `--resolve` 直接验证本机 Caddy 与证书：
+
+```bash
+curl -fsS --resolve anglaoworkshop.xyz:8443:127.0.0.1 \
+  https://anglaoworkshop.xyz:8443/healthz
+```
+
+再从外部网络访问同一地址，并在微信开发者工具/真机确认登录、开桌、给分、WebSocket 同步和头像加载。`/healthz` 会实际查询数据库，返回 503 表示 API 连不上数据库，不能只根据容器是否运行判断服务正常。
+
+前端生产配置位于前端仓库 `msch_frontend` 的 `miniprogram/config/env.ts`，当前为：
+
+```text
+API_BASE   https://anglaoworkshop.xyz:8443/api/v1
+WS_URL     wss://anglaoworkshop.xyz:8443/ws
+STATIC_BASE https://anglaoworkshop.xyz:8443/static
+```
+
+微信公众平台需要配置 request 合法域名 `https://anglaoworkshop.xyz:8443`、socket 合法域名 `wss://anglaoworkshop.xyz:8443`、downloadFile 合法域名 `https://anglaoworkshop.xyz:8443`。域名、端口、前端配置和后台合法域名必须一致。
+
+不要为了验证业务而给生产环境开启 `WX_MOCK=1` 或运行冒烟脚本。`compose.yaml` 已把 API 的 `WX_MOCK` 固定为 `0`，后端在生产环境检测到 mock 也会拒绝启动；计分等端到端冒烟应在本地或独立测试环境执行。
+
+### 2.6 查询用户与指定管理员
+
+新库没有任何管理员。先让管理员本人通过小程序完成注册，再用 admin 命令行工具查询用户并按微信 `openid` 授权。命令在 `api` 容器内执行，使用与线上 API 相同的数据库连接：
+
+```bash
+cd /home/anglao/moshang_backend
+
+# 查询注册用户：每行一个 JSON，包含 openid、nickname、avatar_url、role、create_time
+docker compose exec api npm run admin -- list
+
+# 按微信 openid 授予管理员（替换为 list 结果中的完整 openid，不要保留尖括号）
+docker compose exec api npm run admin -- grant '<openid>'
+
+# 按微信 openid 撤销管理员
+docker compose exec api npm run admin -- revoke '<openid>'
+```
+
+- `openid` 是小程序身份的微信唯一 ID，也是管理员的唯一标识；`desk.users.openid` 已有 `NOT NULL UNIQUE` 约束，同一个微信身份只能对应一条用户记录，不会重复生成管理员。
+- 授权使用真实 `openid`，不使用内部成员 `id`，不要把 `<openid>` 或尖括号原样传入。找不到用户时工具会明确提示，先确认该微信用户已完成注册并重新复制 `list` 中的完整 `openid`。
+- 授权成功会输出“已授予管理员”和实际 `role=admin`。角色每次请求从数据库读取，立即生效，不需要重启 API 或重新签发 token。
+- 管理员在小程序重新进入「我的」后会看到「管理员」标识以及「房间管理」「全部历史」入口。若 `list` 已显示 `role=admin` 但小程序仍没有入口，先切到其他页面再返回「我的」或重新打开小程序；仍无效则确认可用 `api` 容器是按下文第 4 节重建的新版本，并且小程序已重新编译发布。
+- 如果提示 `missing script: admin`，说明服务器运行的 `api` 镜像还是旧版本，需按第 4 节拉取代码、重建 `api` 并重建容器；如果提示数据库缺少 `desk.users.role`，说明迁移未执行，先备份数据库，再执行 `docker compose run --rm --no-deps api npm run migrate:prod` 并重建 `api`。`api` 容器未运行时，可把 `exec api` 换成 `run --rm --no-deps api`。
+- `nickname`、`avatar_url` 分别是注册名称和头像地址；`role` 为 `user` 或 `admin`。`openid` 在本地 `WX_MOCK=1` 联调时为 `mock:` 开头的模拟值，生产环境是真实微信 openid；查询结果只在受控运维终端查看。
+- 应用内不提供任命或撤销管理员。需要多个管理员时，让其他管理员也先注册并执行同样的 `grant`；如该管理员当前是某个房间的桌主，可由其他管理员在小程序中转移桌主。
+- 固定房间为 `1号桌`、`2号桌`、`3号桌`，同一房间同时只能有一场进行中的对局；每次结束并重新开始都会生成新场次，上一场成员和分数不会带入。
+
+## 3. 日常巡检与常用操作
+
+```bash
+cd /home/anglao/moshang_backend
+docker compose ps
+docker compose logs --tail=100 api
+docker compose logs --tail=100 caddy
+docker compose logs --tail=100 db
+```
+
+正常状态为 `db` 与 `api` 均 `healthy`、`caddy` 正在运行；随后再用 `curl -fsS https://anglaoworkshop.xyz:8443/healthz` 确认一次。日志检查无需常驻 `-f`，只有排查问题时才跟随输出，避免终端断开后留下无用会话。
+
+- 单独重启服务：`docker compose restart api`、`docker compose restart caddy`、`docker compose restart db`。`restart` 不会重新读取 `.env`、`compose.yaml` 或重新构建镜像；修改这些配置后使用对应的 `docker compose up -d <service>`，让容器按新配置重建。
+- 修改 `Caddyfile` 后，文件虽已挂载进容器，但 Caddy 不会自动重载，需要执行：
+
+  ```bash
+  docker compose exec caddy caddy reload --config /etc/caddy/Caddyfile
+  ```
+
+  若重载失败，先看 `docker compose logs --tail=100 caddy`；旧配置会继续生效，不要用删除 `caddy_data` 卷的方式排除配置问题。
+- 修改 `.env` 后，按受影响服务重建：`JWT_SECRET`、`WX_APPID`、`WX_SECRET`、`PUBLIC_BASE_URL` 用 `docker compose up -d api`；`DOMAIN` 或阿里云 AccessKey 用 `docker compose up -d caddy`。重建前确认变更后的值仍然有效。
+- 定期确认磁盘余量、容器重启次数和证书自动续期日志。Caddy 正常会自动续期；持续报阿里云 DNS 验证失败时，先修复 AccessKey 权限或有效性。
+- `compose.yaml` 自身没有声明日志轮转。定期执行 `df -h` 和 `docker system df` 检查占用；宿主机是否限制 Docker 日志大小以 Docker daemon 配置为准。不要在未确认卷用途时执行清理卷或 `docker compose down -v`。
+
+## 4. 更新发布
+
+更新前先按第 5 节做一次数据库备份；涉及新版本的业务验证或数据库迁移时，优先在本地/测试环境跑通。发布过程会有短暂的 API 重建窗口，客户端会自动重连并重新拉取数据。
+
+迁移 `002_roles_and_fixed_rooms.sql` 是业务规则升级：新增用户角色与固定房间编号，并会把升级前仍在进行的自由开桌统一结束（成员、分数和流水保留，不删除数据）。从旧版本升级时必须先备份，再执行迁移；升级后由管理员在「我的 → 房间管理」重新开始固定房间并分享新入口。
+
+迁移 `003_live_history.sql` 新增 Live/History/Outbox 表、事件序号触发器与不可变触发器，本身不搬运旧数据。升级含旧数据时必须在维护窗口停止旧写入并备份后依次执行 `migrate:prod`、`migrate:data:preflight`、确认预检无阻塞问题后 `migrate:data:import:prod -- --confirm`、`migrate:data:verify:prod`；分析和回滚边界见 `RELEASE.md` 与 `README.md`。预检发现问题时不得跳过或自动修平。
+
+```bash
+cd /home/anglao/moshang_backend
+git status --short
+git fetch origin main
+git log --oneline HEAD..origin/main
+git pull --ff-only origin main
+
+docker compose build api
+# Dockerfile.caddy 或 Caddy 插件定义有变化时再执行；否则复用已有镜像：
+# docker compose build caddy
+
+# 先迁移，再启动新代码；迁移失败时不要继续 up -d
+docker compose run --rm --no-deps api npm run migrate:prod
+docker compose up -d
+
+# 仅当本次 Caddyfile 有改动时执行
+docker compose exec caddy caddy reload --config /etc/caddy/Caddyfile
+
+docker compose ps
+docker compose logs --tail=100 api
+curl -fsS https://anglaoworkshop.xyz:8443/healthz
+```
+
+说明：
+
+- 如果 `git status --short` 显示服务器上有已跟踪文件的修改，先查明来源，不要覆盖；如果 `git pull --ff-only` 被拒绝，说明服务器历史与远端分叉，停下检查，不要使用 force push 或 `git reset --hard`。
+- `.env` 被 Git 忽略，正常不会出现在 `git status` 中，`git pull` 也不会覆盖它；更新后仍要确认没有新增必填环境变量。可先用 `git diff HEAD..origin/main -- .env.example compose.yaml` 核对是否需要补配置。
+- 迁移由当前新镜像以 `migrate:prod` 独立执行。当前迁移执行器把每个文件的 SQL 包在事务里，失败会回滚并返回非零；遇到失败不要启动新版本继续对外服务，确认原因后再处理，必要时用备份恢复。
+- 生产环境不要运行 `npm run smoke` 或修改 `WX_MOCK`。冒烟脚本依赖 mock 微信身份，只适用于本地/独立测试环境。
+- 发布后用真实小程序走一遍关键链路（登录、开桌/加入、给分、退分、WebSocket v2 同步、历史记录/离线缓存、隐藏恢复、管理员历史、头像），再观察一段日志。`/healthz` 只代表 API 与数据库连接正常，不代表业务功能已验证。
+- 旧表 `desks/desk_members/score_records/hidden_desks` 在迁移后仅保留作核对与回退依据，不得在切换稳定前删除；删除旧表必须是后续单独迁移。
+
+### 回退上一版应用
+
+没有迁移回退脚本，也不应假设数据库迁移可以逆向执行。回退前先判断新旧代码是否都能使用当前数据库结构；若数据库结构已不兼容，需要同时按第 5 节恢复发布前备份，这会丢失备份之后写入的数据。
+
+```bash
+cd /home/anglao/moshang_backend
+git log --oneline -n 5
+git status --short
+git switch --detach <确认可用的提交>
+docker compose build api
+docker compose up -d api
+docker compose logs --tail=100 api
+```
+
+如果回退涉及的故障在 Caddyfile、Compose 或其他镜像，也要对相应文件/服务执行同样步骤。紧急处理结束后，回到 `main` 并重新部署：
+
+```bash
+cd /home/anglao/moshang_backend
+git switch main
+git pull --ff-only origin main
+```
+
+回退操作在服务器本地完成，不要通过 force push、改写远端历史或删除提交来处理线上问题。
+
+## 5. 备份与恢复
+
+当前 Compose 没有自动备份任务。以下命令需要人工执行或另行配置定时任务；仓库不包含已启用的定时备份服务。数据库备份、头像备份和异地复制都应以实际执行和验证结果为准。
+
+### 5.1 数据库备份
+
+先创建只有部署用户可访问的备份目录，备份文件不要放在仓库目录里：
+
+```bash
+install -d -m 700 /home/anglao/moshang-backups
+cd /home/anglao/moshang_backend
+backup="/home/anglao/moshang-backups/moshang-$(date +%F-%H%M%S).dump"
+docker compose exec -T db pg_dump -U moshang -d moshang -Fc > "$backup"
+docker compose exec -T db pg_restore --list < "$backup" > /dev/null
+ls -lh "$backup"
+```
+
+`pg_restore --list` 能读取备份且目录命令成功返回，只能说明文件可解析，不等于恢复演练已完成。不要用宿主机上直接复制运行中的 `pgdata` 卷代替 `pg_dump`。
+
+头像位于 `static` 卷，不在数据库备份内。如需一并保存，可在 API 容器存在时复制：
+
+```bash
+docker compose cp api:/data/static "/home/anglao/moshang-backups/static-$(date +%F-%H%M%S)"
+```
+
+头像丢失会导致历史头像无法显示，但用户可重新上传；数据库备份与恢复优先。
+
+### 5.2 异地保存与保留
+
+- 至少每天备份一次数据库，并在另一台机器或对象存储保留副本；只存在同一台服务器同一块盘上不算可用备份。
+- 建议保留 7 份日备和 4 份周备，定期清理过期文件；具体保留量按可接受的数据丢失窗口调整。
+- 备份包含用户数据和业务流水，属于敏感数据：限制目录权限，传输时使用受控通道；`.env`、GitHub 凭据、阿里云 AccessKey、微信 AppSecret 不随数据库备份复制，如需保存应单独加密。
+- 异地复制与定时任务需要在服务器 cron/运维平台中实际配置并验证成功，不能只写在本文件里。
+
+### 5.3 从备份恢复数据库
+
+恢复会覆盖当前数据库。先确认目标备份文件、停止写入，并在当前数据库仍可访问时另存一份恢复前快照，避免误操作后连现状也无法保留。建议先在独立测试环境做一次恢复演练，确认备份可用后再操作生产。
+
+```bash
+cd /home/anglao/moshang_backend
+
+# 1. 验证目标文件可解析
+docker compose exec -T db pg_restore --list \
+  < /home/anglao/moshang-backups/<目标备份>.dump > /dev/null
+
+# 2. 停止所有写入口；db 保持运行
+docker compose stop api caddy
+
+# 3. 删除并重建空数据库（会清空当前库，只在确认恢复目标后执行）
+docker compose exec -T db psql -U moshang -d postgres -v ON_ERROR_STOP=1 \
+  -c "DROP DATABASE moshang WITH (FORCE);"
+docker compose exec -T db psql -U moshang -d postgres -v ON_ERROR_STOP=1 \
+  -c "CREATE DATABASE moshang OWNER moshang;"
+
+# 4. 导入备份，遇错立即停止
+docker compose exec -T db pg_restore -U moshang -d moshang \
+  --no-owner --exit-on-error \
+  < /home/anglao/moshang-backups/<目标备份>.dump
+
+# 5. 补跑备份点之后尚未应用的迁移，再恢复服务
+docker compose run --rm --no-deps api npm run migrate:prod
+docker compose up -d
+docker compose ps
+curl -fsS https://anglaoworkshop.xyz:8443/healthz
+```
+
+恢复完成后先核对关键业务数据（用户、牌桌、给分流水、历史记录），再看服务日志。恢复前生成的备份文件不要立即删除，直到确认恢复结果和数据完整性。
+
+如需恢复头像，把对应的 `static-*` 备份放回 `static` 数据卷，并保持 API 容器用户 `node` 对头像目录可写；恢复头像不影响数据库恢复。不要为了清空目录而运行 `docker compose down -v`，那会同时删除数据库和证书等全部卷。
+
+## 6. 安全与凭据轮换
+
+- `.env` 权限保持 `600`，只给部署/运维账号读取；不要粘贴到聊天、工单、日志或提交到 Git。GitHub 仓库使用最小权限的部署凭据，服务器上的私钥同样限制权限。
+- 入站仅保留 8443 和受控 SSH；不要临时开放 80/443、5432、3100 来绕过证书或连接问题。Caddy 的 DNS-01 设计不依赖 80/443。
+- 阿里云 RAM 子账号只授予云解析 DNS 所需权限；AccessKey 泄露时先在阿里云禁用/轮换，再更新服务器 `.env`，不要等证书到期才处理。
+- 定期更新操作系统安全补丁与 Docker Engine，关注 Caddy 与 Node 基础镜像的安全更新；升级 PostgreSQL 大版本不能只改镜像标签，需按独立迁移方案备份后再做。
+- 备份目录和备份文件按敏感数据管理；服务器账号使用 SSH 密钥而非共享密码，离职或不再使用的凭据及时撤销。
+
+### 轮换凭据
+
+| 凭据 | 操作 |
+|---|---|
+| `JWT_SECRET` | 用 `openssl rand -hex 32` 生成新值写入 `.env`，执行 `docker compose up -d api`。全部已签发 token 立即失效，客户端会被要求重新登录；确认前端按 202 重新登录流程工作后再安排轮换窗口 |
+| 微信 `WX_SECRET` | 在微信公众平台重置 AppSecret 后立即更新 `.env` 的 `WX_SECRET`，执行 `docker compose up -d api`；两次操作之间的登录会失败，应选低峰窗口 |
+| PostgreSQL 密码 | 先进入 `docker compose exec db psql -U moshang -d moshang`，用 `\password moshang` 修改数据库角色密码，再更新 `.env` 的 `POSTGRES_PASSWORD` 并执行 `docker compose up -d api`。不要只改 `.env`：`POSTGRES_PASSWORD` 只在首次初始化数据卷时生效，已有角色密码不会自动改变。新密码需为 URL 安全字符 |
+| 阿里云 AccessKey | 为 RAM 子账号创建新 AccessKey 或启用新密钥，更新 `.env` 后执行 `docker compose up -d caddy` 并确认日志可完成 DNS 验证，再禁用/删除旧 AccessKey。使用主账号密钥或授予无关权限都是不必要的风险 |
+
+## 7. 故障排查
+
+| 现象 | 先检查 | 处理方向 |
+|---|---|---|
+| 外部无法访问 `https://…:8443`、证书报错或无法签发 | DNS A 记录是否指向本机、安全组/防火墙是否放行 TCP 8443、`docker compose logs caddy` | 修正 DNS 或 8443 入站；确认 `DOMAIN` 正确、AccessKey 有效且具备云解析权限、服务器可出站访问阿里云与 ACME。不要用开放 80/443 替代 DNS-01 |
+| 请求返回 502 | `docker compose ps` 中 `api` 是否健康、`docker compose logs api` | API 未启动或反复退出时先看日志。常见原因是 `.env` 缺必填值、`JWT_SECRET` 少于 32 字符、缺少微信凭据或容器构建失败；修复后用 `docker compose up -d api` 重建 |
+| `/healthz` 返回 503 | `db` 状态和日志、磁盘空间、是否刚修改过数据库密码 | 数据库未就绪或 API 连不上数据库。不要在未确认前删除 `pgdata`；密码改动必须同时更新角色密码与 `POSTGRES_PASSWORD` 并重建 API |
+| `docker compose` 报缺少变量或 API 启动即退出 | 是否在 `/home/anglao/moshang_backend` 执行；Compose 必填的 `POSTGRES_PASSWORD`、`JWT_SECRET`、`DOMAIN`、阿里云 AccessKey 是否齐全；生产 API 还需要 `WX_APPID`、`WX_SECRET` | 按 `.env.example` 补齐 `.env`。`PUBLIC_BASE_URL` 虽有默认值，仍应设为当前对外地址。生产 API 强制 `WX_MOCK=0`，不要改回 mock |
+| 迁移失败或新版本启动失败 | 迁移命令输出、`docker compose logs api`、发布前备份是否可用 | 不要继续启动新版本或手工改 `desk.schema_migrations` 掩盖失败。根据错误修复；必要时回退应用，数据库不兼容时按第 5 节恢复备份并接受备份后的数据丢失 |
+| 小程序能打开但 WebSocket 不更新/不重连 | 前端仓库 `msch_frontend` 的 `miniprogram/config/env.ts`、微信后台 socket 合法域名、`docker compose logs caddy`/`api` | 确认 `wss://anglaoworkshop.xyz:8443/ws` 与后台配置一致、证书有效、Caddy 正常；`/healthz` 正常不代表 WebSocket 链路正常 |
+| 头像无法加载或上传后丢了 | `PUBLIC_BASE_URL`、域名/端口是否和前端一致、`static` 卷是否仍存在 | 修正对外地址并重建 API；确认没有误删 `static` 卷。恢复备份前先确认文件在卷内，而不是只在宿主机临时目录 |
+| 磁盘被日志或备份写满 | `df -h`、`docker system df`、`/home/anglao/moshang-backups` 大小 | 清理过期备份前确认保留量；检查容器日志与 Docker daemon 日志限制。不要用删除数据卷的方式释放空间 |
+
+常用确认命令：
+
+```bash
+cd /home/anglao/moshang_backend
+docker compose ps
+docker compose config --services
+docker compose logs --tail=200 api
+docker compose logs --tail=200 caddy
+curl -fsS https://anglaoworkshop.xyz:8443/healthz
+```
