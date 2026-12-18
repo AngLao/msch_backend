@@ -17,6 +17,30 @@ export interface RealtimeServer {
   address(): AddressInfo | null;
   close(): Promise<void>;
   connectionCount(): number;
+  trafficStats(): RealtimeTrafficSnapshot;
+}
+
+export interface RealtimeOnlineUser {
+  userId: string;
+  connections: number;
+  connectedAt: string;
+  rxBytes: number;
+  txBytes: number;
+  totalBytes: number;
+}
+
+export interface RealtimeTrafficSnapshot {
+  sockets: number;
+  users: number;
+  authenticatedSockets: number;
+  anonymousSockets: number;
+  currentRxBytes: number;
+  currentTxBytes: number;
+  currentTotalBytes: number;
+  totalRxBytes: number;
+  totalTxBytes: number;
+  totalTotalBytes: number;
+  onlineUsers: RealtimeOnlineUser[];
 }
 
 export function createRealtimeServer(options: {
@@ -25,13 +49,18 @@ export function createRealtimeServer(options: {
 } = {}): RealtimeServer {
   const pingIntervalMs = options.pingIntervalMs ?? PING_INTERVAL_MS;
   const maxFrameBytes = options.maxFrameBytes ?? MAX_FRAME_BYTES;
-  const sockets = new Set<net.Socket>();
+  const connections = new Map<
+    net.Socket,
+    { openedAt: number; userId: string | null }
+  >();
+  let closedRxBytes = 0;
+  let closedTxBytes = 0;
   let pingTimer: ReturnType<typeof setInterval> | null = null;
 
   const handleConnection = (socket: net.Socket): void => {
     socket.setNoDelay(true);
     socket.setKeepAlive(true, 30_000);
-    sockets.add(socket);
+    connections.set(socket, { openedAt: Date.now(), userId: null });
 
     let userId: string | null = null;
     let closing = false;
@@ -68,13 +97,20 @@ export function createRealtimeServer(options: {
       if (userId === null) return;
       hub.remove(userId, peer);
       userId = null;
+      const connection = connections.get(socket);
+      if (connection) connection.userId = null;
     };
 
     const cleanup = (): void => {
       if (cleaned) return;
       cleaned = true;
       detachAuth();
-      sockets.delete(socket);
+      const connection = connections.get(socket);
+      if (connection) {
+        closedRxBytes += socket.bytesRead;
+        closedTxBytes += socket.bytesWritten;
+        connections.delete(socket);
+      }
     };
 
     const sendFrame = (frame: unknown, onSent?: () => void): void => {
@@ -113,6 +149,8 @@ export function createRealtimeServer(options: {
             if (closing || socket.destroyed) return;
             if (userId !== null && userId !== id) hub.remove(userId, peer);
             userId = id;
+            const connection = connections.get(socket);
+            if (connection) connection.userId = id;
             hub.add(id, peer);
             sendFrame({
               type: 'authOk',
@@ -231,7 +269,7 @@ export function createRealtimeServer(options: {
         protocolVersion: PROTOCOL_VERSION,
         serverTime: nowIso(),
       };
-      for (const socket of sockets) {
+      for (const socket of connections.keys()) {
         if (!socket.destroyed && socket.writable) {
           try {
             socket.write(serializeFrame(frame));
@@ -242,6 +280,66 @@ export function createRealtimeServer(options: {
       }
     }, pingIntervalMs);
     pingTimer.unref();
+  };
+
+  const trafficStats = (): RealtimeTrafficSnapshot => {
+    let currentRxBytes = 0;
+    let currentTxBytes = 0;
+    let authenticatedSockets = 0;
+    const byUser = new Map<
+      string,
+      { connections: number; connectedAt: number; rxBytes: number; txBytes: number }
+    >();
+    for (const [socket, connection] of connections) {
+      const rxBytes = socket.bytesRead;
+      const txBytes = socket.bytesWritten;
+      currentRxBytes += rxBytes;
+      currentTxBytes += txBytes;
+      if (connection.userId === null) continue;
+      authenticatedSockets += 1;
+      const existing = byUser.get(connection.userId);
+      if (existing) {
+        existing.connections += 1;
+        existing.connectedAt = Math.min(existing.connectedAt, connection.openedAt);
+        existing.rxBytes += rxBytes;
+        existing.txBytes += txBytes;
+      } else {
+        byUser.set(connection.userId, {
+          connections: 1,
+          connectedAt: connection.openedAt,
+          rxBytes,
+          txBytes,
+        });
+      }
+    }
+    const onlineUsers = [...byUser.entries()]
+      .map(([onlineUserId, entry]) => ({
+        userId: onlineUserId,
+        connections: entry.connections,
+        connectedAt: new Date(entry.connectedAt).toISOString(),
+        rxBytes: entry.rxBytes,
+        txBytes: entry.txBytes,
+        totalBytes: entry.rxBytes + entry.txBytes,
+      }))
+      .sort(
+        (left, right) =>
+          right.totalBytes - left.totalBytes || left.userId.localeCompare(right.userId),
+      );
+    const totalRxBytes = closedRxBytes + currentRxBytes;
+    const totalTxBytes = closedTxBytes + currentTxBytes;
+    return {
+      sockets: connections.size,
+      users: onlineUsers.length,
+      authenticatedSockets,
+      anonymousSockets: connections.size - authenticatedSockets,
+      currentRxBytes,
+      currentTxBytes,
+      currentTotalBytes: currentRxBytes + currentTxBytes,
+      totalRxBytes,
+      totalTxBytes,
+      totalTotalBytes: totalRxBytes + totalTxBytes,
+      onlineUsers,
+    };
   };
 
   return {
@@ -276,13 +374,14 @@ export function createRealtimeServer(options: {
       }
       if (server.listening) {
         const closed = new Promise<void>((resolve) => server.close(() => resolve()));
-        for (const socket of sockets) socket.destroy();
+        for (const socket of connections.keys()) socket.destroy();
         await closed;
       } else {
-        for (const socket of sockets) socket.destroy();
+        for (const socket of connections.keys()) socket.destroy();
       }
       hub.closeAll();
     },
-    connectionCount: () => sockets.size,
+    connectionCount: () => connections.size,
+    trafficStats,
   };
 }

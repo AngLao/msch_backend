@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import type pg from 'pg';
 import { buildAdminApp, SESSION_COOKIE } from '../src/admin/app.js';
 import type { AdminConfig } from '../src/admin/config.js';
-import { collectMetrics } from '../src/admin/metrics.js';
+import { collectMetrics, normalizeApiMetrics } from '../src/admin/metrics.js';
 import { startApiMetricsServer } from '../src/monitor/api-metrics.js';
 import { requestUnixJson } from '../src/monitor/unix-client.js';
 import { hashPassword, isValidPasswordHash, verifyPassword } from '../src/admin/password.js';
@@ -141,6 +141,22 @@ test('只读 Unix Socket 只提供聚合指标并可正常关闭清理', { skip:
           tcpConnections: 3,
           tcpSockets: 2,
           tcpUsers: 1,
+          tcpAuthenticatedSockets: 1,
+          tcpAnonymousSockets: 1,
+          tcpTraffic: {
+            current: { rxBytes: 10, txBytes: 20, totalBytes: 30 },
+            total: { rxBytes: 100, txBytes: 200, totalBytes: 300 },
+          },
+          onlineUsers: [
+            {
+              userId: 'u1',
+              connections: 1,
+              connectedAt: '2026-12-18T00:00:00.000Z',
+              rxBytes: 10,
+              txBytes: 20,
+              totalBytes: 30,
+            },
+          ],
           pool: { total: 4, idle: 3, waiting: 0 },
           uptimeSeconds: 120,
           rssBytes: 1024,
@@ -155,6 +171,22 @@ test('只读 Unix Socket 只提供聚合指标并可正常关闭清理', { skip:
         tcpConnections: 3,
         tcpSockets: 2,
         tcpUsers: 1,
+        tcpAuthenticatedSockets: 1,
+        tcpAnonymousSockets: 1,
+        tcpTraffic: {
+          current: { rxBytes: 10, txBytes: 20, totalBytes: 30 },
+          total: { rxBytes: 100, txBytes: 200, totalBytes: 300 },
+        },
+        onlineUsers: [
+          {
+            userId: 'u1',
+            connections: 1,
+            connectedAt: '2026-12-18T00:00:00.000Z',
+            rxBytes: 10,
+            txBytes: 20,
+            totalBytes: 30,
+          },
+        ],
         pool: { total: 4, idle: 3, waiting: 0 },
         uptimeSeconds: 120,
         rssBytes: 1024,
@@ -164,6 +196,91 @@ test('只读 Unix Socket 只提供聚合指标并可正常关闭清理', { skip:
     await server.close();
     assert.equal(existsSync(socketPath), false);
   } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('管理台归一化在线用户与业务流量并解析昵称', { skip: process.platform === 'win32' }, async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'msch-admin-'));
+  const socketPath = join(directory, 'metrics.sock');
+  const server = await startApiMetricsServer({
+    socketPath,
+    getSnapshot: async () => ({
+      capturedAt: '2026-12-18T00:00:00.000Z',
+      api: {
+        tcpConnections: 7,
+        tcpSockets: 3,
+        tcpUsers: 2,
+        tcpAuthenticatedSockets: 2,
+        tcpAnonymousSockets: 1,
+        tcpTraffic: {
+          current: { rxBytes: 10, txBytes: 20, totalBytes: 30 },
+          total: { rxBytes: 100, txBytes: 200, totalBytes: 300 },
+        },
+        onlineUsers: [
+          {
+            userId: 'u1',
+            connections: 2,
+            connectedAt: '2026-12-18T00:00:00.000Z',
+            rxBytes: 4,
+            txBytes: 6,
+            totalBytes: 10,
+          },
+          {
+            userId: 'u2',
+            connections: 1,
+            connectedAt: '2026-12-18T00:00:01.000Z',
+            rxBytes: 1,
+            txBytes: 2,
+            totalBytes: 3,
+          },
+        ],
+        pool: { total: 2, idle: 1, waiting: 0 },
+        uptimeSeconds: 10,
+        rssBytes: 1000,
+      },
+    }),
+  });
+  try {
+    const config: AdminConfig = {
+      enabled: true,
+      host: '127.0.0.1',
+      port: 3200,
+      databaseUrl: 'postgresql://unused:unused@127.0.0.1:1/unused',
+      username: 'admin',
+      passwordHash: 'unused',
+      dbWrites: false,
+      staticDir: resolve('data/static-unused'),
+      assetsDir: resolve('admin'),
+      apiMetricsSocket: socketPath,
+      sysmonSocket: join(tmpdir(), 'msch-missing-sysmon.sock'),
+      voiceVersion: 'edge-1',
+    };
+    const queries: unknown[][] = [];
+    const pool = {
+      query: async (sql: string, params: unknown[]) => {
+        queries.push([sql, params]);
+        return { rows: [{ id: 'u1', nickname: '张三' }] };
+      },
+      connect: async () => {
+        throw new Error('database unavailable');
+      },
+    } as unknown as pg.Pool;
+    const metrics = await collectMetrics(config, pool);
+    assert.equal(metrics.api.available, true);
+    assert.deepEqual(metrics.api.tcpTraffic, {
+      current: { rxBytes: 10, txBytes: 20, totalBytes: 30 },
+      total: { rxBytes: 100, txBytes: 200, totalBytes: 300 },
+    });
+    assert.equal(metrics.api.tcpAuthenticatedSockets, 2);
+    assert.equal(metrics.api.tcpAnonymousSockets, 1);
+    assert.equal(metrics.api.onlineUsers.length, 2);
+    assert.equal(metrics.api.onlineUsers[0]?.nickname, '张三');
+    assert.equal(metrics.api.onlineUsers[1]?.nickname, null);
+    assert.equal(queries.length, 1);
+    assert.deepEqual(queries[0]?.[1], [['u1', 'u2']]);
+  } finally {
+    await server.close();
     await rm(directory, { recursive: true, force: true });
   }
 });
@@ -194,6 +311,64 @@ test('采集器不可用或数据库连接失败时指标分区降级而不使�
   assert.equal(metrics.api.available, false);
   assert.equal(metrics.postgres.available, false);
   assert.equal(metrics.postgres.database, null);
+});
+
+test('管理台指标归一化在线用户、当前流量与累计流量', () => {
+  const normalized = normalizeApiMetrics({
+    api: {
+      tcpConnections: 7,
+      tcpSockets: 3,
+      tcpUsers: 2,
+      tcpAuthenticatedSockets: 2,
+      tcpAnonymousSockets: 1,
+      tcpTraffic: {
+        current: { rxBytes: 10, txBytes: 20, totalBytes: 999 },
+        total: { rxBytes: 100, txBytes: 200, totalBytes: 999 },
+      },
+      onlineUsers: [
+        {
+          userId: 'u1',
+          connections: 2,
+          connectedAt: '2026-12-18T00:00:00.000Z',
+          rxBytes: 4,
+          txBytes: 6,
+          totalBytes: 999,
+        },
+        {
+          userId: '',
+          connections: 1,
+          connectedAt: '2026-12-18T00:00:01.000Z',
+          rxBytes: 1,
+          txBytes: 2,
+        },
+        {
+          userId: 'u2',
+          connections: 1,
+          connectedAt: 'not-a-date',
+          rxBytes: 1,
+          txBytes: 2,
+        },
+      ],
+      pool: { total: 2, idle: 1, waiting: 0 },
+      uptimeSeconds: 10,
+      rssBytes: 1000,
+    },
+  });
+  assert.equal(normalized.available, true);
+  assert.deepEqual(normalized.tcpTraffic, {
+    current: { rxBytes: 10, txBytes: 20, totalBytes: 30 },
+    total: { rxBytes: 100, txBytes: 200, totalBytes: 300 },
+  });
+  assert.equal(normalized.onlineUsers.length, 1);
+  assert.deepEqual(normalized.onlineUsers[0], {
+    userId: 'u1',
+    nickname: null,
+    connections: 2,
+    connectedAt: '2026-12-18T00:00:00.000Z',
+    rxBytes: 4,
+    txBytes: 6,
+    totalBytes: 10,
+  });
 });
 
 test('管理接口拒绝跨站来源、缺少 CSRF 的修改和无会话访问', async () => {

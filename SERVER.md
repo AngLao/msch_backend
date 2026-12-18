@@ -233,7 +233,7 @@ docker compose logs --tail=100 db
 
 ### 3.1 本机管理台（可选）
 
-管理台用于数据库可视化浏览与受控修改、服务器与连接指标、语音缓存检查。它只在 `admin` profile 下启动，默认部署不受影响。管理台不需要管理域名、TLS 证书或局域网放行：Compose 只把容器端口发布到宿主机回环地址 `127.0.0.1:${ADMIN_LOCAL_PORT:-9443}`，不监听 `0.0.0.0`，也不经过公网 Caddy。
+管理台用于数据库可视化浏览与受控修改、服务器与连接指标、语音缓存检查。它只在 `admin` profile 下启动，默认部署不受影响。管理台不需要管理域名、TLS 证书或局域网放行：Compose 只把容器端口发布到宿主机回环地址 `127.0.0.1:${ADMIN_LOCAL_PORT:-9443}`，不监听 `0.0.0.0`，也不经过公网 Caddy。运行总览中的「当前连接用户与业务流量」展示当前在线用户 ID、昵称、连接数、最早连接时间，以及当前业务 TCP 连接的收发数据量、当前进程累计传输总量和已认证/未认证连接数；统计仅包含业务 TCP 应用层收发字节（含协议与心跳帧，不含 HTTPS 静态资源），累计值从 API 进程本次启动开始，API 重启后归零。
 
 访问方式：
 
@@ -464,7 +464,7 @@ curl -fsS https://anglaoworkshop.xyz:35338/healthz
 | 磁盘被日志或备份写满 | `df -h`、`docker system df`、`/home/anglao/moshang-backups` 大小 | 清理过期备份前确认保留量；检查容器日志与 Docker daemon 日志限制。不要用删除数据卷的方式释放空间 |
 | 管理台本机地址打不开 | `docker compose --profile admin ps`、`admin` 日志、是否已执行 `docker compose --profile admin up -d`、`ADMIN_LOCAL_PORT` 是否冲突 | 在服务器本机请求 `http://127.0.0.1:<端口>/admin/`；远程访问需保持 SSH 端口转发。确认 `ss -ltn` 中端口只绑定 `127.0.0.1`，不要把管理端口改为局域网或公网绑定 |
 | 管理台提示来源无效或无法登录 | 浏览器地址是否是当前转发的本机地址，是否混用了 `localhost` 与 `127.0.0.1` 或不同端口 | 使用页面实际来源的完整地址；管理接口只接受 Origin 与 Host 一致的同源请求，拒绝跨源和非 HTTP(S) 来源。登录失败次数过多会暂时限速，稍后重试 |
-| 管理台主机或连接指标不可用 | `docker compose --profile admin logs sysmon`、API 日志、`monitor` 卷是否存在 | 停止 `sysmon` 或 API 时对应区块显示不可用，其余页面仍可使用；确认 `sysmon` 以管理员启动的 profile 运行且没有挂载 Docker Socket。不要用放宽权限到宿主机根目录的方式修复 |
+| 管理台主机或连接指标不可用 | `docker compose --profile admin logs sysmon`、API 日志、`monitor` 卷是否存在 | 停止 `sysmon` 或 API 时对应区块显示不可用，其余页面仍可使用；确认 `sysmon` 以管理员启动的 profile 运行且没有挂载 Docker Socket。在线用户与流量区块不可用时，确认管理台与 API 共用 `monitor` 卷、API 为包含流量统计的新镜像；累计传输量在 API 容器重建或进程重启后归零属于预期行为。不要用放宽权限到宿主机根目录的方式修复 |
 | 管理台数据库编辑按钮不可用 | `ADMIN_DB_WRITES` 是否为 `1`、当前表是否在可写白名单 | 默认只读是预期行为；只有用户资料的昵称、省份、城市可改。计分、历史、成员、outbox 和缓存表不能通过管理台写入，应通过业务接口或维护流程处理 |
 
 常用确认命令：

@@ -88,12 +88,12 @@ npm run smoke
 - 入口：`http://127.0.0.1:9443/admin/`（端口由 `ADMIN_LOCAL_PORT` 指定）。凭据由 `ADMIN_USERNAME` 与 `ADMIN_PASSWORD_HASH` 配置，独立于小程序 JWT；哈希由 `npm run admin:password:prod` 生成。
 - 远程访问：在管理终端执行 `ssh -N -L 9443:127.0.0.1:9443 anglao@服务器`，再打开本机 `http://127.0.0.1:9443/admin/`。也可在服务器本机用浏览器访问。
 - 认证：登录后的随机会话只保存在管理进程内存，重启即失效；Cookie 为 `HttpOnly`、`SameSite=Strict`（仅本机 HTTP，不设置 `Secure`），30 分钟空闲过期、8 小时绝对过期。所有修改请求同时校验同源 Origin、会话和 `x-admin-csrf` 请求头。登录失败限速，失败不写数据库。管理接口使用独立 JSON 和真实 HTTP 状态码，不使用小程序统一信封。
-- 只读指标：`GET /admin/api/metrics` 返回主机负载（1/5/15 分钟、CPU、内存、交换区、运行时间）、默认路由网卡的上下行速率与累计字节、API 的 TCP 连接/业务长连接/连接池指标、PostgreSQL 连接数与状态；`GET /admin/api/voice-cache` 返回语音缓存的健康、失败、版本/昵称过期、缺失、大小不符、路径无效和孤儿文件统计。
+- 只读指标：`GET /admin/api/metrics` 返回主机负载（1/5/15 分钟、CPU、内存、交换区、运行时间）、默认路由网卡的上下行速率与累计字节、API 的 TCP 连接/业务长连接/连接池指标、PostgreSQL 连接数与状态；其中业务 TCP 指标包含当前在线用户（用户 ID、昵称、连接数、最早连接时间）、当前连接收发字节与合计、当前进程累计收发字节与合计，以及已认证/未认证连接数。累计值从 API 进程本次启动开始，进程重启后归零；字节数是业务 TCP 应用层收发量（含协议与心跳帧，不含 HTTPS 静态资源）。`GET /admin/api/voice-cache` 返回语音缓存的健康、失败、版本/昵称过期、缺失、大小不符、路径无效和孤儿文件统计。
 - 数据库：`GET /admin/api/tables` 从 `pg_catalog` 读取 `desk` 表结构；`POST /admin/api/tables/:table/query` 支持列筛选、排序、分页，在 `REPEATABLE READ READ ONLY` 事务中执行并设置 5 秒语句超时；不提供任意 SQL、插入或删除。
 - 受控修改：`POST /admin/api/tables/users/update` 仅在 `ADMIN_DB_WRITES=1` 时可用，只接受昵称、省份和城市，要求主键与 `xmin` 行版本同时匹配；冲突返回 409。昵称复用服务端昵称校验；改名后由游戏 API 现有的语音哈希检查按需重建，管理台不直接操作游戏进程的 TTS 队列。其余 `desk` 表全部只读。
 - 审计：成功的数据修改与审计记录在同一事务写入 `desk.admin_audit_log`，只记录操作者、表、主键、修改列名和时间，不记录字段值；`GET /admin/api/audit` 只返回这些元数据。
 - 语音缓存检查只返回聚合统计和方言名，不返回昵称、用户 ID、文件名或音频；校验路径位于 `STATIC_DIR/voice` 内、不跟随符号链接，不提供试听、下载、删除或重建。
-- 主机指标由只读 `sysmon` 进程读取宿主机 `/proc` 后经共享卷 Unix Socket 提供；公网 API 的只读指标 Socket 只提供连接数等聚合值，不新增监听端口。采集器或指标 Socket 不可用时对应区块显示不可用，登录和数据库功能不受影响。
+- 主机指标由只读 `sysmon` 进程读取宿主机 `/proc` 后经共享卷 Unix Socket 提供；公网 API 的只读指标 Socket 提供连接数、在线用户的用户 ID/连接数/连接时间/收发字节与当前进程累计业务流量，不返回 token、openid 或原始报文，也不新增公网监听端口。在线用户昵称由管理进程按用户 ID 从 `desk.users` 解析；昵称解析失败时仍显示用户 ID 和流量。采集器或指标 Socket 不可用时对应区块显示不可用，登录和数据库功能不受影响。
 
 ## 接口契约（TCP v4）
 

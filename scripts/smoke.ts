@@ -307,6 +307,42 @@ async function smokeAdminPanel(userId: string): Promise<void> {
   csrf = session.csrfToken;
   assert.ok(csrf.length > 20);
 
+  const metrics = await request('/admin/api/metrics');
+  assert.equal(metrics.status, 200, '管理台指标接口失败');
+  const apiMetrics = metrics.payload.api as
+    | {
+        available?: unknown;
+        onlineUsers?: unknown;
+        tcpTraffic?: { total?: { totalBytes?: unknown } };
+      }
+    | undefined;
+  assert.equal(apiMetrics?.available, true, '管理台未读取到 API 指标');
+  const onlineUsers = apiMetrics?.onlineUsers;
+  assert.ok(Array.isArray(onlineUsers), '管理台未返回在线用户列表');
+  assert.ok(
+    onlineUsers.some((item) => {
+      if (typeof item !== 'object' || item === null) return false;
+      const user = item as {
+        userId?: unknown;
+        connections?: unknown;
+        totalBytes?: unknown;
+      };
+      return (
+        user.userId === userId &&
+        typeof user.connections === 'number' &&
+        user.connections >= 1 &&
+        typeof user.totalBytes === 'number' &&
+        user.totalBytes > 0
+      );
+    }),
+    '管理台在线用户列表缺少当前冒烟用户或传输数据量',
+  );
+  const totalTraffic = apiMetrics?.tcpTraffic?.total?.totalBytes;
+  assert.ok(
+    typeof totalTraffic === 'number' && totalTraffic > 0,
+    '管理台缺少业务 TCP 累计传输数据量',
+  );
+
   const withoutCsrf = await request('/admin/api/tables/users/query', {
     method: 'POST',
     body: { pageSize: 25, offset: 0, filter: [] },

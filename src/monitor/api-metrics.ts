@@ -8,10 +8,32 @@ export interface ApiMetricsSnapshot {
     tcpConnections: number | null;
     tcpSockets: number;
     tcpUsers: number;
+    tcpAuthenticatedSockets: number;
+    tcpAnonymousSockets: number;
+    tcpTraffic: {
+      current: ApiTrafficTotals;
+      total: ApiTrafficTotals;
+    };
+    onlineUsers: ApiOnlineUser[];
     pool: { total: number; idle: number; waiting: number };
     uptimeSeconds: number;
     rssBytes: number;
   };
+}
+
+export interface ApiTrafficTotals {
+  rxBytes: number;
+  txBytes: number;
+  totalBytes: number;
+}
+
+export interface ApiOnlineUser {
+  userId: string;
+  connections: number;
+  connectedAt: string;
+  rxBytes: number;
+  txBytes: number;
+  totalBytes: number;
 }
 
 export interface ApiMetricsServer {

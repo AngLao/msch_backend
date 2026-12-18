@@ -196,3 +196,68 @@ test('auth 可在认证后再次发送刷新身份，重复失败认证以 close
     client.close();
   }
 });
+
+test('业务 TCP 统计当前在线用户、当前连接传输量与进程累计传输量', async () => {
+  const userId = 'traffic-user-a';
+  const token = await auth.signToken(userId);
+  const before = realtime.trafficStats();
+  const first = new TcpFrameClient(host, port);
+  let second: TcpFrameClient | null = null;
+  try {
+    await first.open();
+    first.send({ type: 'ping', protocolVersion: 4 });
+    await first.next((frame) => frame.type === 'pong');
+    first.send({ type: 'auth', protocolVersion: 4, token });
+    await first.next((frame) => frame.type === 'authOk');
+
+    let snapshot = realtime.trafficStats();
+    assert.equal(snapshot.currentTotalBytes, snapshot.currentRxBytes + snapshot.currentTxBytes);
+    assert.equal(snapshot.totalTotalBytes, snapshot.totalRxBytes + snapshot.totalTxBytes);
+    assert.equal(
+      snapshot.authenticatedSockets + snapshot.anonymousSockets,
+      snapshot.sockets,
+    );
+    assert.ok(snapshot.totalRxBytes >= before.totalRxBytes);
+    assert.ok(snapshot.totalTxBytes >= before.totalTxBytes);
+    const single = snapshot.onlineUsers.find((user) => user.userId === userId);
+    assert.ok(single);
+    assert.equal(single.connections, 1);
+    assert.ok(single.rxBytes > 0);
+    assert.ok(single.txBytes > 0);
+    assert.equal(single.totalBytes, single.rxBytes + single.txBytes);
+    assert.equal(Number.isNaN(Date.parse(single.connectedAt)), false);
+
+    second = new TcpFrameClient(host, port);
+    await second.open();
+    second.send({ type: 'auth', protocolVersion: 4, token });
+    await second.next((frame) => frame.type === 'authOk');
+    snapshot = realtime.trafficStats();
+    const both = snapshot.onlineUsers.find((user) => user.userId === userId);
+    assert.ok(both);
+    assert.equal(both.connections, 2);
+    assert.ok(both.totalBytes >= single.totalBytes);
+    const cumulativeTotal = snapshot.totalTotalBytes;
+
+    first.close();
+    second.close();
+    await first.waitForClose();
+    await second.waitForClose();
+    let after = realtime.trafficStats();
+    for (
+      let attempt = 0;
+      attempt < 50 && after.onlineUsers.some((user) => user.userId === userId);
+      attempt += 1
+    ) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      after = realtime.trafficStats();
+    }
+    assert.equal(
+      after.onlineUsers.some((user) => user.userId === userId),
+      false,
+    );
+    assert.ok(after.totalTotalBytes >= cumulativeTotal);
+  } finally {
+    first.close();
+    second?.close();
+  }
+});

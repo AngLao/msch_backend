@@ -4,7 +4,6 @@ import { config } from './config.js';
 import { closeDb, pool } from './db.js';
 import { createIngressServer, type IngressServer } from './ingress.js';
 import { startApiMetricsServer, type ApiMetricsServer } from './monitor/api-metrics.js';
-import { hub } from './realtime/hub.js';
 import { createRealtimeServer } from './realtime/tcp.js';
 import { startOutboxWorker, type OutboxWorkerHandle } from './services/outbox.js';
 
@@ -60,7 +59,7 @@ async function main(): Promise<void> {
         metricsServer = await startApiMetricsServer({
           socketPath: config.apiMetricsSocket,
           getSnapshot: async () => {
-            const realtime = hub.stats();
+            const realtime = realtimeServer.trafficStats();
             const httpConnections = await countTcpConnections(app);
             const totalConnections =
               httpConnections === null
@@ -74,6 +73,21 @@ async function main(): Promise<void> {
                 tcpConnections: totalConnections,
                 tcpSockets: realtime.sockets,
                 tcpUsers: realtime.users,
+                tcpAuthenticatedSockets: realtime.authenticatedSockets,
+                tcpAnonymousSockets: realtime.anonymousSockets,
+                tcpTraffic: {
+                  current: {
+                    rxBytes: realtime.currentRxBytes,
+                    txBytes: realtime.currentTxBytes,
+                    totalBytes: realtime.currentTotalBytes,
+                  },
+                  total: {
+                    rxBytes: realtime.totalRxBytes,
+                    txBytes: realtime.totalTxBytes,
+                    totalBytes: realtime.totalTotalBytes,
+                  },
+                },
+                onlineUsers: realtime.onlineUsers,
                 pool: {
                   total: pool.totalCount,
                   idle: pool.idleCount,

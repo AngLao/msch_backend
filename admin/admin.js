@@ -160,7 +160,15 @@ function clearSensitiveView() {
   state.lastResult = undefined;
   state.loadingRows = false;
   state.editContext = null;
-  for (const id of ['rows-head', 'rows-body', 'cache-table', 'audit-body', 'table-list', 'edit-fields']) {
+  for (const id of [
+    'rows-head',
+    'rows-body',
+    'cache-table',
+    'audit-body',
+    'table-list',
+    'edit-fields',
+    'online-users-table',
+  ]) {
     $(id)?.replaceChildren();
   }
   for (const id of [
@@ -190,6 +198,7 @@ function clearSensitiveView() {
   for (const id of ['host-state', 'network-state', 'api-state', 'pg-state', 'cache-state']) {
     setBadge(id, '读取中', '');
   }
+  $('online-users-empty').hidden = true;
   $('audit-empty').hidden = true;
 }
 
@@ -231,10 +240,20 @@ function clearOverviewData() {
     'pg-active',
     'pg-waiting',
     'pg-server-total',
+    'online-users',
+    'online-users-detail',
+    'online-sockets',
+    'online-sockets-detail',
+    'online-traffic-current',
+    'online-traffic-current-detail',
+    'online-traffic-total',
+    'online-traffic-total-detail',
   ]) {
     setText(id, '—');
   }
-  for (const id of ['host-state', 'network-state', 'api-state', 'pg-state', 'cache-state']) {
+  $('online-users-table')?.replaceChildren();
+  $('online-users-empty').hidden = true;
+  for (const id of ['host-state', 'network-state', 'api-state', 'pg-state', 'online-state', 'cache-state']) {
     setBadge(id, '读取中', '');
   }
   $('cpu-bar').style.width = '0%';
@@ -296,6 +315,9 @@ async function loadOverview() {
       setBadge('network-state', '不可用', 'error');
       setBadge('api-state', '不可用', 'error');
       setBadge('pg-state', '不可用', 'error');
+      setBadge('online-state', '不可用', 'error');
+      $('online-users-table')?.replaceChildren();
+      $('online-users-empty').hidden = true;
     }
     if (cacheResult.status === 'fulfilled') {
       renderVoiceCache(cacheResult.value);
@@ -411,6 +433,8 @@ function renderMetrics(metrics) {
     setText('pg-server-total', '—');
   }
 
+  renderOnlineTraffic(apiMetrics);
+
   if (metrics.capturedAt !== state.lastMetricsAt) {
     state.lastMetricsAt = metrics.capturedAt;
     pushHistory(state.history.cpu, host.available ? host.cpuPercent : null);
@@ -427,6 +451,82 @@ function renderMetrics(metrics) {
       { values: state.history.tx, color: '#b7791f' },
     ]);
   }
+}
+
+function renderOnlineTraffic(apiMetrics) {
+  const body = $('online-users-table');
+  body.replaceChildren();
+  if (!apiMetrics.available) {
+    setBadge('online-state', '不可用', 'error');
+    for (const id of [
+      'online-users',
+      'online-users-detail',
+      'online-sockets',
+      'online-sockets-detail',
+      'online-traffic-current',
+      'online-traffic-current-detail',
+      'online-traffic-total',
+      'online-traffic-total-detail',
+    ]) {
+      setText(id, '—');
+    }
+    $('online-users-empty').hidden = true;
+    return;
+  }
+
+  setBadge('online-state', '正常', 'ok');
+  const users = Array.isArray(apiMetrics.onlineUsers) ? apiMetrics.onlineUsers : [];
+  setText('online-users', apiMetrics.tcpUsers === null ? '—' : `${apiMetrics.tcpUsers} 人`);
+  setText('online-users-detail', '当前已认证用户');
+  setText(
+    'online-sockets',
+    apiMetrics.tcpSockets === null ? '—' : `${apiMetrics.tcpSockets} 个`,
+  );
+  setText(
+    'online-sockets-detail',
+    apiMetrics.tcpAuthenticatedSockets === null || apiMetrics.tcpAnonymousSockets === null
+      ? '—'
+      : `已认证 ${apiMetrics.tcpAuthenticatedSockets} / 未认证 ${apiMetrics.tcpAnonymousSockets}`,
+  );
+
+  const traffic = apiMetrics.tcpTraffic;
+  if (traffic) {
+    setText('online-traffic-current', formatBytes(traffic.current.totalBytes));
+    setText(
+      'online-traffic-current-detail',
+      `接收 ${formatBytes(traffic.current.rxBytes)} · 发送 ${formatBytes(traffic.current.txBytes)}`,
+    );
+    setText('online-traffic-total', formatBytes(traffic.total.totalBytes));
+    setText(
+      'online-traffic-total-detail',
+      `接收 ${formatBytes(traffic.total.rxBytes)} · 发送 ${formatBytes(traffic.total.txBytes)}`,
+    );
+  } else {
+    setText('online-traffic-current', '—');
+    setText('online-traffic-current-detail', '—');
+    setText('online-traffic-total', '—');
+    setText('online-traffic-total-detail', '—');
+  }
+
+  for (const user of users) {
+    const tr = document.createElement('tr');
+    const values = [
+      user.nickname || '未知用户',
+      user.userId,
+      `${user.connections} 个`,
+      formatDateTime(user.connectedAt),
+      formatBytes(user.rxBytes),
+      formatBytes(user.txBytes),
+      formatBytes(user.totalBytes),
+    ];
+    for (const value of values) {
+      const td = document.createElement('td');
+      td.textContent = value;
+      tr.append(td);
+    }
+    body.append(tr);
+  }
+  $('online-users-empty').hidden = users.length > 0;
 }
 
 function renderVoiceCache(cache) {

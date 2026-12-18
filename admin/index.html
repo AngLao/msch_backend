@@ -133,6 +133,55 @@
 
             <article class="card card-wide">
               <div class="card-heading">
+                <h3>当前连接用户与业务流量</h3>
+                <span id="online-state" class="badge">读取中</span>
+              </div>
+              <div class="stat-grid">
+                <div class="stat">
+                  <span>当前在线用户</span>
+                  <strong id="online-users">—</strong>
+                  <small id="online-users-detail">—</small>
+                </div>
+                <div class="stat">
+                  <span>当前业务 TCP 连接</span>
+                  <strong id="online-sockets">—</strong>
+                  <small id="online-sockets-detail">—</small>
+                </div>
+                <div class="stat">
+                  <span>当前连接传输合计</span>
+                  <strong id="online-traffic-current">—</strong>
+                  <small id="online-traffic-current-detail">—</small>
+                </div>
+                <div class="stat">
+                  <span>累计传输总量</span>
+                  <strong id="online-traffic-total">—</strong>
+                  <small id="online-traffic-total-detail">—</small>
+                </div>
+              </div>
+              <p class="muted small">
+                统计业务 TCP 长连接的应用层收发字节（含协议与心跳帧，不含 HTTPS 静态资源）；累计值从 API 进程本次启动开始，进程重启后归零。在线用户仅列出已认证连接。
+              </p>
+              <div class="table-wrap compact">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>用户</th>
+                      <th>用户 ID</th>
+                      <th>连接数</th>
+                      <th>最早连接时间</th>
+                      <th>接收（客户端→服务端）</th>
+                      <th>发送（服务端→客户端）</th>
+                      <th>当前传输合计</th>
+                    </tr>
+                  </thead>
+                  <tbody id="online-users-table"></tbody>
+                </table>
+              </div>
+              <p id="online-users-empty" class="empty-state" hidden>当前没有已认证的业务 TCP 连接</p>
+            </article>
+
+            <article class="card card-wide">
+              <div class="card-heading">
                 <h3>语音缓存</h3>
                 <span id="cache-state" class="badge">读取中</span>
               </div>

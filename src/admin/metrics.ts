@@ -9,9 +9,32 @@ export interface ApiMetrics {
   tcpConnections: number | null;
   tcpSockets: number | null;
   tcpUsers: number | null;
+  tcpAuthenticatedSockets: number | null;
+  tcpAnonymousSockets: number | null;
+  tcpTraffic: {
+    current: TrafficTotals;
+    total: TrafficTotals;
+  } | null;
+  onlineUsers: OnlineUserMetric[];
   pool: { total: number; idle: number; waiting: number } | null;
   uptimeSeconds: number | null;
   rssBytes: number | null;
+}
+
+export interface TrafficTotals {
+  rxBytes: number;
+  txBytes: number;
+  totalBytes: number;
+}
+
+export interface OnlineUserMetric {
+  userId: string;
+  nickname: string | null;
+  connections: number;
+  connectedAt: string;
+  rxBytes: number;
+  txBytes: number;
+  totalBytes: number;
 }
 
 export interface PostgresMetrics {
@@ -61,6 +84,10 @@ function finiteOrNull(value: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) ? value : null;
 }
 
+function nonNegativeOrNull(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null;
+}
+
 function normalizeHost(raw: unknown): AdminMetrics['host'] {
   if (!isRecord(raw)) return unavailableHost;
   if (raw.available !== true) return unavailableHost;
@@ -106,20 +133,73 @@ const unavailableApi: ApiMetrics = {
   tcpConnections: null,
   tcpSockets: null,
   tcpUsers: null,
+  tcpAuthenticatedSockets: null,
+  tcpAnonymousSockets: null,
+  tcpTraffic: null,
+  onlineUsers: [],
   pool: null,
   uptimeSeconds: null,
   rssBytes: null,
 };
 
-function normalizeApi(raw: unknown): ApiMetrics {
+function normalizeTrafficTotals(raw: unknown): TrafficTotals | null {
+  if (!isRecord(raw)) return null;
+  const rxBytes = nonNegativeOrNull(raw.rxBytes);
+  const txBytes = nonNegativeOrNull(raw.txBytes);
+  if (rxBytes === null || txBytes === null) return null;
+  return { rxBytes, txBytes, totalBytes: rxBytes + txBytes };
+}
+
+function normalizeOnlineUsers(raw: unknown): OnlineUserMetric[] {
+  if (!Array.isArray(raw)) return [];
+  const users: OnlineUserMetric[] = [];
+  for (const item of raw) {
+    if (!isRecord(item)) continue;
+    if (typeof item.userId !== 'string' || item.userId.length === 0) continue;
+    if (
+      typeof item.connectedAt !== 'string' ||
+      Number.isNaN(Date.parse(item.connectedAt))
+    ) {
+      continue;
+    }
+    const connections = nonNegativeOrNull(item.connections);
+    const rxBytes = nonNegativeOrNull(item.rxBytes);
+    const txBytes = nonNegativeOrNull(item.txBytes);
+    if (connections === null || rxBytes === null || txBytes === null) continue;
+    users.push({
+      userId: item.userId,
+      nickname: null,
+      connections,
+      connectedAt: item.connectedAt,
+      rxBytes,
+      txBytes,
+      totalBytes: rxBytes + txBytes,
+    });
+  }
+  return users;
+}
+
+export function normalizeApiMetrics(raw: unknown): ApiMetrics {
   if (!isRecord(raw) || !isRecord(raw.api)) return unavailableApi;
   const api = raw.api;
   const poolRaw = isRecord(api.pool) ? api.pool : null;
+  const tcpTrafficRaw = isRecord(api.tcpTraffic) ? api.tcpTraffic : null;
+  const currentTraffic = tcpTrafficRaw
+    ? normalizeTrafficTotals(tcpTrafficRaw.current)
+    : null;
+  const totalTraffic = tcpTrafficRaw ? normalizeTrafficTotals(tcpTrafficRaw.total) : null;
   return {
     available: true,
     tcpConnections: finiteOrNull(api.tcpConnections),
     tcpSockets: finiteOrNull(api.tcpSockets),
     tcpUsers: finiteOrNull(api.tcpUsers),
+    tcpAuthenticatedSockets: nonNegativeOrNull(api.tcpAuthenticatedSockets),
+    tcpAnonymousSockets: nonNegativeOrNull(api.tcpAnonymousSockets),
+    tcpTraffic:
+      currentTraffic && totalTraffic
+        ? { current: currentTraffic, total: totalTraffic }
+        : null,
+    onlineUsers: normalizeOnlineUsers(api.onlineUsers),
     pool: poolRaw
       ? {
           total: finiteOrNull(poolRaw.total) ?? 0,
@@ -141,10 +221,37 @@ async function collectHost(config: AdminConfig): Promise<AdminMetrics['host']> {
   }
 }
 
-async function collectApi(config: AdminConfig): Promise<ApiMetrics> {
+async function resolveNicknames(
+  pool: pg.Pool,
+  userIds: string[],
+): Promise<Map<string, string>> {
+  if (userIds.length === 0) return new Map();
+  const result = await pool.query<{ id: string; nickname: string }>(
+    'SELECT id, nickname FROM desk.users WHERE id = ANY($1::varchar[])',
+    [userIds],
+  );
+  return new Map(result.rows.map((row) => [row.id, row.nickname]));
+}
+
+async function collectApi(config: AdminConfig, pool: pg.Pool): Promise<ApiMetrics> {
   try {
     const raw = await requestUnixJson(config.apiMetricsSocket, '/snapshot', 1500);
-    return normalizeApi(raw);
+    const metrics = normalizeApiMetrics(raw);
+    if (metrics.available && metrics.onlineUsers.length > 0) {
+      try {
+        const nicknames = await resolveNicknames(
+          pool,
+          metrics.onlineUsers.map((user) => user.userId),
+        );
+        metrics.onlineUsers = metrics.onlineUsers.map((user) => ({
+          ...user,
+          nickname: nicknames.get(user.userId) ?? null,
+        }));
+      } catch {
+        // 昵称解析失败不影响连接与流量指标
+      }
+    }
+    return metrics;
   } catch {
     return unavailableApi;
   }
@@ -220,7 +327,7 @@ export async function collectMetrics(
 ): Promise<AdminMetrics> {
   const [host, api, postgres] = await Promise.all([
     collectHost(config),
-    collectApi(config),
+    collectApi(config, pool),
     collectPostgres(pool),
   ]);
   return {
