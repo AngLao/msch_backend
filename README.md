@@ -109,8 +109,10 @@ npm run smoke
 
 ### Live
 
-`req.path`：`/live/getSnapshot`、`/live/getCurrent`、`/live/getRooms`（管理员）、`/live/startRoom`（管理员）、`/live/join`、`/live/giveScore`（`opId` 幂等）、`/live/refundScore`、`/live/endGame`、`/live/renameGame`、`/live/shiftMaster`、`/live/setOnlookers`、`/live/kickMembers`、`/live/addTaiBan`、`/live/closeTaiBan`、`/live/getInviteCode`（管理员，PNG 以 base64 返回）。
+`req.path`：`/live/getSnapshot`、`/live/getMyRooms`（当前用户全部进行中房间快照，按 `roomNo` 升序）、`/live/getCurrent`（旧版单房间兼容接口，新前端不再调用）、`/live/getRooms`（管理员）、`/live/startRoom`（管理员）、`/live/join`、`/live/giveScore`（`opId` 幂等）、`/live/refundScore`、`/live/endGame`、`/live/renameGame`、`/live/shiftMaster`、`/live/setOnlookers`、`/live/kickMembers`、`/live/addTaiBan`、`/live/closeTaiBan`、`/live/getInviteCode`（管理员，PNG 以 base64 返回）。
 
+- `/live/getMyRooms`：登录后请求 `{}`，返回 `{ rooms: LiveSnapshot[] }`；仅包含当前用户已加入（`left_at IS NULL` 且非台板/虚拟成员）的 `status: 1` 对局，含在座与旁观成员，排除被踢/已退出/已结束，按 `roomNo` 升序；全部快照在同一 `REPEATABLE READ READ ONLY` 事务内构建。前端同步：新前端首页与后台改用该接口替代 `/live/getCurrent`，旧后端会返回 `201`「接口不存在」，需后端先上线再发布小程序。
+- `/live/getCurrent` 保留用于兼容旧前端，返回单个当前进行中对局快照或 `null`。
 - `/live/endGame` 结束时若没有任何真实用户成员（仅有台板/虚拟成员也算空房间）且没有给分流水，会删除该 `live_games` 记录且不生成历史，返回的 `completionSeq` 为 `null`。
 
 - 所有写操作在事务中锁定 `live_games` 行、校验管理员/成员权限、修改成员/流水并递增 `revision`；结束后拒绝任何 Live 写操作。

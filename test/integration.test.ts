@@ -8,6 +8,7 @@ type DbModule = typeof import('../src/db.js');
 type LiveQuery = typeof import('../src/services/live-query.js');
 type LiveScore = typeof import('../src/services/live-score.js');
 type LiveEnd = typeof import('../src/services/live-end.js');
+type LiveManage = typeof import('../src/services/live-manage.js');
 type LiveCore = typeof import('../src/services/live-core.js');
 type HistoryService = typeof import('../src/services/history.js');
 type AdminHistory = typeof import('../src/services/admin-history.js');
@@ -23,6 +24,7 @@ let dbModule: DbModule;
 let liveQuery: LiveQuery;
 let liveScore: LiveScore;
 let liveEnd: LiveEnd;
+let liveManage: LiveManage;
 let liveCore: LiveCore;
 let historyService: HistoryService;
 let adminHistory: AdminHistory;
@@ -155,6 +157,7 @@ before(async () => {
   liveQuery = await import('../src/services/live-query.js');
   liveScore = await import('../src/services/live-score.js');
   liveEnd = await import('../src/services/live-end.js');
+  liveManage = await import('../src/services/live-manage.js');
   liveCore = await import('../src/services/live-core.js');
   historyService = await import('../src/services/history.js');
   adminHistory = await import('../src/services/admin-history.js');
@@ -1037,6 +1040,82 @@ test('getSnapshot 使用单一 REPEATABLE READ 快照，不混用提交后的版
   assert.equal(current.members.find((member) => member.userId === 'admin')?.totalScore, -10);
 });
 
+test('getMyRooms 返回全部进行中房间快照，按房间编号升序并排除被踢、退出与已结束', async () => {
+  await setupUsers();
+  await insertUser('outsider', 'user', '局外');
+
+  const empty = await liveQuery.getMyRooms('u1');
+  assert.deepEqual(empty.rooms, []);
+  await assert.rejects(
+    liveQuery.getMyRooms('missing-user'),
+    (error: unknown) => assertBizError(error, 203),
+  );
+
+  const room3 = await liveQuery.startRoom('admin', 3);
+  await liveQuery.joinGame('u1', { gameId: room3.gameId });
+  const room1 = await liveQuery.startRoom('admin', 1);
+  await liveQuery.joinGame('admin', { gameId: room1.gameId });
+  await liveQuery.joinGame('u1', { gameId: room1.gameId });
+  await liveQuery.joinGame('u2', { gameId: room1.gameId });
+  await liveManage.setOnlookers('admin', room1.gameId, ['u2'], []);
+
+  const mine = await liveQuery.getMyRooms('u1');
+  assert.deepEqual(
+    mine.rooms.map((room) => ({ gameId: room.gameId, roomNo: room.roomNo })),
+    [
+      { gameId: room1.gameId, roomNo: 1 },
+      { gameId: room3.gameId, roomNo: 3 },
+    ],
+  );
+  assert.equal(mine.rooms[0]?.viewerRole, 'user');
+  assert.equal(mine.rooms[0]?.isActiveMember, true);
+  assert.equal(mine.rooms[0]?.status, 1);
+  assert.equal(mine.rooms[0]?.members.find((member) => member.userId === 'u2')?.isOnlooker, true);
+
+  const onlookerRooms = await liveQuery.getMyRooms('u2');
+  assert.deepEqual(
+    onlookerRooms.rooms.map((room) => room.gameId),
+    [room1.gameId],
+  );
+  assert.equal(
+    onlookerRooms.rooms[0]?.members.find((member) => member.userId === 'u2')?.isOnlooker,
+    true,
+  );
+
+  const adminRooms = await liveQuery.getMyRooms('admin');
+  assert.deepEqual(
+    adminRooms.rooms.map((room) => room.gameId),
+    [room1.gameId],
+  );
+  assert.equal(adminRooms.rooms[0]?.viewerRole, 'admin');
+
+  const outsiderRooms = await liveQuery.getMyRooms('outsider');
+  assert.deepEqual(outsiderRooms.rooms, []);
+
+  await liveManage.kickMembers('admin', room1.gameId, ['u2']);
+  assert.deepEqual((await liveQuery.getMyRooms('u2')).rooms, []);
+
+  await liveQuery.joinGame('u3', { gameId: room3.gameId });
+  assert.deepEqual(
+    (await liveQuery.getMyRooms('u3')).rooms.map((room) => room.gameId),
+    [room3.gameId],
+  );
+  await pool.query(
+    `UPDATE desk.live_members
+     SET left_at = now(), left_reason = 'left'
+     WHERE game_id = $1 AND user_id = 'u3'`,
+    [room3.gameId],
+  );
+  assert.deepEqual((await liveQuery.getMyRooms('u3')).rooms, []);
+
+  await liveEnd.endGame('admin', room3.gameId);
+  const endedRooms = await liveQuery.getMyRooms('u1');
+  assert.deepEqual(
+    endedRooms.rooms.map((room) => room.gameId),
+    [room1.gameId],
+  );
+});
+
 test('迁移 009 已清理历史旧表且保留当前业务表', async () => {
   const legacy = await pool.query<{
     desks: string | null;
@@ -1110,6 +1189,9 @@ test('TCP v4 RPC 与实时推送保持相同 revision，覆盖鉴权、给分、
     const unauth = await request(publicClient, '/live/getRooms', {});
     assert.equal(unauth.code, 202);
     assert.equal(unauth.data, null);
+    const unauthMyRooms = await request(publicClient, '/live/getMyRooms', {});
+    assert.equal(unauthMyRooms.code, 202);
+    assert.equal(unauthMyRooms.data, null);
     const unknownPath = await request(publicClient, '/not/exists', {});
     assert.equal(unknownPath.code, 201);
     assert.equal(unknownPath.msg, '接口不存在');
@@ -1214,6 +1296,17 @@ test('TCP v4 RPC 与实时推送保持相同 revision，覆盖鉴权、给分、
       roomOne?.active?.members.every((member) => member.totalScore === 0),
       true,
     );
+    const myRooms = await request(ws, '/live/getMyRooms', {});
+    assert.equal(myRooms.code, 200);
+    assert.deepEqual(
+      (myRooms.data as { rooms: Array<{ gameId: string; roomNo: number }> }).rooms.map(
+        (room) => ({ gameId: room.gameId, roomNo: room.roomNo }),
+      ),
+      [{ gameId, roomNo: 1 }],
+    );
+    const outsiderMyRooms = await request(u3Client, '/live/getMyRooms', {});
+    assert.equal(outsiderMyRooms.code, 200);
+    assert.deepEqual((outsiderMyRooms.data as { rooms: unknown[] }).rooms, []);
     const structure = await ws.next(
       (frame) =>
         frame.type === 'live.structureChanged' &&
@@ -1278,6 +1371,9 @@ test('TCP v4 RPC 与实时推送保持相同 revision，覆盖鉴权、给分、
     const endRes = await request(adminClient, '/live/endGame', { gameId });
     assert.equal(endRes.code, 200);
     const endData = endRes.data as { revision: string; completionSeq: string };
+    const afterEndMyRooms = await request(ws, '/live/getMyRooms', {});
+    assert.equal(afterEndMyRooms.code, 200);
+    assert.deepEqual((afterEndMyRooms.data as { rooms: unknown[] }).rooms, []);
     assert.equal(await outbox.processOutboxOnce(), 3);
     const endedFrame = await ws.next(
       (frame) => frame.type === 'live.gameEnded' && frame.gameId === gameId,

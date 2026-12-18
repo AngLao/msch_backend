@@ -286,6 +286,10 @@ export interface LiveRoomsResult {
   rooms: LiveRoom[];
 }
 
+export interface LiveMyRoomsResult {
+  rooms: LiveSnapshot[];
+}
+
 export interface HistoryDetailMember {
   userId: string;
   name: string;

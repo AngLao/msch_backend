@@ -492,6 +492,7 @@ async function main(): Promise<void> {
     await expectClose({ type: 'auth', protocolVersion: 3, token: 'old' }, 4402);
     await expectClose({ type: 'auth', protocolVersion: PROTOCOL_VERSION, token: 'bad' }, 4401);
     await publicSocket.expectCode('/live/getRooms', {}, 202);
+    await publicSocket.expectCode('/live/getMyRooms', {}, 202);
 
     const login = async (id: string): Promise<string> => {
       const data = await publicSocket.call<{ jwttoken: string }>('/user/login', { code: id });
@@ -526,6 +527,22 @@ async function main(): Promise<void> {
       });
       assert.equal(joined.gameId, started.gameId);
     }
+    const myRooms = await u1Client.call<{
+      rooms: Array<{
+        gameId: string;
+        roomNo: number;
+        viewerRole: string;
+        isActiveMember: boolean;
+      }>;
+    }>('/live/getMyRooms', {});
+    assert.deepEqual(
+      myRooms.rooms.map((room) => ({ gameId: room.gameId, roomNo: room.roomNo })),
+      [{ gameId: started.gameId, roomNo: 1 }],
+    );
+    assert.equal(myRooms.rooms[0]?.viewerRole, 'user');
+    assert.equal(myRooms.rooms[0]?.isActiveMember, true);
+    const outsiderRooms = await outsiderClient.call<{ rooms: unknown[] }>('/live/getMyRooms', {});
+    assert.deepEqual(outsiderRooms.rooms, []);
 
     const roomVoices = await u1Client.call<{
       voiceVersion: string;
@@ -568,6 +585,8 @@ async function main(): Promise<void> {
     );
     assert.equal(kicked.revision, kick.revision);
     assert.equal(kicked.protocolVersion, PROTOCOL_VERSION);
+    const kickedRooms = await tcpU3.call<{ rooms: unknown[] }>('/live/getMyRooms', {});
+    assert.deepEqual(kickedRooms.rooms, []);
 
     const opId = `smoke-give-${RUN}`;
     const given = await adminClient.call<{
@@ -624,6 +643,8 @@ async function main(): Promise<void> {
       '/live/endGame',
       { gameId: started.gameId },
     );
+    const endedRooms = await u1Client.call<{ rooms: unknown[] }>('/live/getMyRooms', {});
+    assert.deepEqual(endedRooms.rooms, []);
     const endedFrame = await tcpU1.waitFor(
       (frame) => frame.type === 'live.gameEnded' && frame.gameId === started.gameId,
       8_000,

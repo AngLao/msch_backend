@@ -14,6 +14,7 @@ import type {
   LiveGameRow,
   LiveJoinResult,
   LiveMemberRow,
+  LiveMyRoomsResult,
   LiveRoom,
   LiveRoomMember,
   LiveRoomsResult,
@@ -61,6 +62,29 @@ export async function getCurrentGame(userId: string): Promise<LiveSnapshot | nul
     const gameId = res.rows[0]?.id;
     if (!gameId) return null;
     return buildLiveSnapshot(client, gameId, userId);
+  });
+}
+
+export async function getMyRooms(userId: string): Promise<LiveMyRoomsResult> {
+  return withReadOnlySnapshot(async (client) => {
+    await requireUser(client, userId);
+    const res = await client.query<{ id: string }>(
+      `SELECT g.id
+       FROM desk.live_members m
+       JOIN desk.live_games g ON g.id = m.game_id
+       WHERE m.user_id = $1
+         AND m.left_at IS NULL
+         AND m.is_tai_ban = false
+         AND m.is_virtual = false
+         AND g.status = 1
+       ORDER BY g.room_no ASC, g.id ASC`,
+      [userId],
+    );
+    const rooms: LiveSnapshot[] = [];
+    for (const row of res.rows) {
+      rooms.push(await buildLiveSnapshot(client, row.id, userId));
+    }
+    return { rooms };
   });
 }
 

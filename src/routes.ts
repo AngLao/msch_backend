@@ -98,6 +98,9 @@ register('/live/getSnapshot', { schema: liveGameSchema }, ({ userId, data }) =>
 register('/live/getCurrent', { schema: emptySchema }, ({ userId }) =>
   liveQueryService.getCurrentGame(userId),
 );
+register('/live/getMyRooms', { schema: emptySchema }, ({ userId }) =>
+  liveQueryService.getMyRooms(userId),
+);
 register('/live/getRooms', { schema: emptySchema }, ({ userId }) =>
   liveQueryService.getRooms(userId),
 );
