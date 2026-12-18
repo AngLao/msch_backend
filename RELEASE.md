@@ -2,6 +2,73 @@
 
 本仓库为独立后端仓库 `msch_backend`；服务器部署、更新、数据库初始化/重置、备份与恢复、凭据轮换和故障排查以 [SERVER.md](SERVER.md) 为准。拆分前合并仓库时期的历史发布记录已归档，不再随本仓库维护。
 
+## 2026-12-19 管理台改为仅局域网访问（修正上一发布的管理台公网路径）
+
+本次发布提交：
+- 代码、测试与文档：`6aace91`（`fix(admin): 管理台仅绑定局域网地址且不再经公网入口暴露`）。
+- 发布记录：本次发布记录提交（`docs(release): 记录管理台仅局域网访问`）。
+
+### 内容与数据影响
+
+- 撤销上一提交 `fb7b29e` 中把 `/admin*` 经公网 35338/Caddy 反代到 `admin:3200` 的做法：`Caddyfile` 只反代小程序业务到 `api:3100`，公网 `https://anglaoworkshop.xyz:35338/admin/` 不再提供管理台页面。
+- 管理台改为仅局域网访问：`compose.yaml` 在 `admin` profile 下只把容器 3200 发布到 `${ADMIN_BIND_IP:-127.0.0.1}:${ADMIN_LOCAL_PORT:-9443}:3200`。`.env` 必须把 `ADMIN_BIND_IP` 设为服务器局域网 IPv4 地址（例如 `192.168.1.10`；IPv6 需写成 `[地址]`），不要填 `0.0.0.0`、公网 IP，也不要通过公网反向代理/隧道暴露；未设置时默认只绑定 `127.0.0.1` 作为本机兜底。`ADMIN_LOCAL_PORT` 默认 `9443`。
+- 管理台页面访问地址为 `http://<ADMIN_BIND_IP>:<ADMIN_LOCAL_PORT>/admin/`；凭据仍由 `ADMIN_USERNAME`/`ADMIN_PASSWORD_HASH` 独立配置，`ADMIN_DB_WRITES` 默认 `0`，保留同源、CSRF、`HttpOnly`、`SameSite=Strict` 与登录限速；直接局域网 HTTP 访问不设置 `Secure`，经受控 TLS 转发并带 `X-Forwarded-Proto: https` 时自动设置 `Secure`。
+- v5 管理台业务数据视图与新增只读接口（总览/对局账本/用户/数据流）不变，仍按上一发布的接口工作。
+- 公网唯一入站端口仍为 TCP 35338，`PUBLIC_BASE_URL` 仍为 `https://anglaoworkshop.xyz:35338`；上一发布关于小程序 35338 三通道地址、前端同步要求和微信合法域名核对的说明继续有效。
+- 数据库结构无变化：`db/schema.sql` 未修改，不需要 `db:init`、`db:reset:prod -- --yes` 或停机重建。
+- 前端小程序无需因本次修正额外改动（仍按上一发布同步到 `:35338`）；只需确保不把管理台地址暴露给小程端或公网。
+
+### 推送与服务器更新命令（维护者手动执行）
+
+```bash
+# 本地：推送（本次提交不自动推送）
+git push origin main
+
+cd /home/anglao/msch_backend
+git status --short
+git pull --ff-only origin main
+chmod 600 .env
+
+# 1. 必须编辑 .env：
+#    ADMIN_BIND_IP=<服务器局域网 IPv4，例如 192.168.1.10；不要写 0.0.0.0 或公网 IP>
+#    ADMIN_LOCAL_PORT=9443
+#    PUBLIC_BASE_URL=https://anglaoworkshop.xyz:35338
+vim .env
+
+# 2. 重建镜像（管理台静态页提示更新）并启动/更新服务
+docker compose build api
+# 已启用管理台 profile 时：
+# docker compose --profile admin build
+# docker compose --profile admin up -d
+docker compose up -d
+
+# 3. 公网 Caddy 移除 /admin 路由（Caddyfile 为挂载文件）
+docker compose exec caddy caddy reload --config /etc/caddy/Caddyfile
+
+# 4. 验证：管理端口只绑定局域网地址；公网入口不再返回管理台
+docker compose ps
+ss -ltn | grep -E ':(35338|9443|443)\b' || true
+curl -sS -o /dev/null -w '%{http_code}\n' http://<ADMIN_BIND_IP>:9443/admin/
+curl -fsS https://anglaoworkshop.xyz:35338/healthz
+# 从公网访问 https://anglaoworkshop.xyz:35338/admin/ 应不是管理台页面
+```
+
+- 安全组/系统防火墙公网仍只放行 TCP 35338，不要为管理台开放公网端口或 9443；局域网内按需只允许内网网段访问 `ADMIN_BIND_IP:ADMIN_LOCAL_PORT`。
+- `ss -ltn` 中管理端口应显示为 `ADMIN_BIND_IP:9443`，不能是 `0.0.0.0:9443`、`*:9443` 或公网 IP；如未设置 `ADMIN_BIND_IP` 会回退到 `127.0.0.1:9443`，此时局域网其他机器无法访问，需正确填写服务器内网地址后执行 `docker compose --profile admin up -d admin`。
+- 本次无需数据库初始化/重建，也不需要修改小程序业务协议。
+
+### 验证步骤与本次结果
+
+```bash
+npm run typecheck
+npm run build
+npm test          # 需要独立 PostgreSQL 17 测试库；目标库名必须 _test 结尾
+npm run smoke     # 需要独立测试环境与 WX_MOCK 配置
+```
+
+- 已验证（开发机，使用环境自带 Node 执行等价命令）：`tsc --noEmit` 与 `tsc -p tsconfig.json` 退出码 0；`node --check admin/admin.js` 通过；排除 `test/integration.test.ts` 的其余测试 66 项中 63 通过、3 项 Windows Unix Socket 用例跳过、0 失败；其中 `test/deployment-config.test.ts` 已断言 Caddyfile 不再包含 `/admin` 反代、`compose.yaml` 的管理端口只绑定 `${ADMIN_BIND_IP:-127.0.0.1}:${ADMIN_LOCAL_PORT:-9443}:3200`、`.env.example` 配置局域网地址。
+- 未验证：真实 PostgreSQL 17 上的 `npm test`（含 `test/integration.test.ts`）、`npm run smoke`、真实 Docker Compose 重建与局域网/公网访问实测、浏览器管理台页面与 `msch_frontend` 同步。发布前需在服务器按上述命令验证管理台仅局域网可达、公网 35338 不提供管理台。
+
 ## 2026-12-19 Web 管理台 v5 数据流重构与仅 35338 入站
 
 本次发布提交：
