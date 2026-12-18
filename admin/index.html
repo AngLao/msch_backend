@@ -1,0 +1,315 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="robots" content="noindex, nofollow" />
+    <title>陌上茶话 · 后端管理台</title>
+    <link rel="stylesheet" href="/admin/admin.css" />
+  </head>
+  <body>
+    <div id="login-view" class="login-shell">
+      <form id="login-form" class="login-card" autocomplete="on">
+        <div class="login-mark">茶</div>
+        <h1>后端管理台</h1>
+        <p class="login-hint">仅限局域网访问。凭据独立于小程序账号。</p>
+        <label class="field">
+          <span>管理员用户名</span>
+          <input id="login-username" name="username" type="text" autocomplete="username" maxlength="64" required />
+        </label>
+        <label class="field">
+          <span>密码</span>
+          <input id="login-password" name="password" type="password" autocomplete="current-password" maxlength="256" required />
+        </label>
+        <p id="login-error" class="form-error" role="alert" hidden></p>
+        <button id="login-submit" class="button button-primary" type="submit">登录</button>
+      </form>
+    </div>
+
+    <div id="app-view" hidden>
+      <header class="topbar">
+        <div class="brand">
+          <span class="brand-mark">茶</span>
+          <div>
+            <strong>陌上茶话</strong>
+            <span>后端管理台</span>
+          </div>
+        </div>
+        <div class="topbar-actions">
+          <span id="session-user" class="session-user"></span>
+          <button id="refresh-button" class="button button-quiet" type="button">刷新</button>
+          <button id="logout-button" class="button button-quiet" type="button">退出</button>
+        </div>
+      </header>
+
+      <nav class="tabs" aria-label="管理台栏目">
+        <button class="tab is-active" type="button" data-tab="overview">运行总览</button>
+        <button class="tab" type="button" data-tab="database">数据库</button>
+        <button class="tab" type="button" data-tab="audit">修改记录</button>
+      </nav>
+
+      <main class="workspace">
+        <p id="global-error" class="inline-error" role="alert" hidden></p>
+
+        <section id="tab-overview" class="tab-panel">
+          <div class="panel-heading">
+            <div>
+              <h2>运行总览</h2>
+              <p>主机数据只读采集，趋势仅在页面打开期间保留。</p>
+            </div>
+            <span id="metrics-updated" class="updated-at"></span>
+          </div>
+
+          <div class="card-grid">
+            <article class="card card-wide">
+              <div class="card-heading">
+                <h3>服务器负载</h3>
+                <span id="host-state" class="badge">读取中</span>
+              </div>
+              <div class="stat-grid">
+                <div class="stat"><span>1 分钟负载</span><strong id="load-one">—</strong></div>
+                <div class="stat"><span>5 分钟负载</span><strong id="load-five">—</strong></div>
+                <div class="stat"><span>15 分钟负载</span><strong id="load-fifteen">—</strong></div>
+                <div class="stat"><span>CPU 使用率</span><strong id="cpu-percent">—</strong></div>
+                <div class="stat"><span>内存使用</span><strong id="memory-used">—</strong><small id="memory-detail"></small></div>
+                <div class="stat"><span>交换区</span><strong id="swap-used">—</strong></div>
+                <div class="stat"><span>运行时间</span><strong id="host-uptime">—</strong></div>
+              </div>
+              <div class="meter" aria-hidden="true"><span id="cpu-bar"></span></div>
+              <div class="meter-label"><span>CPU</span><span id="cpu-bar-label">—</span></div>
+              <div class="chart-wrap"><canvas id="cpu-chart" height="90"></canvas></div>
+            </article>
+
+            <article class="card card-wide">
+              <div class="card-heading">
+                <h3>网络流量</h3>
+                <span id="network-state" class="badge">读取中</span>
+              </div>
+              <div class="traffic-grid">
+                <div class="traffic-item">
+                  <span>下行速率</span>
+                  <strong id="rx-rate">—</strong>
+                  <small id="rx-total">累计 —</small>
+                </div>
+                <div class="traffic-item">
+                  <span>上行速率</span>
+                  <strong id="tx-rate">—</strong>
+                  <small id="tx-total">累计 —</small>
+                </div>
+              </div>
+              <p class="muted" id="network-iface">未读取到网卡</p>
+              <div class="chart-wrap"><canvas id="network-chart" height="90"></canvas></div>
+            </article>
+
+            <article class="card card-wide">
+              <div class="card-heading">
+                <h3>连接与数据库</h3>
+                <span id="api-state" class="badge">读取中</span>
+              </div>
+              <div class="split-columns">
+                <div>
+                  <h4>游戏 API</h4>
+                  <dl class="definition-list">
+                    <div><dt>TCP 连接总数</dt><dd id="api-tcp">—</dd></div>
+                    <div><dt>WebSocket 连接</dt><dd id="api-ws">—</dd></div>
+                    <div><dt>WebSocket 用户</dt><dd id="api-users">—</dd></div>
+                    <div><dt>连接池（占用 / 空闲 / 等待）</dt><dd id="api-pool">—</dd></div>
+                    <div><dt>进程运行 / 内存</dt><dd id="api-process">—</dd></div>
+                  </dl>
+                </div>
+                <div>
+                  <h4>PostgreSQL <span id="pg-state" class="badge">读取中</span></h4>
+                  <dl class="definition-list">
+                    <div><dt>当前库连接数</dt><dd id="pg-total">—</dd></div>
+                    <div><dt>最大连接数</dt><dd id="pg-max">—</dd></div>
+                    <div><dt>活跃 / 空闲</dt><dd id="pg-active">—</dd></div>
+                    <div><dt>事务中空闲 / 锁等待</dt><dd id="pg-waiting">—</dd></div>
+                    <div><dt>实例连接总数</dt><dd id="pg-server-total">—</dd></div>
+                  </dl>
+                  <p class="muted small">连接统计包含管理台自身的查询。</p>
+                </div>
+              </div>
+            </article>
+
+            <article class="card card-wide">
+              <div class="card-heading">
+                <h3>语音缓存</h3>
+                <span id="cache-state" class="badge">读取中</span>
+              </div>
+              <p class="muted" id="cache-version"></p>
+              <div class="stat-grid cache-stats">
+                <div class="stat"><span>健康片段</span><strong id="cache-healthy">—</strong></div>
+                <div class="stat"><span>待处理</span><strong id="cache-attention">—</strong></div>
+                <div class="stat"><span>缓存文件</span><strong id="cache-files">—</strong></div>
+                <div class="stat"><span>占用空间</span><strong id="cache-size">—</strong></div>
+                <div class="stat"><span>孤儿文件</span><strong id="cache-orphans">—</strong></div>
+                <div class="stat"><span>所在磁盘余量</span><strong id="cache-free">—</strong></div>
+              </div>
+              <p id="cache-detail" class="muted"></p>
+              <div class="table-wrap compact">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>方言</th>
+                      <th>记录</th>
+                      <th>健康</th>
+                      <th>失败</th>
+                      <th>过期/改名</th>
+                      <th>缺失</th>
+                      <th>其他不可用</th>
+                      <th>健康文件大小</th>
+                    </tr>
+                  </thead>
+                  <tbody id="cache-table"></tbody>
+                </table>
+              </div>
+              <p class="muted small">只统计缓存数量与大小，不展示昵称、用户标识、文件名或音频内容。</p>
+            </article>
+          </div>
+        </section>
+
+        <section id="tab-database" class="tab-panel" hidden>
+          <div class="panel-heading">
+            <div>
+              <h2>数据库</h2>
+              <p>只读查询全部 desk 表；仅白名单字段支持逐行修改，不提供任意 SQL、插入或删除。</p>
+            </div>
+            <span id="db-write-state" class="badge"></span>
+          </div>
+          <div class="database-layout">
+            <aside class="table-sidebar">
+              <div class="sidebar-heading">
+                <h3>数据表</h3>
+                <input id="table-search" type="search" placeholder="筛选表名" aria-label="筛选表名" />
+              </div>
+              <div id="table-list" class="table-list"></div>
+            </aside>
+            <section class="table-panel">
+              <div id="db-empty" class="empty-state">选择左侧数据表查看内容</div>
+              <div id="db-content" hidden>
+                <div class="table-title">
+                  <div>
+                    <h3 id="db-table-name"></h3>
+                    <p id="db-table-meta" class="muted"></p>
+                  </div>
+                  <span id="db-table-mode" class="badge"></span>
+                </div>
+
+                <div class="query-bar">
+                  <label>
+                    <span>筛选列</span>
+                    <select id="filter-column"></select>
+                  </label>
+                  <label>
+                    <span>条件</span>
+                    <select id="filter-op">
+                      <option value="contains">包含</option>
+                      <option value="eq">等于</option>
+                      <option value="neq">不等于</option>
+                      <option value="startsWith">开头是</option>
+                      <option value="gt">大于</option>
+                      <option value="gte">大于等于</option>
+                      <option value="lt">小于</option>
+                      <option value="lte">小于等于</option>
+                      <option value="isNull">为空</option>
+                      <option value="notNull">非空</option>
+                    </select>
+                  </label>
+                  <label class="filter-value">
+                    <span>值</span>
+                    <input id="filter-value" type="text" maxlength="1000" />
+                  </label>
+                  <button id="add-filter" class="button" type="button">添加筛选</button>
+                </div>
+                <div id="filter-chips" class="chips"></div>
+
+                <div class="query-bar secondary">
+                  <label>
+                    <span>排序列</span>
+                    <select id="sort-column"></select>
+                  </label>
+                  <label>
+                    <span>方向</span>
+                    <select id="sort-direction">
+                      <option value="asc">升序</option>
+                      <option value="desc">降序</option>
+                    </select>
+                  </label>
+                  <label>
+                    <span>每页</span>
+                    <select id="page-size">
+                      <option value="25">25</option>
+                      <option value="50">50</option>
+                      <option value="100">100</option>
+                    </select>
+                  </label>
+                  <button id="apply-query" class="button button-primary" type="button">查询</button>
+                </div>
+
+                <p id="db-error" class="inline-error" role="alert" hidden></p>
+                <div id="db-loading" class="loading" hidden>读取中…</div>
+                <div class="table-wrap">
+                  <table class="data-table data-grid">
+                    <thead id="rows-head"></thead>
+                    <tbody id="rows-body"></tbody>
+                  </table>
+                </div>
+                <div class="pagination">
+                  <button id="prev-page" class="button" type="button">上一页</button>
+                  <span id="page-info" class="muted"></span>
+                  <button id="next-page" class="button" type="button">下一页</button>
+                </div>
+              </div>
+            </section>
+          </div>
+        </section>
+
+        <section id="tab-audit" class="tab-panel" hidden>
+          <div class="panel-heading">
+            <div>
+              <h2>修改记录</h2>
+              <p>只记录成功的管理性数据修改，不保存字段值。</p>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>时间</th>
+                  <th>操作者</th>
+                  <th>操作</th>
+                  <th>表</th>
+                  <th>主键</th>
+                  <th>修改列</th>
+                </tr>
+              </thead>
+              <tbody id="audit-body"></tbody>
+            </table>
+          </div>
+          <p id="audit-empty" class="empty-state" hidden>暂无管理性修改记录</p>
+        </section>
+      </main>
+    </div>
+
+    <dialog id="edit-dialog" class="edit-dialog">
+      <form id="edit-form" method="dialog">
+        <div class="dialog-heading">
+          <div>
+            <h3>修改用户资料</h3>
+            <p class="muted small">仅提交发生变化的字段，并检查该行是否已被其他操作修改。</p>
+          </div>
+          <button id="edit-close" class="button button-quiet" type="button" aria-label="关闭">关闭</button>
+        </div>
+        <p id="edit-pk" class="pk-label"></p>
+        <div id="edit-fields" class="edit-fields"></div>
+        <p id="edit-error" class="inline-error" role="alert" hidden></p>
+        <div class="dialog-actions">
+          <button id="edit-cancel" class="button" type="button">取消</button>
+          <button id="edit-save" class="button button-primary" type="button">保存修改</button>
+        </div>
+      </form>
+    </dialog>
+
+    <script type="module" src="/admin/admin.js"></script>
+  </body>
+</html>

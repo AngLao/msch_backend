@@ -37,8 +37,10 @@ services:
       FFMPEG_PATH: ${FFMPEG_PATH:-ffmpeg}
       PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-https://anglaoworkshop.xyz:8443}
       STATIC_DIR: /data/static
+      API_METRICS_SOCKET: /data/monitor/api.sock
     volumes:
       - static:/data/static
+      - monitor:/data/monitor
     depends_on:
       db:
         condition: service_healthy
@@ -53,6 +55,83 @@ services:
       interval: 10s
       timeout: 5s
       retries: 10
+    networks:
+      - internal
+
+  admin:
+    profiles: ["admin"]
+    build: .
+    command: ["node", "dist/src/admin/main.js"]
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      ADMIN_ENABLED: "1"
+      ADMIN_HOST: 0.0.0.0
+      ADMIN_PORT: 3200
+      DATABASE_URL: postgresql://moshang:${POSTGRES_PASSWORD}@db:5432/moshang
+      ADMIN_USERNAME: ${ADMIN_USERNAME:-}
+      ADMIN_PASSWORD_HASH: ${ADMIN_PASSWORD_HASH:-}
+      ADMIN_DB_WRITES: ${ADMIN_DB_WRITES:-0}
+      ADMIN_STATIC_DIR: /data/static
+      ADMIN_API_METRICS_SOCKET: /data/monitor/api.sock
+      ADMIN_SYSMON_SOCKET: /data/monitor/sysmon.sock
+      ADMIN_VOICE_VERSION: ${TTS_VOICE_VERSION:-edge-1}
+    volumes:
+      - static:/data/static:ro
+      - monitor:/data/monitor
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:3200/admin/api/session').then((r)=>process.exit(r.status===401||r.status===200?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks:
+      - internal
+
+  sysmon:
+    profiles: ["admin"]
+    build: .
+    command: ["node", "dist/src/sysmon/main.js"]
+    restart: unless-stopped
+    read_only: true
+    network_mode: host
+    cap_drop:
+      - ALL
+    security_opt:
+      - "no-new-privileges:true"
+    environment:
+      SYSMON_SOCKET: /data/monitor/sysmon.sock
+    volumes:
+      - monitor:/data/monitor
+
+  caddy-admin:
+    profiles: ["admin"]
+    build:
+      context: .
+      dockerfile: Dockerfile.caddy
+    restart: unless-stopped
+    environment:
+      ADMIN_DOMAIN: ${ADMIN_DOMAIN:-admin.invalid}
+      ADMIN_PUBLIC_PORT: ${ADMIN_PUBLIC_PORT:-9443}
+      ALIYUN_ACCESS_KEY_ID: ${ALIYUN_ACCESS_KEY_ID:?set ALIYUN_ACCESS_KEY_ID in .env}
+      ALIYUN_ACCESS_KEY_SECRET: ${ALIYUN_ACCESS_KEY_SECRET:?set ALIYUN_ACCESS_KEY_SECRET in .env}
+    ports:
+      - "${ADMIN_BIND_IP:-127.0.0.1}:${ADMIN_PUBLIC_PORT:-9443}:${ADMIN_PUBLIC_PORT:-9443}"
+    volumes:
+      - ./Caddyfile.admin:/etc/caddy/Caddyfile:ro
+      - caddy_admin_data:/data
+      - caddy_admin_config:/config
+    depends_on:
+      admin:
+        condition: service_healthy
     networks:
       - internal
 
@@ -80,8 +159,11 @@ services:
 volumes:
   pgdata:
   static:
+  monitor:
   caddy_data:
   caddy_config:
+  caddy_admin_data:
+  caddy_admin_config:
 
 networks:
   internal:

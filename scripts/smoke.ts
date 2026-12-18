@@ -120,6 +120,130 @@ function openSocket(token: string): Promise<SocketHarness> {
   });
 }
 
+async function smokeAdminPanel(userId: string): Promise<void> {
+  const origin = (process.env.SMOKE_ADMIN_ORIGIN ?? '').replace(/\/+$/, '');
+  const username = process.env.SMOKE_ADMIN_USERNAME ?? '';
+  const password = process.env.SMOKE_ADMIN_PASSWORD ?? '';
+  if (!origin) {
+    console.log('smoke admin skipped: 未设置 SMOKE_ADMIN_ORIGIN');
+    return;
+  }
+  if (!username || !password) {
+    throw new Error('设置 SMOKE_ADMIN_ORIGIN 时还必须设置 SMOKE_ADMIN_USERNAME 与 SMOKE_ADMIN_PASSWORD');
+  }
+  let cookie = '';
+  let csrf = '';
+  const request = async (
+    path: string,
+    options: { method?: string; body?: unknown; withCsrf?: boolean } = {},
+  ): Promise<{ status: number; payload: Record<string, unknown> }> => {
+    const method = options.method ?? 'GET';
+    const headers: Record<string, string> = {
+      origin,
+      accept: 'application/json',
+    };
+    if (options.body !== undefined) headers['content-type'] = 'application/json';
+    if (cookie) headers.cookie = cookie;
+    if (options.withCsrf) headers['x-admin-csrf'] = csrf;
+    const response = await fetch(`${origin}${path}`, {
+      method,
+      headers,
+      body: options.body === undefined ? undefined : JSON.stringify(options.body),
+    });
+    let payload: Record<string, unknown> = {};
+    try {
+      payload = (await response.json()) as Record<string, unknown>;
+    } catch {
+      payload = {};
+    }
+    return { status: response.status, payload };
+  };
+
+  const anonymous = await fetch(`${origin}/admin/api/session`);
+  assert.equal(anonymous.status, 401, '管理接口未登录时必须拒绝');
+
+  const login = await fetch(`${origin}/admin/api/login`, {
+    method: 'POST',
+    headers: { origin, 'content-type': 'application/json' },
+    body: JSON.stringify({ username, password }),
+  });
+  assert.equal(login.status, 200, '管理台登录失败');
+  const setCookie = login.headers.get('set-cookie') ?? '';
+  assert.match(setCookie, /HttpOnly/);
+  assert.match(setCookie, /Secure/);
+  assert.match(setCookie, /SameSite=Strict/);
+  cookie = setCookie.split(';')[0] ?? '';
+  assert.ok(cookie.length > 20);
+  const session = (await login.json()) as {
+    csrfToken: string;
+    capabilities: { dbWrites: boolean };
+  };
+  csrf = session.csrfToken;
+  assert.ok(csrf.length > 20);
+
+  const withoutCsrf = await request('/admin/api/tables/users/query', {
+    method: 'POST',
+    body: { pageSize: 25, offset: 0, filter: [] },
+  });
+  assert.equal(withoutCsrf.status, 403, '缺少 CSRF 的请求必须被拒绝');
+
+  const query = await request('/admin/api/tables/users/query', {
+    method: 'POST',
+    withCsrf: true,
+    body: {
+      pageSize: 25,
+      offset: 0,
+      filters: [{ column: 'id', op: 'eq', value: userId }],
+    },
+  });
+  assert.equal(query.status, 200, '管理台数据库查询失败');
+  const rows = query.payload.rows as Array<{
+    values: Record<string, unknown>;
+    version: string;
+  }>;
+  const target = rows.find((row) => row.values.id === userId);
+  assert.ok(target, '管理台未查询到冒烟用户');
+  assert.ok(target.version);
+
+  const forbidden = await request('/admin/api/tables/users/update', {
+    method: 'POST',
+    withCsrf: true,
+    body: {
+      pk: { id: userId },
+      version: target.version,
+      changes: { role: 'admin' },
+    },
+  });
+  const forbiddenCode = (forbidden.payload.error as { code?: string } | undefined)?.code;
+  assert.ok(forbidden.status === 403 || forbidden.status === 422);
+  assert.ok(
+    forbiddenCode === 'DB_WRITES_DISABLED' || forbiddenCode === 'FIELD_NOT_WRITABLE',
+    `非白名单字段未被拒绝: ${String(forbiddenCode)}`,
+  );
+
+  if (session.capabilities.dbWrites) {
+    const nickname = `改${RUN}`.slice(0, 15);
+    const updated = await request('/admin/api/tables/users/update', {
+      method: 'POST',
+      withCsrf: true,
+      body: {
+        pk: { id: userId },
+        version: target.version,
+        changes: { nickname },
+      },
+    });
+    assert.equal(updated.status, 200, '管理台白名单字段修改失败');
+    const audit = await request('/admin/api/audit?limit=5');
+    assert.equal(audit.status, 200);
+    const items = audit.payload.items as Array<{ tableName: string; changedColumns: string[] }>;
+    assert.ok(
+      items.some((item) => item.tableName === 'users' && item.changedColumns.includes('nickname')),
+      '管理台修改未写入审计记录',
+    );
+  }
+  console.log('smoke ok: admin auth, CSRF, database query and controlled update boundary');
+}
+
 async function main(): Promise<void> {
   const db = new pg.Pool({ connectionString: config.databaseUrl, max: 2 });
   const ids = {
@@ -357,6 +481,8 @@ async function main(): Promise<void> {
 
     await db.query(`UPDATE desk.users SET role = 'user' WHERE id = $1`, [ids.admin]);
     await expectCode('/admin/history/list', {}, 201, admin);
+
+    await smokeAdminPanel(ids.u1);
 
     const outbox = await db.query<{ undelivered: string }>(
       `SELECT count(*)::text AS undelivered FROM desk.outbox_messages

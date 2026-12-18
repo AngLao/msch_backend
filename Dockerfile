@@ -19,8 +19,9 @@ RUN apt-get update \
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev && npm cache clean --force
 COPY --from=build /app/dist ./dist
+COPY admin ./admin
 COPY migrations ./migrations
-RUN mkdir -p /data/static/avatars && chown -R node:node /data /app
+RUN mkdir -p /data/static/avatars /data/monitor && chown -R node:node /data /app
 USER node
 EXPOSE 3100
 CMD ["node", "dist/src/server.js"]

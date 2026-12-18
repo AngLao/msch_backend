@@ -50,6 +50,7 @@ export const config = Object.freeze({
   wxMock,
   publicBaseUrl: (process.env.PUBLIC_BASE_URL ?? 'http://127.0.0.1:3100').replace(/\/+$/, ''),
   staticDir: resolve(process.env.STATIC_DIR ?? './data/static'),
+  apiMetricsSocket: process.env.API_METRICS_SOCKET ?? '',
   tts: Object.freeze({
     enabled: ttsEnabled,
     mock: ttsMock,

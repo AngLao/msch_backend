@@ -49,6 +49,20 @@ class Hub {
     return [...this.connections.keys()];
   }
 
+  stats(): { sockets: number; users: number } {
+    let sockets = 0;
+    let users = 0;
+    for (const set of this.connections.values()) {
+      let open = 0;
+      for (const socket of set) {
+        if (socket.readyState === WebSocket.OPEN) open += 1;
+      }
+      sockets += open;
+      if (open > 0) users += 1;
+    }
+    return { sockets, users };
+  }
+
   closeAll(): void {
     for (const set of this.connections.values()) {
       for (const socket of set) {

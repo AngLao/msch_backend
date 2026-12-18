@@ -1,12 +1,12 @@
-import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { dirname } from 'node:path';
 import { config } from '../config.js';
 import { pool } from '../db.js';
 import { sanitizeVoiceNickname } from '../domain.js';
 import { BizError, CODE_BUSINESS, CODE_GONE } from '../errors.js';
 import { synthesizeClip } from '../tts/edge.js';
+import { voiceClipPath, voiceNameHash } from '../tts/cache.js';
 import {
   VOICE_DIALECT_IDS,
   isVoiceDialect,
@@ -30,20 +30,12 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-function safeUserId(userId: string): string {
-  const cleaned = userId.replace(/[^A-Za-z0-9_-]/g, '');
-  if (!cleaned || cleaned !== userId) throw new Error('无效的用户标识');
-  return cleaned;
-}
-
 function clipPath(userId: string, dialect: VoiceDialect): string {
-  return join(config.staticDir, 'voice', dialect, `${safeUserId(userId)}.mp3`);
+  return voiceClipPath(config.staticDir, userId, dialect);
 }
 
 function nameHashOf(dialect: VoiceDialect, text: string): string {
-  return createHash('sha256')
-    .update(`${config.tts.voiceVersion}\n${dialect}\n${text}`)
-    .digest('hex');
+  return voiceNameHash(config.tts.voiceVersion, dialect, text);
 }
 
 async function removeFileIfExists(path: string): Promise<void> {

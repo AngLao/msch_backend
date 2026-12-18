@@ -42,6 +42,8 @@ const MIGRATIONS = [
   '004_default_taiban.sql',
   '005_drop_empty_histories.sql',
   '006_user_voice_clips.sql',
+  '007_remove_voice_dialects.sql',
+  '008_admin_audit_log.sql',
 ];
 
 async function resetDatabase(): Promise<void> {
@@ -1489,4 +1491,145 @@ test('HTTP 与 WebSocket v2 保持相同 revision，覆盖鉴权、给分、退�
     for (const client of clients) client.close();
     await app.close();
   }
+});
+
+test('管理台数据库查询只读、受控更新、版本冲突与审计', async () => {
+  const { DatabaseBrowser } = await import('../src/admin/database-browser.js');
+  await setupUsers();
+  const browser = new DatabaseBrowser(pool, true);
+  const tables = await browser.listTables();
+  const users = tables.find((table) => table.name === 'users');
+  assert.ok(users);
+  assert.deepEqual(users.writableFields, ['nickname', 'province', 'city']);
+  assert.equal(users.canUpdate, true);
+  const ledger = tables.find((table) => table.name === 'live_records');
+  assert.ok(ledger);
+  assert.equal(ledger.canUpdate, false);
+
+  const query = await browser.query('users', {
+    pageSize: 25,
+    offset: 0,
+    sort: { column: 'nickname', direction: 'asc' },
+    filters: [{ column: 'nickname', op: 'contains', value: '阿' }],
+  });
+  const target = query.rows.find((row) => row.values.id === 'u1');
+  assert.ok(target);
+  assert.match(target.version ?? '', /^\d+$/);
+
+  await assert.rejects(
+    browser.query('users', {
+      pageSize: 25,
+      offset: 0,
+      filters: [{ column: 'not_a_column', op: 'eq', value: 'x' }],
+    }),
+    (error: unknown) => (error as { status?: number }).status === 400,
+  );
+
+  const updated = await browser.update(
+    'users',
+    {
+      pk: { id: 'u1' },
+      version: target.version ?? '',
+      changes: { nickname: '新昵称', province: '浙江' },
+    },
+    'admin',
+  );
+  assert.equal(updated.values.nickname, '新昵称');
+  assert.equal(updated.values.province, '浙江');
+  const stored = await pool.query<{ nickname: string; province: string }>(
+    'SELECT nickname, province FROM desk.users WHERE id = $1',
+    ['u1'],
+  );
+  assert.equal(stored.rows[0]?.nickname, '新昵称');
+  assert.equal(stored.rows[0]?.province, '浙江');
+
+  await assert.rejects(
+    browser.update(
+      'users',
+      {
+        pk: { id: 'u1' },
+        version: target.version ?? '',
+        changes: { nickname: '并发覆盖' },
+      },
+      'admin',
+    ),
+    (error: unknown) => {
+      const candidate = error as { status?: number; code?: string };
+      return candidate.status === 409 && candidate.code === 'VERSION_CONFLICT';
+    },
+  );
+
+  await assert.rejects(
+    browser.update(
+      'users',
+      {
+        pk: { id: 'u1' },
+        version: updated.version ?? '',
+        changes: { role: 'admin' },
+      },
+      'admin',
+    ),
+    (error: unknown) => (error as { code?: string }).code === 'FIELD_NOT_WRITABLE',
+  );
+
+  await assert.rejects(
+    browser.update(
+      'live_games',
+      { pk: { id: 'x' }, version: '1', changes: { game_name: 'x' } },
+      'admin',
+    ),
+    (error: unknown) => (error as { code?: string }).code === 'TABLE_READ_ONLY',
+  );
+
+  const audit = await browser.listAudit(10);
+  assert.equal(audit[0]?.tableName, 'users');
+  assert.deepEqual(audit[0]?.changedColumns, ['nickname', 'province']);
+  assert.deepEqual(audit[0]?.rowKey, { id: 'u1' });
+  const auditValues = await pool.query<{ columns: string[] }>(
+    "SELECT array_agg(column_name::text) AS columns FROM information_schema.columns WHERE table_schema = 'desk' AND table_name = 'admin_audit_log'",
+  );
+  assert.equal(auditValues.rows[0]?.columns.includes('changed_values'), false);
+});
+
+test('管理台语音缓存只读检查能发现缺失与孤儿文件', async () => {
+  const { mkdir, unlink, writeFile } = await import('node:fs/promises');
+  const { join } = await import('node:path');
+  const { VoiceCacheInspector } = await import('../src/admin/voice-cache.js');
+  await setupUsers();
+  await voiceService.generateUserVoice('u1');
+  const clips = await pool.query<{ dialect: string; path: string }>(
+    "SELECT dialect, path FROM desk.user_voice_clips WHERE user_id = 'u1' ORDER BY dialect",
+  );
+  assert.equal(clips.rowCount, 4);
+  const removed = clips.rows[0];
+  assert.ok(removed);
+  await unlink(removed.path);
+  const voiceDir = join(process.env.STATIC_DIR ?? '', 'voice', 'putonghua');
+  await mkdir(voiceDir, { recursive: true });
+  const orphanPath = join(voiceDir, `orphan-${Date.now()}.mp3`);
+  await writeFile(orphanPath, Buffer.from('orphan'));
+
+  const inspector = new VoiceCacheInspector(
+    {
+      enabled: true,
+      host: '127.0.0.1',
+      port: 3200,
+      databaseUrl: process.env.DATABASE_URL ?? '',
+      username: 'admin',
+      passwordHash: 'unused',
+      dbWrites: false,
+      staticDir: process.env.STATIC_DIR ?? '',
+      assetsDir: process.cwd(),
+      apiMetricsSocket: '',
+      sysmonSocket: '',
+      voiceVersion: 'edge-test',
+    },
+    pool,
+  );
+  const status = await inspector.get();
+  assert.equal(status.available, true);
+  assert.equal(status.counts.healthy, 3);
+  assert.equal(status.counts.missing, 1);
+  assert.ok(status.orphans.files >= 1);
+  assert.equal(status.totals.records, 4);
 });

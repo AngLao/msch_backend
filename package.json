@@ -20,6 +20,10 @@
     "migrate:data:import:prod": "node dist/scripts/migrate-data-import.js --confirm",
     "migrate:data:verify:prod": "node dist/scripts/migrate-data-verify.js",
     "admin": "node dist/scripts/admin.js",
+    "admin:web": "node dist/src/admin/main.js",
+    "admin:web:dev": "tsx src/admin/main.ts",
+    "admin:password": "tsx scripts/admin-password.ts",
+    "admin:password:prod": "node dist/scripts/admin-password.js",
     "smoke": "tsx scripts/smoke.ts",
     "test": "tsx --test test/*.test.ts"
   },
