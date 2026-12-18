@@ -2,8 +2,10 @@ import type { FastifyInstance } from 'fastify';
 import { buildApp } from './app.js';
 import { config } from './config.js';
 import { closeDb, pool } from './db.js';
+import { createIngressServer, type IngressServer } from './ingress.js';
 import { startApiMetricsServer, type ApiMetricsServer } from './monitor/api-metrics.js';
 import { hub } from './realtime/hub.js';
+import { createRealtimeServer } from './realtime/tcp.js';
 import { startOutboxWorker, type OutboxWorkerHandle } from './services/outbox.js';
 
 function countTcpConnections(app: FastifyInstance): Promise<number | null> {
@@ -15,6 +17,8 @@ function countTcpConnections(app: FastifyInstance): Promise<number | null> {
 async function main(): Promise<void> {
   const app = await buildApp();
   const outboxWorker: OutboxWorkerHandle = startOutboxWorker();
+  const realtimeServer = createRealtimeServer();
+  let ingressServer: IngressServer | null = null;
   let metricsServer: ApiMetricsServer | null = null;
   let closing = false;
 
@@ -24,6 +28,8 @@ async function main(): Promise<void> {
     app.log.info({ signal }, 'shutting down');
     try {
       await outboxWorker.stop();
+      if (ingressServer) await ingressServer.close();
+      await realtimeServer.close();
       if (metricsServer) await metricsServer.close();
       await app.close();
       await closeDb();
@@ -38,19 +44,36 @@ async function main(): Promise<void> {
   process.on('SIGINT', () => void shutdown('SIGINT'));
 
   try {
-    await app.listen({ port: config.port, host: '0.0.0.0' });
+    await app.listen({ port: config.port, host: '::' });
+    await realtimeServer.listen(config.tcpPort);
+    if (config.ingressPort > 0) {
+      ingressServer = createIngressServer({
+        tlsHost: config.ingressTlsHost,
+        tlsPort: config.ingressTlsPort,
+        rawHost: '::1',
+        rawPort: config.tcpPort,
+      });
+      await ingressServer.listen(config.ingressPort);
+    }
     if (config.apiMetricsSocket) {
       try {
         metricsServer = await startApiMetricsServer({
           socketPath: config.apiMetricsSocket,
           getSnapshot: async () => {
-            const ws = hub.stats();
+            const realtime = hub.stats();
+            const httpConnections = await countTcpConnections(app);
+            const totalConnections =
+              httpConnections === null
+                ? null
+                : httpConnections +
+                  realtimeServer.connectionCount() +
+                  (ingressServer?.connectionCount() ?? 0);
             return {
               capturedAt: new Date().toISOString(),
               api: {
-                tcpConnections: await countTcpConnections(app),
-                wsSockets: ws.sockets,
-                wsUsers: ws.users,
+                tcpConnections: totalConnections,
+                tcpSockets: realtime.sockets,
+                tcpUsers: realtime.users,
                 pool: {
                   total: pool.totalCount,
                   idle: pool.idleCount,

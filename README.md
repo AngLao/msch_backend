@@ -1,6 +1,6 @@
 # 陌上茶话后端
 
-Node 26 + TypeScript（strict）+ Fastify 5 + PostgreSQL 17 + WebSocket（`@fastify/websocket` + `ws`）的单进程模块化单体。本仓库 `msch_backend` 为独立后端仓库（原合并仓库的 `backend/`）；业务已拆分为 **Live、History、Personal Visibility、Admin History、Outbox、用户** 六个职责，接口契约以本仓库 `AGENTS.md` 与 `docs/` 为背景，实际以本目录代码与迁移为准。服务器部署与运维见 [SERVER.md](SERVER.md)，发布记录见 [RELEASE.md](RELEASE.md)；前端仓库为 `msch_frontend`。
+Node 26 + TypeScript（strict）+ Fastify 5 + PostgreSQL 17 + `node:net` TCP 长连接（UTF-8 JSON 行协议，`protocolVersion: 4`）的单进程模块化单体。本仓库 `msch_backend` 为独立后端仓库（原合并仓库的 `backend/`）；业务已拆分为 **Live、History、Personal Visibility、Admin History、Outbox、用户** 六个职责，接口契约以本仓库 `AGENTS.md` 与 `docs/` 为背景，实际以本目录代码与迁移为准。服务器部署与运维见 [SERVER.md](SERVER.md)，发布记录见 [RELEASE.md](RELEASE.md)；前端仓库为 `msch_frontend`。
 
 ## 目录与数据库
 
@@ -22,8 +22,9 @@ msch_backend 仓库根
 │  ├─ domain/                      # canonical JSON、SHA-256、历史完整性/账本、用户规则
 │  ├─ services/                    # live-* / history-* / admin-history / outbox / legacy-migration / voice
 │  ├─ tts/                         # Edge TTS 请求、音色表、静音裁剪与规范化
-│  ├─ realtime/                    # Hub、WS v3、按用户推送
-│  ├─ routes.ts / schemas.ts       # WebSocket RPC 方法表与 zod 校验
+│  ├─ realtime/                    # Hub、TCP v4 行协议连接、按用户推送
+│  ├─ ingress.ts                   # 公网 35338 同端口 TLS/原始 TCP 首字节分流
+│  ├─ routes.ts / schemas.ts       # TCP RPC 方法表与 zod 校验
 │  └─ db.ts / auth.ts / config.ts
 ├─ scripts/
 │  ├─ migrate.ts                   # DDL 迁移执行器
@@ -31,7 +32,7 @@ msch_backend 仓库根
 │  ├─ migrate-data-import.ts       # 旧数据导入（需 --confirm）
 │  ├─ migrate-data-verify.ts       # 导入后校验（只读）
 │  ├─ admin-password.ts            # 管理台密码哈希生成（隐藏输入/标准输入）
-│  └─ smoke.ts                     # WebSocket v3 RPC 冒烟，可选管理台冒烟
+│  └─ smoke.ts                     # TCP v4 RPC 冒烟，可选管理台冒烟
 ├─ admin/                          # 管理台静态页面（无构建步骤、无外部 CDN）
 └─ test/                           # 领域单测 + 真实 PostgreSQL 17 集成测试
 ```
@@ -78,7 +79,7 @@ npm run dev
 npm run smoke
 ```
 
-`npm run smoke` 要求测试库无进行中场次，脚本会用 mock 微信身份创建临时用户并走完：WebSocket v3 连接与 `req`/`res` 帧、未认证连接、固定房间开局/加入/踢人、Live RPC 与实时推送同 revision、给分幂等、退分、结束 Outbox、个人历史同步/哈希、隐藏可见性、权限与管理员角色实时撤销。设置 `SMOKE_ADMIN_ORIGIN`、`SMOKE_ADMIN_USERNAME`、`SMOKE_ADMIN_PASSWORD` 后还会验证管理台登录、Cookie 属性、CSRF、数据库查询、禁止字段写入以及（开启编辑时）白名单修改与审计；普通测试环境未启用管理台时可省略这些变量，设置时 `SMOKE_ADMIN_ORIGIN` 使用 `http://127.0.0.1:<端口>`。
+`npm run smoke` 要求测试库无进行中场次，脚本默认连接 `::1:3101`（可用 `SMOKE_TCP_HOST`、`SMOKE_TCP_PORT` 覆盖），会用 mock 微信身份创建临时用户并走完：TCP v4 行协议连接与 `req`/`res` 帧、`close` 帧 `4401/4402`、未认证连接、固定房间开局/加入/踢人、Live RPC 与实时推送同 revision、给分幂等、退分、结束 Outbox、个人历史同步/哈希、隐藏可见性、权限与管理员角色实时撤销。设置 `SMOKE_ADMIN_ORIGIN`、`SMOKE_ADMIN_USERNAME`、`SMOKE_ADMIN_PASSWORD` 后还会验证管理台登录、Cookie 属性、CSRF、数据库查询、禁止字段写入以及（开启编辑时）白名单修改与审计；普通测试环境未启用管理台时可省略这些变量，设置时 `SMOKE_ADMIN_ORIGIN` 使用 `http://127.0.0.1:<端口>`。
 
 ## 管理台（仅服务器本机）
 
@@ -87,16 +88,16 @@ npm run smoke
 - 入口：`http://127.0.0.1:9443/admin/`（端口由 `ADMIN_LOCAL_PORT` 指定）。凭据由 `ADMIN_USERNAME` 与 `ADMIN_PASSWORD_HASH` 配置，独立于小程序 JWT；哈希由 `npm run admin:password:prod` 生成。
 - 远程访问：在管理终端执行 `ssh -N -L 9443:127.0.0.1:9443 anglao@服务器`，再打开本机 `http://127.0.0.1:9443/admin/`。也可在服务器本机用浏览器访问。
 - 认证：登录后的随机会话只保存在管理进程内存，重启即失效；Cookie 为 `HttpOnly`、`SameSite=Strict`（仅本机 HTTP，不设置 `Secure`），30 分钟空闲过期、8 小时绝对过期。所有修改请求同时校验同源 Origin、会话和 `x-admin-csrf` 请求头。登录失败限速，失败不写数据库。管理接口使用独立 JSON 和真实 HTTP 状态码，不使用小程序统一信封。
-- 只读指标：`GET /admin/api/metrics` 返回主机负载（1/5/15 分钟、CPU、内存、交换区、运行时间）、默认路由网卡的上下行速率与累计字节、API 的 TCP/WebSocket/连接池指标、PostgreSQL 连接数与状态；`GET /admin/api/voice-cache` 返回语音缓存的健康、失败、版本/昵称过期、缺失、大小不符、路径无效和孤儿文件统计。
+- 只读指标：`GET /admin/api/metrics` 返回主机负载（1/5/15 分钟、CPU、内存、交换区、运行时间）、默认路由网卡的上下行速率与累计字节、API 的 TCP 连接/业务长连接/连接池指标、PostgreSQL 连接数与状态；`GET /admin/api/voice-cache` 返回语音缓存的健康、失败、版本/昵称过期、缺失、大小不符、路径无效和孤儿文件统计。
 - 数据库：`GET /admin/api/tables` 从 `pg_catalog` 读取 `desk` 表结构；`POST /admin/api/tables/:table/query` 支持列筛选、排序、分页，在 `REPEATABLE READ READ ONLY` 事务中执行并设置 5 秒语句超时；不提供任意 SQL、插入或删除。
 - 受控修改：`POST /admin/api/tables/users/update` 仅在 `ADMIN_DB_WRITES=1` 时可用，只接受昵称、省份和城市，要求主键与 `xmin` 行版本同时匹配；冲突返回 409。昵称复用服务端昵称校验；改名后由游戏 API 现有的语音哈希检查按需重建，管理台不直接操作游戏进程的 TTS 队列。其余 `desk` 表全部只读。
 - 审计：成功的数据修改与审计记录在同一事务写入 `desk.admin_audit_log`，只记录操作者、表、主键、修改列名和时间，不记录字段值；`GET /admin/api/audit` 只返回这些元数据。
 - 语音缓存检查只返回聚合统计和方言名，不返回昵称、用户 ID、文件名或音频；校验路径位于 `STATIC_DIR/voice` 内、不跟随符号链接，不提供试听、下载、删除或重建。
 - 主机指标由只读 `sysmon` 进程读取宿主机 `/proc` 后经共享卷 Unix Socket 提供；公网 API 的只读指标 Socket 只提供连接数等聚合值，不新增监听端口。采集器或指标 Socket 不可用时对应区块显示不可用，登录和数据库功能不受影响。
 
-## 接口契约（WebSocket v3）
+## 接口契约（TCP v4）
 
-- **破坏性变更**：所有业务方法统一经唯一 WebSocket `/ws` 的 `req`/`res` 帧调用（`protocolVersion: 3`），`req.path` 为业务方法路径（如 `/live/giveScore`，以 `/` 开头、无旧 `/api/v1` 前缀），`req.data` 为请求体；HTTP 仅保留 `/healthz` 与 `/static/avatars/*` 静态资源。前后端必须同步发布。
+- **破坏性变更**：所有业务方法统一经唯一 TCP 长连接（生产 `anglaoworkshop.xyz:35338`）的 UTF-8 JSON 行协议 `req`/`res` 帧调用（`protocolVersion: 4`）；每帧一行 JSON、以 `\n` 结尾，需处理任意分片/粘包、忽略空行并兼容 `\r\n`，单帧上限 12 MiB。`req.path` 为业务方法路径（如 `/live/giveScore`，以 `/` 开头、无旧 `/api/v1` 前缀），`req.data` 为请求体；HTTP 仅保留 `/healthz` 与 `/static/avatars/*` 静态资源。前后端必须同步发布。
 - 响应 `res` 帧的 `code` / `msg` / `data` 语义与旧信封一致：`200` 成功、`201` 业务失败（`msg` 可直接展示）、`202` 登录失效、`203` 未注册、`205` 对局不存在/已结束/无权访问、`206` 业务拒绝；`data` 失败时为 `null`。
 - 二进制方法（`/live/getInviteCode`、`/voice/getClip`）成功时返回 `code: 200`、`encoding: 'base64'` 且 `data` 为 base64 字符串；失败时返回普通错误 `res`（`data: null`，无 `encoding`）。
 - 版本类 BIGINT（`revision`、`completionSeq`、`eventSeq`、游标）在 JSON 中均为十进制字符串。
@@ -104,7 +105,7 @@ npm run smoke
 ### User
 
 - `/user/login`（公开）、`/user/register`（公开）、`/user/closeRecover`（公开，当前返回 `201`「当前版本不支持账号找回」）。
-- `/user/getUserInfo`、`/user/updateUserInfo`、`/user/uploadAvatar`（`req.data.data` 为 base64，可带 data URL 前缀；服务端单帧上限 12 MiB）、`/user/logOff`（成功响应送达后服务端关闭该用户已认证 WebSocket 连接，客户端以未认证连接重连常驻）。
+- `/user/getUserInfo`、`/user/updateUserInfo`、`/user/uploadAvatar`（`req.data.data` 为 base64，可带 data URL 前缀；服务端单帧上限 12 MiB）、`/user/logOff`（成功响应送达后服务端通过 TCP 关闭该用户已认证连接，客户端以未认证连接重连常驻）。
 
 ### Live
 
@@ -136,15 +137,16 @@ npm run smoke
 - 用户注册与改名后异步触发：昵称清洗只保留中文、英文、数字，按 4 种音色（普通话、东北话、陕西话、粤语）用 Edge TTS 生成片段，写入 `STATIC_DIR/voice/<dialect>/<userId>.mp3` 与 `desk.user_voice_clips`；改名先删除旧文件/记录再生成，清洗后为空则只删除。失败记录为 `failed`，房间查询会再次排队生成。
 - 配置见 `.env.example` 的 `TTS_*` 与 `FFMPEG_PATH`；`TTS_MOCK=1` 仅用于测试/冒烟，生产拒绝启动。昵称片段不通过公开静态路由暴露。
 
-### WebSocket v3
+### TCP v4
 
-- 路径 `/ws`；所有客户端与服务端帧均携带 `protocolVersion: 3`，版本不匹配以 `4402` 关闭（客户端停止重连）。服务器单帧上限 12 MiB。
-- 连接建立后保持常驻（不因未认证或 10 秒未发送 `auth` 关闭）；有 token 时发送 `{type:'auth', protocolVersion, token}`，`auth` 可在任意时刻再次发送以绑定或刷新连接身份，成功返回 `authOk`；token 无效/过期以 `4401` 关闭连接，客户端清空认证状态并保持未认证重连。公开方法可在未认证连接调用，受保护方法返回 `code: 202` 且不关闭连接。
-- 业务请求帧 `{type:'req', protocolVersion:3, id, path, data}`（`id` 满足 `/^[A-Za-z0-9_-]{1,64}$/`，同连接内唯一）；服务端对每个 `id` 至多返回一个 `res` 帧，未知 `path` 返回 `201`「接口不存在」；并发请求可乱序响应。
-- 服务端帧：`authOk`、`ping`、`pong`、`res`、`live.scores`、`live.structureChanged`、`live.gameEnded`、`live.kicked`；所有帧带 `protocolVersion: 3`，其中 `authOk`/`ping`/`pong`/`res` 带 `serverTime`。服务端每 30 秒向所有打开连接发送 `ping`，收到 `ping` 回复 `pong`。
-- `live.scores` 以绝对总分 + `revision` 合并，给分/退分响应的 `revision` 与推送相同；`live.structureChanged` 仅作为刷新信号；WebSocket 不传历史详情，`live.gameEnded` 只触发个人历史同步；`live.kicked` 要求被踢者离开房间。
+- 生产入口 `anglaoworkshop.xyz:35338` 同时承载 HTTPS（`/healthz`、`/static/avatars/*`）与原始 TCP 业务长连接：入口按连接首字节分流，TLS（`0x16`）转发到 Caddy 内部 `3443`，其余字节与空闲连接进入业务 TCP 服务。容器内 `PORT=3100`（HTTP）、`TCP_PORT=3101`（业务 TCP，IPv6 双栈 `::`）、`INGRESS_PORT=35338`（公网入口）；本地开发可设 `INGRESS_PORT=0` 关闭入口，直接连接 `TCP_PORT`。
+- 所有客户端与服务端帧均携带 `protocolVersion: 4`，帧为一行 JSON + `\n`。版本不匹配时服务端先下发 `close` 帧（`code: 4402`）再关闭连接（客户端停止重连）；token 无效/过期时先下发 `close` 帧（`code: 4401`）再关闭连接并清除认证状态；未知帧忽略。服务器单帧上限 12 MiB。
+- 连接建立后保持常驻（不因未认证或未发送 `auth` 关闭）；有 token 时发送 `{type:'auth', protocolVersion:4, token}`，`auth` 可在任意时刻再次发送以绑定或刷新连接身份，成功返回 `authOk`；公开方法可在未认证连接调用，受保护方法返回 `code: 202` 且不关闭连接。
+- 业务请求帧 `{type:'req', protocolVersion:4, id, path, data}`（`id` 满足 `/^[A-Za-z0-9_-]{1,64}$/`，同连接内唯一）；服务端对每个 `id` 至多返回一个 `res` 帧，未知 `path` 返回 `201`「接口不存在」；并发请求可乱序响应。
+- 服务端帧：`authOk`、`ping`、`pong`、`res`、`close`、`live.scores`、`live.structureChanged`、`live.gameEnded`、`live.kicked`；所有帧带 `protocolVersion: 4`，其中 `authOk`/`ping`/`pong`/`res`/`close` 与业务推送带 `serverTime`。服务端每 30 秒向所有打开连接（含未认证连接）发送 `ping`，收到 `ping` 回复 `pong`。
+- `live.scores` 以绝对总分 + `revision` 合并，给分/退分响应的 `revision` 与推送相同；`live.structureChanged` 仅作为刷新信号；TCP 帧不传历史详情，`live.gameEnded` 只触发个人历史同步；`live.kicked` 要求被踢者离开房间。
 - 客户端请求超时（默认 10 秒、`/user/login` 20 秒、`/user/uploadAvatar` 30 秒）由客户端本地处理，服务端保证每个 `id` 至多一次 `res`。
-- 前端需同步发布：旧 HTTP `/api/v1` 业务接口与 WebSocket v2 帧不再可用；新前端必须使用 `protocolVersion: 3` 与 `req`/`res` 帧。
+- 前端需同步发布：旧 HTTP `/api/v1` 业务接口、WebSocket `/ws` 与 v3 帧不再可用；新前端必须使用 `protocolVersion: 4` 的 TCP 行协议与 `req`/`res` 帧，并在微信公众平台服务器域名配置 `anglaoworkshop.xyz`（不填端口）。
 
 ## 旧数据迁移（生产必须走维护窗口）
 
@@ -169,6 +171,6 @@ npm run migrate:data:verify
 ## 已知验证边界
 
 - 当前仓库已在本机真实 PostgreSQL 17.6 上验证 DDL、并发、触发器、事件序号、同步分页、Outbox、权限、迁移导入/校验和冒烟；验证环境不是 Docker Compose/Caddy。
-- WebSocket v3 协议层（协议版本、鉴权、未认证连接、`req`/`res`、业务码、重复 `id` 去重）由 `test/ws-protocol.test.ts` 覆盖；依赖 PostgreSQL 的业务链路以 `test/integration.test.ts` 与 `npm run smoke` 为准。
+- TCP v4 协议层（IPv6 双栈监听、行分帧/分片/粘包/CRLF、`close` 帧 `4401/4402`、鉴权、未认证连接、`req`/`res`、业务码、重复 `id` 去重）由 `test/tcp-protocol.test.ts`、`test/framing.test.ts` 覆盖；公网入口分流由 `test/ingress.test.ts` 覆盖；依赖 PostgreSQL 的业务链路以 `test/integration.test.ts` 与 `npm run smoke` 为准。
 - 管理台改动在开发机通过类型检查、构建和不依赖数据库的管理单元测试；开发机没有 PostgreSQL、Docker 和 Node 26，数据库集成测试、完整 `npm test`、`npm run smoke` 以及本机管理台/SSH 转发的 Compose 部署仍需在测试服务器按 `RELEASE.md` 验证。
 - 微信开发者工具编译、真机离线文件 API/存储预算、真实微信 `jscode2session` 与官方小程序码未在本机验证，发布前必须人工完成。

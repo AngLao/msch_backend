@@ -139,8 +139,8 @@ test('只读 Unix Socket 只提供聚合指标并可正常关闭清理', { skip:
         capturedAt: '2026-12-18T00:00:00.000Z',
         api: {
           tcpConnections: 3,
-          wsSockets: 2,
-          wsUsers: 1,
+          tcpSockets: 2,
+          tcpUsers: 1,
           pool: { total: 4, idle: 3, waiting: 0 },
           uptimeSeconds: 120,
           rssBytes: 1024,
@@ -153,8 +153,8 @@ test('只读 Unix Socket 只提供聚合指标并可正常关闭清理', { skip:
       capturedAt: '2026-12-18T00:00:00.000Z',
       api: {
         tcpConnections: 3,
-        wsSockets: 2,
-        wsUsers: 1,
+        tcpSockets: 2,
+        tcpUsers: 1,
         pool: { total: 4, idle: 3, waiting: 0 },
         uptimeSeconds: 120,
         rssBytes: 1024,

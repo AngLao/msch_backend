@@ -22,5 +22,5 @@ COPY admin ./admin
 COPY migrations ./migrations
 RUN mkdir -p /data/static/avatars /data/monitor && chown -R node:node /data /app
 USER node
-EXPOSE 3100
+EXPOSE 3100 3101 35338
 CMD ["node", "dist/src/server.js"]

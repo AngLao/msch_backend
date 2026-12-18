@@ -7,8 +7,8 @@ export interface ApiMetrics {
   available: boolean;
   reason?: string;
   tcpConnections: number | null;
-  wsSockets: number | null;
-  wsUsers: number | null;
+  tcpSockets: number | null;
+  tcpUsers: number | null;
   pool: { total: number; idle: number; waiting: number } | null;
   uptimeSeconds: number | null;
   rssBytes: number | null;
@@ -104,8 +104,8 @@ const unavailableApi: ApiMetrics = {
   available: false,
   reason: 'api_metrics_unavailable',
   tcpConnections: null,
-  wsSockets: null,
-  wsUsers: null,
+  tcpSockets: null,
+  tcpUsers: null,
   pool: null,
   uptimeSeconds: null,
   rssBytes: null,
@@ -118,8 +118,8 @@ function normalizeApi(raw: unknown): ApiMetrics {
   return {
     available: true,
     tcpConnections: finiteOrNull(api.tcpConnections),
-    wsSockets: finiteOrNull(api.wsSockets),
-    wsUsers: finiteOrNull(api.wsUsers),
+    tcpSockets: finiteOrNull(api.tcpSockets),
+    tcpUsers: finiteOrNull(api.tcpUsers),
     pool: poolRaw
       ? {
           total: finiteOrNull(poolRaw.total) ?? 0,

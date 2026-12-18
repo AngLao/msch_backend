@@ -2,7 +2,6 @@ import Fastify, { type FastifyInstance } from 'fastify';
 import { ZodError } from 'zod';
 import { config } from './config.js';
 import { pool } from './db.js';
-import { registerRealtime } from './realtime/ws.js';
 import { registerStatic } from './static.js';
 
 export async function buildApp(): Promise<FastifyInstance> {
@@ -43,6 +42,5 @@ export async function buildApp(): Promise<FastifyInstance> {
   });
 
   registerStatic(app);
-  await registerRealtime(app);
   return app;
 }

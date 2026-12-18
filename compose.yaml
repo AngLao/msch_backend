@@ -24,6 +24,9 @@ services:
     environment:
       NODE_ENV: production
       PORT: 3100
+      TCP_PORT: 3101
+      INGRESS_PORT: 35338
+      INGRESS_TLS_TARGET: caddy:3443
       DATABASE_URL: postgresql://moshang:${POSTGRES_PASSWORD}@db:5432/moshang
       JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in .env}
       WX_APPID: ${WX_APPID:-}
@@ -41,6 +44,8 @@ services:
     volumes:
       - static:/data/static
       - monitor:/data/monitor
+    ports:
+      - "35338:35338"
     depends_on:
       db:
         condition: service_healthy
@@ -123,8 +128,6 @@ services:
       DOMAIN: ${DOMAIN:?set DOMAIN in .env}
       ALIYUN_ACCESS_KEY_ID: ${ALIYUN_ACCESS_KEY_ID:?set ALIYUN_ACCESS_KEY_ID in .env}
       ALIYUN_ACCESS_KEY_SECRET: ${ALIYUN_ACCESS_KEY_SECRET:?set ALIYUN_ACCESS_KEY_SECRET in .env}
-    ports:
-      - "35338:35338"
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data

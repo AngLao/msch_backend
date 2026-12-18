@@ -1,8 +1,7 @@
 import { pool } from '../db.js';
 import type { LiveScoreChange, LiveScoreEntry } from '../types.js';
 import { hub } from './hub.js';
-
-export const WS_PROTOCOL_VERSION = 3;
+import { PROTOCOL_VERSION, nowIso } from './protocol.js';
 
 export async function activeRecipientIds(gameId: string): Promise<string[]> {
   const res = await pool.query<{ user_id: string }>(
@@ -34,9 +33,9 @@ export async function notifyLiveScores(notification: LiveScoresNotification): Pr
   if (ids.length === 0) return;
   const frame = {
     type: 'live.scores',
-    protocolVersion: WS_PROTOCOL_VERSION,
+    protocolVersion: PROTOCOL_VERSION,
     ...notification,
-    serverTime: new Date().toISOString(),
+    serverTime: nowIso(),
   };
   hub.sendToUsers(ids, frame);
 }
@@ -46,10 +45,10 @@ export async function notifyStructureChanged(gameId: string, revision: string): 
   if (ids.length === 0) return;
   hub.sendToUsers(ids, {
     type: 'live.structureChanged',
-    protocolVersion: WS_PROTOCOL_VERSION,
+    protocolVersion: PROTOCOL_VERSION,
     gameId,
     revision,
-    serverTime: new Date().toISOString(),
+    serverTime: nowIso(),
   });
 }
 
@@ -60,10 +59,10 @@ export async function notifyKicked(
 ): Promise<void> {
   const frame = {
     type: 'live.kicked',
-    protocolVersion: WS_PROTOCOL_VERSION,
+    protocolVersion: PROTOCOL_VERSION,
     gameId,
     revision,
-    serverTime: new Date().toISOString(),
+    serverTime: nowIso(),
   };
   hub.sendToUsers(userIds, frame);
 }
@@ -76,10 +75,10 @@ export function notifyGameEnded(
 ): void {
   hub.sendToUser(userId, {
     type: 'live.gameEnded',
-    protocolVersion: WS_PROTOCOL_VERSION,
+    protocolVersion: PROTOCOL_VERSION,
     gameId,
     revision,
     completionSeq,
-    serverTime: new Date().toISOString(),
+    serverTime: nowIso(),
   });
 }

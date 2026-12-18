@@ -372,9 +372,9 @@ function renderMetrics(metrics) {
     setText('api-tcp', apiMetrics.tcpConnections === null ? '—' : `${apiMetrics.tcpConnections} 个`);
     setText(
       'api-ws',
-      apiMetrics.wsSockets === null ? '—' : `${apiMetrics.wsSockets} 个连接`,
+      apiMetrics.tcpSockets === null ? '—' : `${apiMetrics.tcpSockets} 个连接`,
     );
-    setText('api-users', apiMetrics.wsUsers === null ? '—' : `${apiMetrics.wsUsers} 人`);
+    setText('api-users', apiMetrics.tcpUsers === null ? '—' : `${apiMetrics.tcpUsers} 人`);
     setText(
       'api-pool',
       apiMetrics.pool

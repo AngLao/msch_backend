@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
+import net from 'node:net';
 import pg from 'pg';
-import { WebSocket } from 'ws';
 import { config } from '../src/config.js';
 
-const WS_URL = process.env.SMOKE_WS_URL ?? 'ws://127.0.0.1:3100/ws';
-const PROTOCOL_VERSION = 3;
+const TCP_HOST = process.env.SMOKE_TCP_HOST ?? '::1';
+const TCP_PORT = Number(process.env.SMOKE_TCP_PORT ?? '3101');
+const PROTOCOL_VERSION = 4;
 const RUN = Date.now().toString(36);
 
 interface RpcResponse {
@@ -15,7 +16,7 @@ interface RpcResponse {
 }
 
 interface SocketHarness {
-  socket: WebSocket;
+  socket: net.Socket;
   waitFor: (
     predicate: (frame: Record<string, unknown>) => boolean,
     timeoutMs?: number,
@@ -31,8 +32,9 @@ interface SocketHarness {
 
 function openSocket(token?: string): Promise<SocketHarness> {
   return new Promise((resolve, reject) => {
-    const socket = new WebSocket(WS_URL);
+    const socket = net.createConnection({ host: TCP_HOST, port: TCP_PORT });
     const frames: Array<Record<string, unknown>> = [];
+    let pending = Buffer.alloc(0);
     const waiters: Array<{
       predicate: (frame: Record<string, unknown>) => boolean;
       resolve: (frame: Record<string, unknown>) => void;
@@ -43,10 +45,14 @@ function openSocket(token?: string): Promise<SocketHarness> {
     const authTimer = setTimeout(() => {
       if (!settled) {
         settled = true;
-        socket.terminate();
-        reject(new Error('WebSocket 鉴权/连接超时'));
+        socket.destroy();
+        reject(new Error('TCP 鉴权/连接超时'));
       }
     }, 5_000);
+
+    const writeFrame = (frame: Record<string, unknown>): void => {
+      socket.write(`${JSON.stringify(frame)}\n`);
+    };
 
     const finish = (): void => {
       if (settled) return;
@@ -57,7 +63,7 @@ function openSocket(token?: string): Promise<SocketHarness> {
         waitFor,
         call,
         expectCode,
-        close: () => socket.close(),
+        close: () => socket.destroy(),
       };
       resolve(harness);
     };
@@ -75,7 +81,7 @@ function openSocket(token?: string): Promise<SocketHarness> {
           timer: setTimeout(() => {
             const index = waiters.indexOf(waiter);
             if (index >= 0) waiters.splice(index, 1);
-            rejectFrame(new Error(`等待 WebSocket 帧超时（${timeoutMs}ms）`));
+            rejectFrame(new Error(`等待 TCP 帧超时（${timeoutMs}ms）`));
           }, timeoutMs),
         };
         waiters.push(waiter);
@@ -88,15 +94,13 @@ function openSocket(token?: string): Promise<SocketHarness> {
     ): Promise<RpcResponse> => {
       requestSeq += 1;
       const id = `smoke-${RUN}-${requestSeq}`;
-      socket.send(
-        JSON.stringify({
-          type: 'req',
-          protocolVersion: PROTOCOL_VERSION,
-          id,
-          path,
-          data: body,
-        }),
-      );
+      writeFrame({
+        type: 'req',
+        protocolVersion: PROTOCOL_VERSION,
+        id,
+        path,
+        data: body,
+      });
       const frame = await waitFor((item) => item.type === 'res' && item.id === id);
       assert.equal(frame.protocolVersion, PROTOCOL_VERSION);
       return frame as unknown as RpcResponse;
@@ -126,24 +130,45 @@ function openSocket(token?: string): Promise<SocketHarness> {
       );
     };
 
-    socket.on('open', () => {
+    socket.on('connect', () => {
       if (token) {
-        socket.send(JSON.stringify({ type: 'auth', protocolVersion: PROTOCOL_VERSION, token }));
+        writeFrame({ type: 'auth', protocolVersion: PROTOCOL_VERSION, token });
       } else {
         finish();
       }
     });
-    socket.on('message', (raw) => {
-      const frame = JSON.parse(String(raw)) as Record<string, unknown>;
-      frames.push(frame);
-      if (frame.type === 'authOk') finish();
-      for (let i = waiters.length - 1; i >= 0; i -= 1) {
-        const waiter = waiters[i];
-        if (waiter && waiter.predicate(frame)) {
-          waiters.splice(i, 1);
-          clearTimeout(waiter.timer);
-          waiter.resolve(frame);
+    socket.on('data', (chunk: Buffer) => {
+      pending = Buffer.concat([pending, chunk]);
+      let newline = pending.indexOf(0x0a);
+      while (newline >= 0) {
+        let line = pending.subarray(0, newline);
+        pending = pending.subarray(newline + 1);
+        let length = line.length;
+        if (length > 0 && line[length - 1] === 0x0d) length -= 1;
+        if (length > 0) {
+          let frame: Record<string, unknown> | null = null;
+          try {
+            const parsed: unknown = JSON.parse(line.toString('utf8', 0, length));
+            if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
+              frame = parsed as Record<string, unknown>;
+            }
+          } catch {
+            frame = null;
+          }
+          if (frame) {
+            frames.push(frame);
+            if (frame.type === 'authOk') finish();
+            for (let i = waiters.length - 1; i >= 0; i -= 1) {
+              const waiter = waiters[i];
+              if (waiter && waiter.predicate(frame)) {
+                waiters.splice(i, 1);
+                clearTimeout(waiter.timer);
+                waiter.resolve(frame);
+              }
+            }
+          }
         }
+        newline = pending.indexOf(0x0a);
       }
     });
     socket.on('error', (error) => {
@@ -155,28 +180,66 @@ function openSocket(token?: string): Promise<SocketHarness> {
     });
     socket.on('close', () => {
       clearTimeout(authTimer);
+      if (!settled) {
+        settled = true;
+        reject(new Error('TCP 连接已关闭'));
+      }
     });
   });
 }
 
 function expectClose(frame: Record<string, unknown>, expected: number): Promise<void> {
   return new Promise((resolve, reject) => {
-    const socket = new WebSocket(WS_URL);
+    const socket = net.createConnection({ host: TCP_HOST, port: TCP_PORT });
+    let pending = Buffer.alloc(0);
+    let closeFrame: Record<string, unknown> | null = null;
+    let done = false;
     const timer = setTimeout(() => {
-      socket.terminate();
-      reject(new Error('等待 WebSocket 关闭超时'));
+      socket.destroy();
+      reject(new Error('等待 TCP close 帧关闭超时'));
     }, 5_000);
-    socket.on('open', () => socket.send(JSON.stringify(frame)));
-    socket.on('close', (code) => {
+    const finish = (): void => {
+      if (done) return;
+      done = true;
       clearTimeout(timer);
       try {
-        assert.equal(code, expected);
+        assert.ok(closeFrame, '连接关闭前未收到 close 帧');
+        assert.equal(closeFrame.protocolVersion, PROTOCOL_VERSION);
+        assert.equal(closeFrame.type, 'close');
+        assert.equal(closeFrame.code, expected);
+        assert.equal(typeof closeFrame.msg, 'string');
         resolve();
       } catch (error) {
         reject(error);
       }
+    };
+    socket.on('connect', () => socket.write(`${JSON.stringify(frame)}\n`));
+    socket.on('data', (chunk: Buffer) => {
+      pending = Buffer.concat([pending, chunk]);
+      let newline = pending.indexOf(0x0a);
+      while (newline >= 0) {
+        let line = pending.subarray(0, newline);
+        pending = pending.subarray(newline + 1);
+        let length = line.length;
+        if (length > 0 && line[length - 1] === 0x0d) length -= 1;
+        if (length > 0) {
+          try {
+            const parsed: unknown = JSON.parse(line.toString('utf8', 0, length));
+            if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
+              const record = parsed as Record<string, unknown>;
+              if (record.type === 'close') closeFrame = record;
+            }
+          } catch {
+            // 忽略非法帧
+          }
+        }
+        newline = pending.indexOf(0x0a);
+      }
     });
+    socket.on('close', finish);
     socket.on('error', (error) => {
+      if (done) return;
+      done = true;
       clearTimeout(timer);
       reject(error);
     });
@@ -345,7 +408,7 @@ async function main(): Promise<void> {
 
     const publicSocket = await openSocket();
     sockets.push(publicSocket);
-    await expectClose({ type: 'auth', protocolVersion: 2, token: 'old' }, 4402);
+    await expectClose({ type: 'auth', protocolVersion: 3, token: 'old' }, 4402);
     await expectClose({ type: 'auth', protocolVersion: PROTOCOL_VERSION, token: 'bad' }, 4401);
     await publicSocket.expectCode('/live/getRooms', {}, 202);
 
@@ -400,10 +463,10 @@ async function main(): Promise<void> {
       201,
     );
 
-    const wsU1 = u1Client;
-    const wsU3 = u3Client;
+    const tcpU1 = u1Client;
+    const tcpU3 = u3Client;
     assert.equal(
-      (await wsU1.waitFor((frame) => frame.type === 'authOk')).protocolVersion,
+      (await tcpU1.waitFor((frame) => frame.type === 'authOk')).protocolVersion,
       PROTOCOL_VERSION,
     );
 
@@ -419,7 +482,7 @@ async function main(): Promise<void> {
       gameId: started.gameId,
       kickIdArr: [ids.u3],
     });
-    const kicked = await wsU3.waitFor(
+    const kicked = await tcpU3.waitFor(
       (frame) => frame.type === 'live.kicked' && frame.gameId === started.gameId,
     );
     assert.equal(kicked.revision, kick.revision);
@@ -431,7 +494,7 @@ async function main(): Promise<void> {
       change: { kind: string; record?: { recordId: string } };
       scores: Array<{ userId: string; totalScore: number }>;
     }>('/live/giveScore', { gameId: started.gameId, receiverId: ids.u1, score: 10, opId });
-    const scoreFrame = await wsU1.waitFor(
+    const scoreFrame = await tcpU1.waitFor(
       (frame) =>
         frame.type === 'live.scores' &&
         frame.gameId === started.gameId &&
@@ -459,7 +522,7 @@ async function main(): Promise<void> {
       revision: string;
       scores: Array<{ userId: string; totalScore: number }>;
     }>('/live/refundScore', { gameId: started.gameId, recordId });
-    const refundFrame = await wsU1.waitFor(
+    const refundFrame = await tcpU1.waitFor(
       (frame) =>
         frame.type === 'live.scores' &&
         frame.gameId === started.gameId &&
@@ -480,7 +543,7 @@ async function main(): Promise<void> {
       '/live/endGame',
       { gameId: started.gameId },
     );
-    const endedFrame = await wsU1.waitFor(
+    const endedFrame = await tcpU1.waitFor(
       (frame) => frame.type === 'live.gameEnded' && frame.gameId === started.gameId,
       8_000,
     );
@@ -559,7 +622,7 @@ async function main(): Promise<void> {
     );
     assert.equal(outbox.rows[0]?.undelivered, '0');
 
-    console.log('smoke ok: WebSocket v3 RPC, Live revision, History hash/sync, Outbox, permissions, hidden visibility');
+    console.log('smoke ok: TCP v4 RPC, Live revision, History hash/sync, Outbox, permissions, hidden visibility');
   } finally {
     for (const harness of sockets) harness.close();
     await db.end();

@@ -1,0 +1,101 @@
+import assert from 'node:assert/strict';
+import net from 'node:net';
+import { test } from 'node:test';
+import { createIngressServer, type IngressServer } from '../src/ingress.js';
+
+function listen(server: net.Server): Promise<number> {
+  return new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen({ port: 0, host: '::', ipv6Only: false }, () => {
+      const address = server.address();
+      if (typeof address === 'object' && address !== null) resolve(address.port);
+      else reject(new Error('server address unavailable'));
+    });
+  });
+}
+
+function connect(port: number): Promise<net.Socket> {
+  return new Promise((resolve, reject) => {
+    const socket = net.createConnection({ host: '::1', port });
+    socket.once('connect', () => resolve(socket));
+    socket.once('error', reject);
+  });
+}
+
+function readAtLeast(socket: net.Socket, expected: Buffer, timeoutMs = 2000): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let total = 0;
+    const timer = setTimeout(() => {
+      socket.off('data', onData);
+      reject(new Error('timed out reading ingress data'));
+    }, timeoutMs);
+    const onData = (chunk: Buffer): void => {
+      chunks.push(chunk);
+      total += chunk.length;
+      const all = Buffer.concat(chunks, total);
+      if (all.includes(expected)) {
+        clearTimeout(timer);
+        socket.off('data', onData);
+        resolve(all);
+      }
+    };
+    socket.on('data', onData);
+  });
+}
+
+test('公网入口使用 IPv6 套接字并按首字节区分 TLS 与原始 TCP', async () => {
+  let rawConnections = 0;
+  let tlsConnections = 0;
+  const tlsBytes: Buffer[] = [];
+  const rawServer = net.createServer((socket) => {
+    rawConnections += 1;
+    socket.write(Buffer.from('raw-ready\n'));
+    socket.on('data', (chunk) => socket.write(chunk));
+  });
+  const tlsServer = net.createServer((socket) => {
+    tlsConnections += 1;
+    socket.write(Buffer.from('tls-ready\n'));
+    socket.on('data', (chunk: Buffer) => tlsBytes.push(chunk));
+  });
+  const rawPort = await listen(rawServer);
+  const tlsPort = await listen(tlsServer);
+  const ingress: IngressServer = createIngressServer({
+    tlsHost: '::1',
+    tlsPort,
+    rawHost: '::1',
+    rawPort,
+    holdMs: 50,
+  });
+  const ingressAddress = await ingress.listen(0);
+  assert.equal(ingressAddress.family, 'IPv6');
+  assert.equal(ingress.address()?.address, '::');
+
+  const sockets: net.Socket[] = [];
+  try {
+    const idle = await connect(ingressAddress.port);
+    sockets.push(idle);
+    assert.match((await readAtLeast(idle, Buffer.from('raw-ready\n'))).toString('utf8'), /raw-ready/);
+    assert.equal(rawConnections, 1);
+
+    const plain = await connect(ingressAddress.port);
+    sockets.push(plain);
+    plain.write(Buffer.from('hello\n'));
+    const plainReply = await readAtLeast(plain, Buffer.from('hello\n'));
+    assert.match(plainReply.toString('utf8'), /raw-ready/);
+    assert.equal(tlsConnections, 0);
+
+    const tls = await connect(ingressAddress.port);
+    sockets.push(tls);
+    tls.write(Buffer.from([0x16, 0x03, 0x03, 0x00, 0x01]));
+    const tlsReply = await readAtLeast(tls, Buffer.from('tls-ready\n'));
+    assert.match(tlsReply.toString('utf8'), /tls-ready/);
+    assert.equal(tlsConnections, 1);
+    assert.deepEqual(tlsBytes.map((chunk) => [...chunk]), [[0x16, 0x03, 0x03, 0x00, 0x01]]);
+  } finally {
+    for (const socket of sockets) socket.destroy();
+    await ingress.close();
+    await new Promise<void>((resolve) => rawServer.close(() => resolve()));
+    await new Promise<void>((resolve) => tlsServer.close(() => resolve()));
+  }
+});

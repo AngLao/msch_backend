@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import { after, before, beforeEach, test } from 'node:test';
 import type pg from 'pg';
-import { WebSocket } from 'ws';
+import { TcpFrameClient } from './tcp-client.js';
 
 type DbModule = typeof import('../src/db.js');
 type LiveQuery = typeof import('../src/services/live-query.js');
@@ -15,7 +15,7 @@ type Outbox = typeof import('../src/services/outbox.js');
 type HistoryDomain = typeof import('../src/domain/history.js');
 type HistoryCore = typeof import('../src/services/history-core.js');
 type LegacyMigration = typeof import('../src/services/legacy-migration.js');
-type AppModule = typeof import('../src/app.js');
+type RealtimeModule = typeof import('../src/realtime/tcp.js');
 type ErrorsModule = typeof import('../src/errors.js');
 type VoiceService = typeof import('../src/services/voice.js');
 
@@ -31,7 +31,7 @@ let outbox: Outbox;
 let historyDomain: HistoryDomain;
 let historyCore: HistoryCore;
 let migration: LegacyMigration;
-let appModule: AppModule;
+let realtimeModule: RealtimeModule;
 let errors: ErrorsModule;
 let voiceService: VoiceService;
 
@@ -124,107 +124,6 @@ function assertPgError(error: unknown, code: string): boolean {
   return true;
 }
 
-class FrameClient {
-  readonly socket: WebSocket;
-  readonly closed: Promise<number>;
-  private readonly frames: Record<string, unknown>[] = [];
-  private readonly waiters: Array<{
-    predicate: (frame: Record<string, unknown>) => boolean;
-    resolve: (frame: Record<string, unknown>) => void;
-    timer: ReturnType<typeof setTimeout>;
-  }> = [];
-
-  constructor(url: string) {
-    this.socket = new WebSocket(url);
-    this.closed = new Promise((resolve) => {
-      this.socket.on('close', (code) => resolve(code));
-    });
-    this.socket.on('message', (data) => {
-      let frame: unknown;
-      try {
-        frame = JSON.parse(String(data));
-      } catch {
-        return;
-      }
-      if (typeof frame !== 'object' || frame === null) return;
-      const record = frame as Record<string, unknown>;
-      this.frames.push(record);
-      this.flush();
-    });
-  }
-
-  open(): Promise<void> {
-    return new Promise((resolve, reject) => {
-      this.socket.once('open', () => resolve());
-      this.socket.once('error', reject);
-    });
-  }
-
-  send(frame: unknown): void {
-    this.socket.send(JSON.stringify(frame));
-  }
-
-  next(
-    predicate: (frame: Record<string, unknown>) => boolean,
-    timeoutMs = 3000,
-  ): Promise<Record<string, unknown>> {
-    const index = this.frames.findIndex(predicate);
-    if (index >= 0) {
-      const [frame] = this.frames.splice(index, 1);
-      if (frame) return Promise.resolve(frame);
-    }
-    return new Promise((resolve, reject) => {
-      const waiter = {
-        predicate,
-        resolve,
-        timer: setTimeout(() => {
-          const pos = this.waiters.indexOf(waiter);
-          if (pos >= 0) this.waiters.splice(pos, 1);
-          reject(new Error('timed out waiting for WebSocket frame'));
-        }, timeoutMs),
-      };
-      this.waiters.push(waiter);
-    });
-  }
-
-  private flush(): void {
-    for (let i = 0; i < this.frames.length; i += 1) {
-      const frame = this.frames[i];
-      if (!frame) continue;
-      const waiterIndex = this.waiters.findIndex((waiter) => waiter.predicate(frame));
-      if (waiterIndex < 0) continue;
-      this.frames.splice(i, 1);
-      i -= 1;
-      const [waiter] = this.waiters.splice(waiterIndex, 1);
-      if (waiter) {
-        clearTimeout(waiter.timer);
-        waiter.resolve(frame);
-      }
-    }
-  }
-
-  close(): void {
-    for (const waiter of this.waiters.splice(0)) {
-      clearTimeout(waiter.timer);
-    }
-    try {
-      this.socket.close();
-    } catch {
-      // 已关闭
-    }
-  }
-}
-
-async function waitForClose(socket: WebSocket, timeoutMs = 3000): Promise<number> {
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error('close timeout')), timeoutMs);
-    socket.once('close', (code) => {
-      clearTimeout(timer);
-      resolve(code);
-    });
-  });
-}
-
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -264,7 +163,7 @@ before(async () => {
   historyDomain = await import('../src/domain/history.js');
   historyCore = await import('../src/services/history-core.js');
   migration = await import('../src/services/legacy-migration.js');
-  appModule = await import('../src/app.js');
+  realtimeModule = await import('../src/realtime/tcp.js');
   errors = await import('../src/errors.js');
   voiceService = await import('../src/services/voice.js');
 });
@@ -1280,36 +1179,38 @@ test('旧数据无固定房间号或进行中隐藏记录时预检阻断且不�
   assert.deepEqual(target.rows[0], { history: '0', live: '0' });
 });
 
-test('WebSocket v3 RPC 与实时推送保持相同 revision，覆盖鉴权、给分、退分、结束、踢人与权限实时校验', async () => {
+test('TCP v4 RPC 与实时推送保持相同 revision，覆盖鉴权、给分、退分、结束、踢人与权限实时校验', async () => {
   await setupUsers();
-  const app = await appModule.buildApp();
-  const address = await app.listen({ port: 0, host: '127.0.0.1' });
-  const wsUrl = `ws://127.0.0.1:${new URL(address).port}/ws`;
-  const clients: FrameClient[] = [];
+  const realtime = realtimeModule.createRealtimeServer();
+  const address = await realtime.listen(0);
+  assert.equal(address.family, 'IPv6');
+  const tcpHost = '::1';
+  const tcpPort = address.port;
+  const clients: TcpFrameClient[] = [];
   let requestSeq = 0;
 
   async function request(
-    client: FrameClient,
+    client: TcpFrameClient,
     path: string,
     data: Record<string, unknown> = {},
   ): Promise<{ code: number; msg: string; data: unknown; encoding?: string }> {
     requestSeq += 1;
     const id = `rpc-${requestSeq}`;
-    client.send({ type: 'req', protocolVersion: 3, id, path, data });
+    client.send({ type: 'req', protocolVersion: 4, id, path, data });
     const frame = await client.next((item) => item.type === 'res' && item.id === id);
-    assert.equal(frame.protocolVersion, 3);
+    assert.equal(frame.protocolVersion, 4);
     assert.equal(frame.id, id);
     return frame as unknown as { code: number; msg: string; data: unknown; encoding?: string };
   }
 
-  async function openRpc(token?: string): Promise<FrameClient> {
-    const client = new FrameClient(wsUrl);
+  async function openRpc(token?: string): Promise<TcpFrameClient> {
+    const client = new TcpFrameClient(tcpHost, tcpPort);
     clients.push(client);
     await client.open();
     if (token) {
-      client.send({ type: 'auth', protocolVersion: 3, token });
+      client.send({ type: 'auth', protocolVersion: 4, token });
       const authOk = await client.next((frame) => frame.type === 'authOk');
-      assert.equal(authOk.protocolVersion, 3);
+      assert.equal(authOk.protocolVersion, 4);
     }
     return client;
   }
@@ -1335,34 +1236,34 @@ test('WebSocket v3 RPC 与实时推送保持相同 revision，覆盖鉴权、给
     const u2Token = await login('u2');
     const u3Token = await login('u3');
 
-    const mismatch = new WebSocket(wsUrl);
-    const mismatchClosed = waitForClose(mismatch);
-    mismatch.once('open', () => {
-      mismatch.send(
-        JSON.stringify({ type: 'auth', protocolVersion: 1, token: u1Token }),
-      );
-    });
-    assert.equal(await mismatchClosed, 4402);
-    mismatch.close();
+    const mismatch = new TcpFrameClient(tcpHost, tcpPort);
+    clients.push(mismatch);
+    await mismatch.open();
+    mismatch.send({ type: 'auth', protocolVersion: 1, token: u1Token });
+    const mismatchClose = await mismatch.next((frame) => frame.type === 'close');
+    assert.equal(mismatchClose.protocolVersion, 4);
+    assert.equal(mismatchClose.code, 4402);
+    await mismatch.waitForClose();
 
-    const badToken = new WebSocket(wsUrl);
-    const badClosed = waitForClose(badToken);
-    badToken.once('open', () => {
-      badToken.send(JSON.stringify({ type: 'auth', protocolVersion: 3, token: 'bad' }));
-    });
-    assert.equal(await badClosed, 4401);
-    badToken.close();
+    const badToken = new TcpFrameClient(tcpHost, tcpPort);
+    clients.push(badToken);
+    await badToken.open();
+    badToken.send({ type: 'auth', protocolVersion: 4, token: 'bad' });
+    const badClose = await badToken.next((frame) => frame.type === 'close');
+    assert.equal(badClose.protocolVersion, 4);
+    assert.equal(badClose.code, 4401);
+    await badToken.waitForClose();
 
     const ws = await openRpc(u1Token);
     const adminClient = await openRpc(adminToken);
     const u2Client = await openRpc(u2Token);
     const u3Client = await openRpc(u3Token);
-    ws.send({ type: 'ping', protocolVersion: 3 });
+    ws.send({ type: 'ping', protocolVersion: 4 });
     const pong = await ws.next((frame) => frame.type === 'pong');
-    assert.equal(pong.protocolVersion, 3);
+    assert.equal(pong.protocolVersion, 4);
 
     const reauth = await openRpc(u1Token);
-    reauth.send({ type: 'auth', protocolVersion: 3, token: u2Token });
+    reauth.send({ type: 'auth', protocolVersion: 4, token: u2Token });
     const reauthOk = await reauth.next((frame) => frame.type === 'authOk');
     assert.equal(reauthOk.userId, 'u2');
     const reauthInfo = await request(reauth, '/user/getUserInfo', {});
@@ -1450,7 +1351,7 @@ test('WebSocket v3 RPC 与实时推送保持相同 revision，覆盖鉴权、给
         frame.gameId === gameId &&
         frame.revision === giveData.revision,
     );
-    assert.equal(scoresFrame.protocolVersion, 3);
+    assert.equal(scoresFrame.protocolVersion, 4);
     assert.equal(scoresFrame.cause, 'give');
     assert.deepEqual(scoresFrame.scores, giveData.scores);
     assert.equal(scoresFrame.revision, giveData.revision);
@@ -1491,7 +1392,7 @@ test('WebSocket v3 RPC 与实时推送保持相同 revision，覆盖鉴权、给
     const endedFrame = await ws.next(
       (frame) => frame.type === 'live.gameEnded' && frame.gameId === gameId,
     );
-    assert.equal(endedFrame.protocolVersion, 3);
+    assert.equal(endedFrame.protocolVersion, 4);
     assert.equal(endedFrame.revision, endData.revision);
     assert.equal(endedFrame.completionSeq, endData.completionSeq);
 
@@ -1531,49 +1432,50 @@ test('WebSocket v3 RPC 与实时推送保持相同 revision，覆盖鉴权、给
       (frame) => frame.type === 'live.kicked' && frame.gameId === kickGameId,
     );
     assert.equal(kicked.revision, kickData.revision);
-    assert.equal(kicked.protocolVersion, 3);
+    assert.equal(kicked.protocolVersion, 4);
 
     await pool.query(`UPDATE desk.users SET role = 'user' WHERE id = 'admin'`);
     const revokedAdmin = await request(adminClient, '/admin/history/list', {});
     assert.equal(revokedAdmin.code, 201);
   } finally {
     for (const client of clients) client.close();
-    await app.close();
+    await realtime.close();
   }
 });
 
-test('WebSocket v3 注销响应送达后关闭该用户认证连接，其他连接保持可用', async () => {
+test('TCP v4 注销响应送达后关闭该用户认证连接，其他连接保持可用', async () => {
   await setupUsers();
   await insertUser('u4', 'user', '注销用户');
-  const app = await appModule.buildApp();
-  const address = await app.listen({ port: 0, host: '127.0.0.1' });
-  const wsUrl = `ws://127.0.0.1:${new URL(address).port}/ws`;
-  const clients: FrameClient[] = [];
+  const realtime = realtimeModule.createRealtimeServer();
+  const address = await realtime.listen(0);
+  const tcpHost = '::1';
+  const tcpPort = address.port;
+  const clients: TcpFrameClient[] = [];
   let requestSeq = 0;
 
   async function request(
-    client: FrameClient,
+    client: TcpFrameClient,
     path: string,
     data: Record<string, unknown> = {},
   ): Promise<{ code: number; msg: string; data: unknown }> {
     requestSeq += 1;
     const id = `logoff-${requestSeq}`;
-    client.send({ type: 'req', protocolVersion: 3, id, path, data });
+    client.send({ type: 'req', protocolVersion: 4, id, path, data });
     const frame = await client.next((item) => item.type === 'res' && item.id === id);
     return frame as unknown as { code: number; msg: string; data: unknown };
   }
 
-  async function openRpc(token: string): Promise<FrameClient> {
-    const client = new FrameClient(wsUrl);
+  async function openRpc(token: string): Promise<TcpFrameClient> {
+    const client = new TcpFrameClient(tcpHost, tcpPort);
     clients.push(client);
     await client.open();
-    client.send({ type: 'auth', protocolVersion: 3, token });
+    client.send({ type: 'auth', protocolVersion: 4, token });
     await client.next((frame) => frame.type === 'authOk');
     return client;
   }
 
   try {
-    const publicClient = new FrameClient(wsUrl);
+    const publicClient = new TcpFrameClient(tcpHost, tcpPort);
     clients.push(publicClient);
     await publicClient.open();
     const login = async (code: string): Promise<string> => {
@@ -1590,8 +1492,8 @@ test('WebSocket v3 注销响应送达后关闭该用户认证连接，其他连�
     const logoff = await request(u4Client, '/user/logOff', {});
     assert.equal(logoff.code, 200);
     assert.deepEqual(logoff.data, {});
-    assert.equal(await u4Client.closed, 4000);
-    assert.equal(await u4Second.closed, 4000);
+    await u4Client.waitForClose();
+    await u4Second.waitForClose();
 
     const u1StillWorks = await request(u1Client, '/user/getUserInfo', {});
     assert.equal(u1StillWorks.code, 200);
@@ -1606,7 +1508,7 @@ test('WebSocket v3 注销响应送达后关闭该用户认证连接，其他连�
     assert.equal(loginAgain.code, 203);
   } finally {
     for (const client of clients) client.close();
-    await app.close();
+    await realtime.close();
   }
 });
 

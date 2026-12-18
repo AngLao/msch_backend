@@ -6,8 +6,8 @@ export interface ApiMetricsSnapshot {
   capturedAt: string;
   api: {
     tcpConnections: number | null;
-    wsSockets: number;
-    wsUsers: number;
+    tcpSockets: number;
+    tcpUsers: number;
     pool: { total: number; idle: number; waiting: number };
     uptimeSeconds: number;
     rssBytes: number;

@@ -1,30 +1,34 @@
-import { WebSocket } from 'ws';
+export interface HubPeer {
+  isOpen(): boolean;
+  sendRaw(text: string, onSent?: () => void): void;
+  close(): void;
+}
 
 class Hub {
-  private readonly connections = new Map<string, Set<WebSocket>>();
+  private readonly connections = new Map<string, Set<HubPeer>>();
 
-  add(userId: string, socket: WebSocket): void {
+  add(userId: string, peer: HubPeer): void {
     let set = this.connections.get(userId);
     if (!set) {
       set = new Set();
       this.connections.set(userId, set);
     }
-    set.add(socket);
+    set.add(peer);
   }
 
-  remove(userId: string, socket: WebSocket): void {
+  remove(userId: string, peer: HubPeer): void {
     const set = this.connections.get(userId);
     if (!set) return;
-    set.delete(socket);
+    set.delete(peer);
     if (set.size === 0) this.connections.delete(userId);
   }
 
   sendToUser(userId: string, frame: unknown): void {
     const set = this.connections.get(userId);
     if (!set || set.size === 0) return;
-    const text = JSON.stringify(frame);
-    for (const socket of set) {
-      if (socket.readyState === WebSocket.OPEN) socket.send(text);
+    const text = `${JSON.stringify(frame)}\n`;
+    for (const peer of set) {
+      if (peer.isOpen()) peer.sendRaw(text);
     }
   }
 
@@ -32,17 +36,11 @@ class Hub {
     for (const userId of userIds) this.sendToUser(userId, frame);
   }
 
-  closeUser(userId: string, code = 4000, reason = 'logged out'): void {
+  closeUser(userId: string): void {
     const set = this.connections.get(userId);
     if (!set) return;
-    for (const socket of set) {
-      try {
-        socket.close(code, reason);
-      } catch {
-        // 连接可能已关闭
-      }
-    }
     this.connections.delete(userId);
+    for (const peer of set) peer.close();
   }
 
   userIds(): string[] {
@@ -54,8 +52,8 @@ class Hub {
     let users = 0;
     for (const set of this.connections.values()) {
       let open = 0;
-      for (const socket of set) {
-        if (socket.readyState === WebSocket.OPEN) open += 1;
+      for (const peer of set) {
+        if (peer.isOpen()) open += 1;
       }
       sockets += open;
       if (open > 0) users += 1;
@@ -64,16 +62,12 @@ class Hub {
   }
 
   closeAll(): void {
+    const peers = new Set<HubPeer>();
     for (const set of this.connections.values()) {
-      for (const socket of set) {
-        try {
-          socket.close(1001, 'server shutting down');
-        } catch {
-          // 忽略关闭失败
-        }
-      }
+      for (const peer of set) peers.add(peer);
     }
     this.connections.clear();
+    for (const peer of peers) peer.close();
   }
 }
 
