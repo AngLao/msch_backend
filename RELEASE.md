@@ -2,6 +2,38 @@
 
 本仓库为独立后端仓库 `msch_backend`；服务器部署、更新、备份与恢复、凭据轮换和故障排查以 [SERVER.md](SERVER.md) 为准。拆分前合并仓库时期的历史发布记录见 [docs/legacy-release-notes.md](docs/legacy-release-notes.md)。
 
+## 2026-12-18 Caddy 镜像 Go 模块代理
+
+本次发布提交：
+- 构建与运维文档：`6e91e58`（`fix(docker): Caddy 构建使用国内 Go 代理`）。
+
+### 内容与数据影响
+
+- `Dockerfile.caddy` 的 builder 阶段新增 `ENV GOPROXY=https://goproxy.cn,direct` 与 `ENV GOSUMDB=sum.golang.google.cn`，避免 `xcaddy build` 在国内服务器下载 Go 模块与校验和失败；`SERVER.md` 同步说明。
+- 无迁移、无数据库结构或业务数据变更，无接口或 WebSocket 帧变化；前端无需同步发布。`compose.yaml`、`.env.example` 与 `Caddyfile` 未变。
+
+### 推送与服务器更新命令（维护者手动执行）
+
+```bash
+# 本地：推送（本次提交不自动推送）
+git push origin main
+
+# 服务器：重建并重启 Caddy
+cd /home/anglao/moshang_backend
+git status --short
+git pull --ff-only origin main
+docker compose build caddy
+docker compose up -d
+docker compose ps
+docker compose logs --tail=100 caddy
+curl -fsS https://anglaoworkshop.xyz:8443/healthz
+```
+
+### 验证步骤与本次结果
+
+- 已验证（开发机）：对比 `Dockerfile.caddy` 插入位置与 `ENV` 语法正确；`SERVER.md` 已同步说明。
+- 未验证（开发机无 Docker）：未实际执行 `docker compose build caddy`，Caddy 镜像构建需在服务器确认。
+
 ## 2026-12-18 Docker 镜像构建修复
 
 本次发布提交：
