@@ -2,6 +2,50 @@
 
 本仓库为独立后端仓库 `msch_backend`；服务器部署、更新、备份与恢复、凭据轮换和故障排查以 [SERVER.md](SERVER.md) 为准。拆分前合并仓库时期的历史发布记录见 [docs/legacy-release-notes.md](docs/legacy-release-notes.md)。
 
+## 2026-12-18 管理台新增连接操作与被拒日志
+
+本次发布提交：
+- 代码、测试与文档：`c5504e3`（`feat(admin): 管理台新增连接操作与被拒日志`）。
+- 发布记录：本次发布记录提交（`docs(release): 记录管理台连接与被拒日志`）。
+
+### 内容与数据影响
+
+- API 进程新增连接日志环形缓冲（`src/realtime/connection-log.ts`，默认保留最近 500 条）：记录业务 TCP 的建立/断开、身份认证成功、缺少/无效 token 被拒（`4401`）、协议版本不匹配被拒（`4402`）、单帧超限断开、`/user/logOff` 成功退出登录，以及所有非 `200` 的 RPC 被拒响应（路径、`userId`、响应码与消息，覆盖 `201/202/203/205/206`）。日志只保存在 API 进程内存中，API 进程或容器重启后清空；不记录 token、openid、IP 或原始报文，路径与消息清理控制字符并截断，事件与请求内容不落库。
+- 只读指标 Unix Socket 新增 `GET /logs?limit=1..500`（默认 `200`）返回连接日志快照；管理台新增需登录的 `GET /admin/api/connection-logs?limit=...`，经该 Socket 读取日志并按用户 ID 从 `desk.users` 解析昵称（解析失败不影响日志展示）。管理台新增「连接日志」页签，展示时间、类别、事件、结果、用户、路径、错误码与详情，支持按类别、结果和关键字筛选，页签可见时每 5 秒自动刷新。
+- 数据库：无新增迁移，无表结构或业务数据变更；管理进程只新增只读昵称查询。
+- 前端：无同步发布要求，小程序 TCP v4 契约、业务接口字段与推送均未变化。部署时需重建 API 与管理台镜像，使日志采集、`/logs` Socket 端点和管理台静态页面同步生效；仅重建 API 不会让旧管理台出现新页签。
+
+### 推送与服务器更新命令（维护者手动执行）
+
+```bash
+# 本地：推送（本次提交不自动推送）
+git push origin main
+
+# 服务器：更新代码并重建 API 与管理台镜像
+cd /home/anglao/msch_backend
+git status --short
+git pull --ff-only origin main
+docker compose build api
+docker compose --profile admin build
+docker compose up -d api
+docker compose --profile admin up -d admin
+docker compose ps
+```
+
+未启用管理台 profile 时可跳过 `--profile admin` 相关命令；数据库无需执行迁移。API 重启后连接日志从零开始属于预期行为，管理台「连接日志」页可查看之后的连接、退出与被拒记录。
+
+### 验证步骤与本次结果
+
+```bash
+npm run typecheck
+npm run build
+npm test
+npm run smoke   # 独立测试库与环境
+```
+
+- 已验证（开发机，随环境提供的 Node `v24.22.3`）：`tsc --noEmit` 与 `tsc -p tsconfig.json` 通过；`node --check admin/admin.js` 通过；管理台脚本引用的 DOM ID 与 `admin/index.html` 全部匹配（47 个）。不依赖数据库的测试共 `42` 项，`39` 项通过、`3` 项因 Windows 跳过（Unix Socket 回环与依赖 API Socket 的管理台用例），包含新增的连接日志环形缓冲单测、TCP 协议连接/认证/被拒/断开且不泄露 token 的日志用例，以及管理台连接日志归一化、接口未登录拒绝与 Socket 不可用降级用例。
+- 未验证（开发机没有 PostgreSQL 17 测试库、Docker/Compose、管理台运行环境与浏览器自动化）：`test/integration.test.ts`（含新增的注销后连接日志断言）与 `npm run smoke` 未运行（`127.0.0.1:55432` 无 PostgreSQL）；真实 Unix Socket 下 `/logs` 读取与昵称解析用例在 Windows 跳过，需在 Linux 测试环境或服务器执行；管理台「连接日志」页在真实浏览器中的筛选、自动刷新与 Compose 重建后的展示需在更新后打开管理台确认。
+
 ## 2026-12-18 清理历史旧表并增加数据库自动备份
 
 本次发布提交：
