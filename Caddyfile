@@ -1,4 +1,4 @@
-{$DOMAIN}:8443 {
+{$DOMAIN}:35338 {
   tls {
     dns alidns {
       access_key_id {env.ALIYUN_ACCESS_KEY_ID}

@@ -35,7 +35,7 @@ services:
       TTS_VOICE_VERSION: ${TTS_VOICE_VERSION:-edge-1}
       TTS_TIMEOUT_MS: ${TTS_TIMEOUT_MS:-60000}
       FFMPEG_PATH: ${FFMPEG_PATH:-ffmpeg}
-      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-https://anglaoworkshop.xyz:8443}
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-https://anglaoworkshop.xyz:35338}
       STATIC_DIR: /data/static
       API_METRICS_SOCKET: /data/monitor/api.sock
     volumes:
@@ -124,7 +124,7 @@ services:
       ALIYUN_ACCESS_KEY_ID: ${ALIYUN_ACCESS_KEY_ID:?set ALIYUN_ACCESS_KEY_ID in .env}
       ALIYUN_ACCESS_KEY_SECRET: ${ALIYUN_ACCESS_KEY_SECRET:?set ALIYUN_ACCESS_KEY_SECRET in .env}
     ports:
-      - "8443:8443"
+      - "35338:35338"
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data
