@@ -261,3 +261,125 @@ test('业务 TCP 统计当前在线用户、当前连接传输量与进程累计
     second?.close();
   }
 });
+
+test('连接日志记录连接、认证、请求被拒与断开且不泄露 token', async () => {
+  const token = await auth.signToken('log-user');
+  const baseId = realtime.recentLogs(500).entries[0]?.id ?? 0;
+  const client = new TcpFrameClient(host, port);
+  try {
+    await client.open();
+    client.send({
+      type: 'req',
+      protocolVersion: 4,
+      id: 'log-unauth',
+      path: '/live/getRooms',
+      data: {},
+    });
+    await client.next((frame) => frame.type === 'res' && frame.id === 'log-unauth');
+    client.send({ type: 'auth', protocolVersion: 4, token });
+    await client.next((frame) => frame.type === 'authOk');
+    client.send({
+      type: 'req',
+      protocolVersion: 4,
+      id: 'log-unknown',
+      path: '/not/exists',
+      data: {},
+    });
+    await client.next((frame) => frame.type === 'res' && frame.id === 'log-unknown');
+  } finally {
+    client.close();
+    await client.waitForClose();
+  }
+
+  const badToken = new TcpFrameClient(host, port);
+  await badToken.open();
+  badToken.send({ type: 'auth', protocolVersion: 4, token: 'invalid-token-value' });
+  await expectCloseFrame(badToken, 4401);
+  badToken.close();
+
+  const mismatch = new TcpFrameClient(host, port);
+  await mismatch.open();
+  mismatch.send({ type: 'ping', protocolVersion: 3 });
+  await expectCloseFrame(mismatch, 4402);
+  mismatch.close();
+
+  let fresh = realtime.recentLogs(500).entries.filter((entry) => entry.id > baseId);
+  for (let attempt = 0; attempt < 50; attempt += 1) {
+    if (
+      fresh.some(
+        (entry) =>
+          entry.category === 'connection' &&
+          entry.event === 'disconnect' &&
+          entry.userId === 'log-user',
+      )
+    ) {
+      break;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    fresh = realtime.recentLogs(500).entries.filter((entry) => entry.id > baseId);
+  }
+  const snapshot = realtime.recentLogs(500);
+
+  const authOkEntry = fresh.find(
+    (entry) =>
+      entry.category === 'auth' &&
+      entry.outcome === 'success' &&
+      entry.userId === 'log-user',
+  );
+  assert.ok(authOkEntry);
+  assert.ok(
+    fresh.some(
+      (entry) =>
+        entry.category === 'connection' &&
+        entry.event === 'connect' &&
+        entry.connectionId === authOkEntry.connectionId,
+    ),
+  );
+  assert.ok(
+    fresh.some(
+      (entry) =>
+        entry.category === 'connection' &&
+        entry.event === 'disconnect' &&
+        entry.connectionId === authOkEntry.connectionId &&
+        entry.userId === 'log-user',
+    ),
+  );
+  const unauthRejected = fresh.find(
+    (entry) =>
+      entry.category === 'request' &&
+      entry.outcome === 'rejected' &&
+      entry.path === '/live/getRooms' &&
+      entry.code === 202,
+  );
+  assert.ok(unauthRejected);
+  assert.equal(unauthRejected.userId, null);
+  const unknownPath = fresh.find(
+    (entry) =>
+      entry.category === 'request' &&
+      entry.outcome === 'rejected' &&
+      entry.path === '/not/exists' &&
+      entry.code === 201 &&
+      entry.userId === 'log-user',
+  );
+  assert.ok(unknownPath);
+  assert.equal(unknownPath.message, '接口不存在');
+  assert.ok(
+    fresh.some(
+      (entry) =>
+        entry.category === 'auth' &&
+        entry.outcome === 'rejected' &&
+        entry.code === 4401,
+    ),
+  );
+  assert.ok(
+    fresh.some(
+      (entry) =>
+        entry.category === 'protocol' &&
+        entry.outcome === 'rejected' &&
+        entry.code === 4402,
+    ),
+  );
+  const serialized = JSON.stringify(snapshot);
+  assert.equal(serialized.includes(token), false);
+  assert.equal(serialized.includes('invalid-token-value'), false);
+});

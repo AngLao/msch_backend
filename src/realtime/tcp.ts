@@ -1,6 +1,11 @@
 import net, { type AddressInfo } from 'node:net';
 import { verifyToken } from '../auth.js';
 import { dispatchRpc, rpcRequiresAuth, type RpcResponse } from '../routes.js';
+import {
+  ConnectionLog,
+  type ConnectionLogInput,
+  type ConnectionLogSnapshot,
+} from './connection-log.js';
 import { LineFramer, MAX_FRAME_BYTES } from './framing.js';
 import { hub, type HubPeer } from './hub.js';
 import { PROTOCOL_VERSION, nowIso, serializeFrame } from './protocol.js';
@@ -18,6 +23,7 @@ export interface RealtimeServer {
   close(): Promise<void>;
   connectionCount(): number;
   trafficStats(): RealtimeTrafficSnapshot;
+  recentLogs(limit?: number): ConnectionLogSnapshot;
 }
 
 export interface RealtimeOnlineUser {
@@ -46,9 +52,11 @@ export interface RealtimeTrafficSnapshot {
 export function createRealtimeServer(options: {
   pingIntervalMs?: number;
   maxFrameBytes?: number;
+  connectionLog?: ConnectionLog;
 } = {}): RealtimeServer {
   const pingIntervalMs = options.pingIntervalMs ?? PING_INTERVAL_MS;
   const maxFrameBytes = options.maxFrameBytes ?? MAX_FRAME_BYTES;
+  const connectionLog = options.connectionLog ?? new ConnectionLog();
   const connections = new Map<
     net.Socket,
     { openedAt: number; userId: string | null }
@@ -56,13 +64,26 @@ export function createRealtimeServer(options: {
   let closedRxBytes = 0;
   let closedTxBytes = 0;
   let pingTimer: ReturnType<typeof setInterval> | null = null;
+  let nextConnectionId = 1;
 
   const handleConnection = (socket: net.Socket): void => {
     socket.setNoDelay(true);
     socket.setKeepAlive(true, 30_000);
+    const connectionId = nextConnectionId;
+    nextConnectionId += 1;
     connections.set(socket, { openedAt: Date.now(), userId: null });
+    const log = (entry: Omit<ConnectionLogInput, 'connectionId'>): void => {
+      connectionLog.append({ connectionId, ...entry });
+    };
+    log({
+      category: 'connection',
+      event: 'connect',
+      outcome: 'info',
+      message: 'TCP 连接已建立',
+    });
 
     let userId: string | null = null;
+    let lastUserId: string | null = null;
     let closing = false;
     let cleaned = false;
     let authChain: Promise<void> = Promise.resolve();
@@ -104,7 +125,15 @@ export function createRealtimeServer(options: {
     const cleanup = (): void => {
       if (cleaned) return;
       cleaned = true;
+      const finalUserId = lastUserId;
       detachAuth();
+      log({
+        category: 'connection',
+        event: 'disconnect',
+        outcome: 'info',
+        userId: finalUserId,
+        message: 'TCP 连接已断开',
+      });
       const connection = connections.get(socket);
       if (connection) {
         closedRxBytes += socket.bytesRead;
@@ -140,6 +169,13 @@ export function createRealtimeServer(options: {
         .then(async () => {
           if (closing) return;
           if (typeof token !== 'string' || token.length === 0) {
+            log({
+              category: 'auth',
+              event: 'auth',
+              outcome: 'rejected',
+              code: 4401,
+              message: '缺少登录凭证',
+            });
             detachAuth();
             sendClose(4401, 'unauthorized');
             return;
@@ -149,9 +185,17 @@ export function createRealtimeServer(options: {
             if (closing || socket.destroyed) return;
             if (userId !== null && userId !== id) hub.remove(userId, peer);
             userId = id;
+            lastUserId = id;
             const connection = connections.get(socket);
             if (connection) connection.userId = id;
             hub.add(id, peer);
+            log({
+              category: 'auth',
+              event: 'auth',
+              outcome: 'success',
+              userId: id,
+              message: '身份认证成功',
+            });
             sendFrame({
               type: 'authOk',
               protocolVersion: PROTOCOL_VERSION,
@@ -160,6 +204,13 @@ export function createRealtimeServer(options: {
             });
           } catch {
             if (closing) return;
+            log({
+              category: 'auth',
+              event: 'auth',
+              outcome: 'rejected',
+              code: 4401,
+              message: '登录凭证无效或已过期',
+            });
             detachAuth();
             sendClose(4401, 'unauthorized');
           }
@@ -191,6 +242,17 @@ export function createRealtimeServer(options: {
             response = { code: 201, msg: '服务暂时不可用，请稍后重试', data: null };
           }
           if (closing || socket.destroyed) return;
+          if (response.code !== 200) {
+            log({
+              category: 'request',
+              event: 'request',
+              outcome: 'rejected',
+              userId: boundUserId,
+              path,
+              code: response.code,
+              message: response.msg,
+            });
+          }
           const resFrame = {
             type: 'res',
             protocolVersion: PROTOCOL_VERSION,
@@ -202,6 +264,15 @@ export function createRealtimeServer(options: {
             serverTime: nowIso(),
           };
           if (path === '/user/logOff' && response.code === 200 && boundUserId) {
+            log({
+              category: 'session',
+              event: 'logOff',
+              outcome: 'success',
+              userId: boundUserId,
+              path,
+              code: 200,
+              message: '用户退出登录',
+            });
             sendFrame(resFrame, () => {
               hub.closeUser(boundUserId);
             });
@@ -226,6 +297,13 @@ export function createRealtimeServer(options: {
         }
         if (!isPlainObject(parsed)) return;
         if (parsed.protocolVersion !== PROTOCOL_VERSION) {
+          log({
+            category: 'protocol',
+            event: 'protocol',
+            outcome: 'rejected',
+            code: 4402,
+            message: '协议版本不匹配',
+          });
           sendClose(4402, 'protocol version mismatch');
           return;
         }
@@ -246,6 +324,12 @@ export function createRealtimeServer(options: {
         if (type === 'req') handleRequest(parsed);
       });
       if (!accepted) {
+        log({
+          category: 'protocol',
+          event: 'frame_limit',
+          outcome: 'rejected',
+          message: '单帧超过大小上限，连接已断开',
+        });
         closing = true;
         detachAuth();
         socket.destroy();
@@ -383,5 +467,6 @@ export function createRealtimeServer(options: {
     },
     connectionCount: () => connections.size,
     trafficStats,
+    recentLogs: (limit = 200) => connectionLog.snapshot(limit),
   };
 }

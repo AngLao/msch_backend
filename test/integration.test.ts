@@ -1389,6 +1389,41 @@ test('TCP v4 注销响应送达后关闭该用户认证连接，其他连接保�
     assert.equal(u1StillWorks.code, 200);
     assert.equal((u1StillWorks.data as { _id: string })._id, 'u1');
 
+    let logoffLogs = realtime.recentLogs(200).entries;
+    for (
+      let attempt = 0;
+      attempt < 50 &&
+      !logoffLogs.some(
+        (entry) =>
+          entry.category === 'connection' &&
+          entry.event === 'disconnect' &&
+          entry.userId === 'u4',
+      );
+      attempt += 1
+    ) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      logoffLogs = realtime.recentLogs(200).entries;
+    }
+    assert.ok(
+      logoffLogs.some(
+        (entry) =>
+          entry.category === 'session' &&
+          entry.event === 'logOff' &&
+          entry.outcome === 'success' &&
+          entry.userId === 'u4' &&
+          entry.path === '/user/logOff' &&
+          entry.code === 200,
+      ),
+    );
+    assert.ok(
+      logoffLogs.some(
+        (entry) =>
+          entry.category === 'connection' &&
+          entry.event === 'disconnect' &&
+          entry.userId === 'u4',
+      ),
+    );
+
     const deleted = await pool.query<{ deleted_at: Date | null }>(
       'SELECT deleted_at FROM desk.users WHERE id = $1',
       ['u4'],

@@ -616,6 +616,29 @@ canvas {
   border-top: 1px solid var(--line);
 }
 
+.logs-filters {
+  padding-top: 2px;
+}
+
+.logs-summary {
+  margin: 4px 0 10px;
+}
+
+.logs-table td {
+  white-space: normal;
+  word-break: break-word;
+  max-width: 340px;
+}
+
+.logs-table td:first-child {
+  white-space: nowrap;
+}
+
+.logs-table td.cell-log-message {
+  min-width: 220px;
+  max-width: 480px;
+}
+
 .chips {
   display: flex;
   flex-wrap: wrap;

@@ -58,6 +58,7 @@ async function main(): Promise<void> {
       try {
         metricsServer = await startApiMetricsServer({
           socketPath: config.apiMetricsSocket,
+          getConnectionLogs: (limit) => realtimeServer.recentLogs(limit),
           getSnapshot: async () => {
             const realtime = realtimeServer.trafficStats();
             const httpConnections = await countTcpConnections(app);

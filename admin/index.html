@@ -44,6 +44,7 @@
 
       <nav class="tabs" aria-label="管理台栏目">
         <button class="tab is-active" type="button" data-tab="overview">运行总览</button>
+        <button class="tab" type="button" data-tab="logs">连接日志</button>
         <button class="tab" type="button" data-tab="database">数据库</button>
         <button class="tab" type="button" data-tab="audit">修改记录</button>
       </nav>
@@ -214,6 +215,71 @@
               </div>
               <p class="muted small">只统计缓存数量与大小，不展示昵称、用户标识、文件名或音频内容。</p>
             </article>
+          </div>
+        </section>
+
+        <section id="tab-logs" class="tab-panel" hidden>
+          <div class="panel-heading">
+            <div>
+              <h2>连接日志</h2>
+              <p>
+                记录业务 TCP 的连接、身份认证、退出登录与被拒请求；仅保存在 API 进程内存中，重启后清空，不记录登录凭证、openid、IP 或原始报文。
+              </p>
+            </div>
+            <span id="logs-updated" class="updated-at"></span>
+          </div>
+          <div class="card">
+            <div class="query-bar logs-filters">
+              <label>
+                <span>类别</span>
+                <select id="logs-category">
+                  <option value="all">全部</option>
+                  <option value="connection">连接</option>
+                  <option value="auth">认证</option>
+                  <option value="session">会话</option>
+                  <option value="request">请求</option>
+                  <option value="protocol">协议</option>
+                </select>
+              </label>
+              <label>
+                <span>结果</span>
+                <select id="logs-outcome">
+                  <option value="all">全部</option>
+                  <option value="rejected">被拒</option>
+                  <option value="success">成功</option>
+                  <option value="info">信息</option>
+                </select>
+              </label>
+              <label class="filter-value">
+                <span>筛选</span>
+                <input
+                  id="logs-keyword"
+                  type="search"
+                  maxlength="100"
+                  placeholder="用户 ID / 昵称 / 路径 / 消息"
+                />
+              </label>
+            </div>
+            <p id="logs-summary" class="muted small logs-summary"></p>
+            <p id="logs-error" class="inline-error" role="alert" hidden></p>
+            <div class="table-wrap">
+              <table class="data-table logs-table">
+                <thead>
+                  <tr>
+                    <th>时间</th>
+                    <th>类别</th>
+                    <th>事件</th>
+                    <th>结果</th>
+                    <th>用户</th>
+                    <th>路径</th>
+                    <th>错误码</th>
+                    <th>详情</th>
+                  </tr>
+                </thead>
+                <tbody id="logs-body"></tbody>
+              </table>
+            </div>
+            <p id="logs-empty" class="empty-state" hidden>暂无连接日志</p>
           </div>
         </section>
 

@@ -343,6 +343,51 @@ async function smokeAdminPanel(userId: string): Promise<void> {
     '管理台缺少业务 TCP 累计传输数据量',
   );
 
+  const logs = await request('/admin/api/connection-logs?limit=200');
+  assert.equal(logs.status, 200, '管理台连接日志接口失败');
+  assert.equal(logs.payload.available, true, '管理台未读取到 API 连接日志');
+  const logEntries = logs.payload.entries;
+  assert.ok(Array.isArray(logEntries), '管理台未返回连接日志列表');
+  const entries = logEntries as Array<Record<string, unknown>>;
+  assert.ok(
+    entries.some(
+      (entry) =>
+        entry.category === 'auth' &&
+        entry.outcome === 'success' &&
+        entry.userId === userId,
+    ),
+    '管理台连接日志缺少用户认证成功记录',
+  );
+  assert.ok(
+    entries.some(
+      (entry) =>
+        entry.category === 'request' &&
+        entry.outcome === 'rejected' &&
+        entry.code === 201 &&
+        entry.path === '/live/startRoom' &&
+        entry.userId === userId,
+    ),
+    '管理台连接日志缺少普通用户被拒记录',
+  );
+  assert.ok(
+    entries.some(
+      (entry) =>
+        entry.category === 'auth' &&
+        entry.outcome === 'rejected' &&
+        entry.code === 4401,
+    ),
+    '管理台连接日志缺少认证被拒记录',
+  );
+  assert.ok(
+    entries.some(
+      (entry) =>
+        entry.category === 'protocol' &&
+        entry.outcome === 'rejected' &&
+        entry.code === 4402,
+    ),
+    '管理台连接日志缺少协议版本被拒记录',
+  );
+
   const withoutCsrf = await request('/admin/api/tables/users/query', {
     method: 'POST',
     body: { pageSize: 25, offset: 0, filter: [] },

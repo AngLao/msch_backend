@@ -1,6 +1,10 @@
 import { chmod, mkdir, rm } from 'node:fs/promises';
 import http from 'node:http';
 import { dirname } from 'node:path';
+import {
+  MAX_CONNECTION_LOG_LIMIT,
+  type ConnectionLogSnapshot,
+} from '../realtime/connection-log.js';
 
 export interface ApiMetricsSnapshot {
   capturedAt: string;
@@ -43,30 +47,61 @@ export interface ApiMetricsServer {
 export async function startApiMetricsServer(options: {
   socketPath: string;
   getSnapshot: () => Promise<ApiMetricsSnapshot>;
+  getConnectionLogs?: (limit: number) => ConnectionLogSnapshot;
 }): Promise<ApiMetricsServer> {
   await mkdir(dirname(options.socketPath), { recursive: true });
   await rm(options.socketPath, { force: true });
 
   const server = http.createServer((request, response) => {
-    if (request.method !== 'GET' || request.url !== '/snapshot') {
+    const sendJson = (status: number, payload: unknown): void => {
+      const body = JSON.stringify(payload);
+      response.writeHead(status, {
+        'content-type': 'application/json; charset=utf-8',
+        'content-length': Buffer.byteLength(body),
+      });
+      response.end(body);
+    };
+    if (request.method !== 'GET') {
       response.writeHead(404);
       response.end();
       return;
     }
-    void options
-      .getSnapshot()
-      .then((snapshot) => {
-        const body = JSON.stringify(snapshot);
-        response.writeHead(200, {
-          'content-type': 'application/json; charset=utf-8',
-          'content-length': Buffer.byteLength(body),
+    const url = new URL(request.url ?? '/', 'http://unix');
+    if (url.pathname === '/snapshot') {
+      void options
+        .getSnapshot()
+        .then((snapshot) => sendJson(200, snapshot))
+        .catch(() => {
+          response.writeHead(503);
+          response.end();
         });
-        response.end(body);
-      })
-      .catch(() => {
+      return;
+    }
+    if (url.pathname === '/logs' && options.getConnectionLogs) {
+      const rawLimit = url.searchParams.get('limit');
+      let limit = 200;
+      if (rawLimit !== null) {
+        if (!/^[0-9]{1,4}$/.test(rawLimit)) {
+          sendJson(400, { error: 'INVALID_LIMIT' });
+          return;
+        }
+        const parsed = Number(rawLimit);
+        if (!Number.isInteger(parsed) || parsed < 1 || parsed > MAX_CONNECTION_LOG_LIMIT) {
+          sendJson(400, { error: 'INVALID_LIMIT' });
+          return;
+        }
+        limit = parsed;
+      }
+      try {
+        sendJson(200, options.getConnectionLogs(limit));
+      } catch {
         response.writeHead(503);
         response.end();
-      });
+      }
+      return;
+    }
+    response.writeHead(404);
+    response.end();
   });
 
   await new Promise<void>((resolve, reject) => {

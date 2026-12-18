@@ -23,7 +23,7 @@ msch_backend 仓库根
 │  ├─ domain/                      # canonical JSON、SHA-256、历史完整性/账本、用户规则
 │  ├─ services/                    # live-* / history-* / admin-history / outbox / voice
 │  ├─ tts/                         # Edge TTS 请求、音色表、静音裁剪与规范化
-│  ├─ realtime/                    # Hub、TCP v4 行协议连接、按用户推送
+│  ├─ realtime/                    # Hub、TCP v4 行协议连接、连接日志环形缓冲、按用户推送
 │  ├─ ingress.ts                   # 公网 35338 同端口 TLS/原始 TCP 首字节分流
 │  ├─ routes.ts / schemas.ts       # TCP RPC 方法表与 zod 校验
 │  └─ db.ts / auth.ts / config.ts
@@ -88,6 +88,7 @@ npm run smoke
 - 远程访问：在管理终端执行 `ssh -N -L 9443:127.0.0.1:9443 anglao@服务器`，再打开本机 `http://127.0.0.1:9443/admin/`。也可在服务器本机用浏览器访问。
 - 认证：登录后的随机会话只保存在管理进程内存，重启即失效；Cookie 为 `HttpOnly`、`SameSite=Strict`（仅本机 HTTP，不设置 `Secure`），30 分钟空闲过期、8 小时绝对过期。所有修改请求同时校验同源 Origin、会话和 `x-admin-csrf` 请求头。登录失败限速，失败不写数据库。管理接口使用独立 JSON 和真实 HTTP 状态码，不使用小程序统一信封。
 - 只读指标：`GET /admin/api/metrics` 返回主机负载（1/5/15 分钟、CPU、内存、交换区、运行时间）、默认路由网卡的上下行速率与累计字节、API 的 TCP 连接/业务长连接/连接池指标、PostgreSQL 连接数与状态；其中业务 TCP 指标包含当前在线用户（用户 ID、昵称、连接数、最早连接时间）、当前连接收发字节与合计、当前进程累计收发字节与合计，以及已认证/未认证连接数。累计值从 API 进程本次启动开始，进程重启后归零；字节数是业务 TCP 应用层收发量（含协议与心跳帧，不含 HTTPS 静态资源）。`GET /admin/api/voice-cache` 返回语音缓存的健康、失败、版本/昵称过期、缺失、大小不符、路径无效和孤儿文件统计。
+- 连接日志：管理台「连接日志」页展示业务 TCP 的连接建立/断开、身份认证成功或失败、退出登录，以及所有非 `200` 的 RPC 被拒请求（含未认证 `202`、业务失败 `201/203/205/206`、协议版本不匹配 `4402`、单帧超限等）；支持按类别、结果和被拒原因关键字筛选，并在页签可见时每 5 秒刷新。`GET /admin/api/connection-logs?limit=200` 经只读 Unix Socket `/logs` 从 API 进程读取，最多返回最近 500 条，日志只保存在 API 进程内存中，进程重启后清空；不记录 token、openid、IP 或原始报文，消息与路径会清理控制字符并截断，用户昵称由管理进程按用户 ID 从 `desk.users` 解析。该功能不新增数据库表或迁移，也不改变小程序 TCP v4 契约。
 - 数据库：`GET /admin/api/tables` 从 `pg_catalog` 读取 `desk` 表结构；`POST /admin/api/tables/:table/query` 支持列筛选、排序、分页，在 `REPEATABLE READ READ ONLY` 事务中执行并设置 5 秒语句超时；不提供任意 SQL、插入或删除。
 - 受控修改：`POST /admin/api/tables/users/update` 仅在 `ADMIN_DB_WRITES=1` 时可用，只接受昵称、省份和城市，要求主键与 `xmin` 行版本同时匹配；冲突返回 409。昵称复用服务端昵称校验；改名后由游戏 API 现有的语音哈希检查按需重建，管理台不直接操作游戏进程的 TTS 队列。其余 `desk` 表全部只读。
 - 审计：成功的数据修改与审计记录在同一事务写入 `desk.admin_audit_log`，只记录操作者、表、主键、修改列名和时间，不记录字段值；`GET /admin/api/audit` 只返回这些元数据。

@@ -221,7 +221,7 @@ async function collectHost(config: AdminConfig): Promise<AdminMetrics['host']> {
   }
 }
 
-async function resolveNicknames(
+export async function resolveNicknames(
   pool: pg.Pool,
   userIds: string[],
 ): Promise<Map<string, string>> {

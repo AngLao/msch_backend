@@ -5,6 +5,7 @@ import Fastify, { type FastifyInstance, type FastifyRequest } from 'fastify';
 import { z, ZodError } from 'zod';
 import type pg from 'pg';
 import type { AdminConfig } from './config.js';
+import { collectConnectionLogs } from './connection-logs.js';
 import { DatabaseBrowser } from './database-browser.js';
 import { AdminHttpError } from './errors.js';
 import { collectMetrics } from './metrics.js';
@@ -308,6 +309,14 @@ export function buildAdminApp(options: AdminAppOptions): FastifyInstance {
   app.get('/admin/api/voice-cache', async (request) => {
     sessionOf(request, sessions);
     return voiceCache.get();
+  });
+
+  app.get('/admin/api/connection-logs', async (request) => {
+    sessionOf(request, sessions);
+    const query = request.query as { limit?: unknown };
+    const rawLimit = typeof query.limit === 'string' ? Number(query.limit) : 200;
+    const limit = Number.isInteger(rawLimit) && rawLimit >= 1 && rawLimit <= 500 ? rawLimit : 200;
+    return collectConnectionLogs(config, pool, limit);
   });
 
   app.get('/admin/api/tables', async (request) => {

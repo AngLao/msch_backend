@@ -28,6 +28,18 @@ const state = {
   loadingRows: false,
   editContext: null,
   history: { cpu: [], rx: [], tx: [] },
+  logs: {
+    available: false,
+    loading: false,
+    capturedAt: '',
+    capacity: 0,
+    totalRecorded: 0,
+    entries: [],
+    category: 'all',
+    outcome: 'all',
+    keyword: '',
+    error: '',
+  },
 };
 
 const historyLimit = 60;
@@ -160,6 +172,18 @@ function clearSensitiveView() {
   state.lastResult = undefined;
   state.loadingRows = false;
   state.editContext = null;
+  state.logs = {
+    available: false,
+    loading: false,
+    capturedAt: '',
+    capacity: 0,
+    totalRecorded: 0,
+    entries: [],
+    category: 'all',
+    outcome: 'all',
+    keyword: '',
+    error: '',
+  };
   for (const id of [
     'rows-head',
     'rows-body',
@@ -168,6 +192,7 @@ function clearSensitiveView() {
     'table-list',
     'edit-fields',
     'online-users-table',
+    'logs-body',
   ]) {
     $(id)?.replaceChildren();
   }
@@ -185,6 +210,8 @@ function clearSensitiveView() {
     'cache-size',
     'cache-orphans',
     'cache-free',
+    'logs-updated',
+    'logs-summary',
   ]) {
     setText(id, '');
   }
@@ -194,12 +221,17 @@ function clearSensitiveView() {
   showError('global-error', '');
   showError('db-error', '');
   showError('edit-error', '');
+  showError('logs-error', '');
   clearOverviewData();
   for (const id of ['host-state', 'network-state', 'api-state', 'pg-state', 'cache-state']) {
     setBadge(id, '读取中', '');
   }
   $('online-users-empty').hidden = true;
   $('audit-empty').hidden = true;
+  $('logs-empty').hidden = true;
+  if ($('logs-category')) $('logs-category').value = 'all';
+  if ($('logs-outcome')) $('logs-outcome').value = 'all';
+  if ($('logs-keyword')) $('logs-keyword').value = '';
 }
 
 function enterApp(session) {
@@ -268,7 +300,7 @@ function switchTab(tab) {
   for (const button of document.querySelectorAll('.tab')) {
     button.classList.toggle('is-active', button.dataset.tab === tab);
   }
-  for (const name of ['overview', 'database', 'audit']) {
+  for (const name of ['overview', 'logs', 'database', 'audit']) {
     $(`tab-${name}`).hidden = name !== tab;
   }
   showError('global-error', '');
@@ -287,11 +319,14 @@ function switchTab(tab) {
     if (state.tables.length === 0) void loadTables();
   } else if (tab === 'audit') {
     void loadAudit();
+  } else if (tab === 'logs') {
+    void loadLogs();
   }
 }
 
 function loadCurrentTab() {
   if (state.activeTab === 'overview') void loadOverview();
+  else if (state.activeTab === 'logs') void loadLogs();
   else if (state.activeTab === 'database') void loadTables(true);
   else void loadAudit();
 }
@@ -1111,6 +1146,162 @@ async function loadAudit() {
   }
 }
 
+const logCategoryLabels = {
+  connection: '连接',
+  auth: '认证',
+  session: '会话',
+  request: '请求',
+  protocol: '协议',
+};
+
+const logEventLabels = {
+  connect: '建立连接',
+  disconnect: '断开连接',
+  auth: '身份认证',
+  logOff: '退出登录',
+  request: '业务请求',
+  protocol: '协议校验',
+  frame_limit: '帧超限',
+};
+
+const logOutcomeLabels = {
+  success: { text: '成功', kind: 'ok' },
+  rejected: { text: '被拒', kind: 'error' },
+  info: { text: '信息', kind: '' },
+};
+
+function formatLogTime(iso) {
+  if (!iso) return '—';
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '—';
+  return `${date.toLocaleString('zh-CN', { hour12: false })}.${String(date.getMilliseconds()).padStart(3, '0')}`;
+}
+
+async function loadLogs() {
+  if (state.logs.loading) return;
+  state.logs.loading = true;
+  const requestToken = csrfToken;
+  try {
+    const result = await api('/admin/api/connection-logs?limit=500');
+    if (csrfToken !== requestToken || !requestToken) return;
+    state.logs.available = Boolean(result?.available);
+    state.logs.capturedAt = typeof result?.capturedAt === 'string' ? result.capturedAt : '';
+    state.logs.capacity = Number.isFinite(result?.capacity) ? result.capacity : 0;
+    state.logs.totalRecorded = Number.isFinite(result?.totalRecorded)
+      ? result.totalRecorded
+      : 0;
+    state.logs.entries = Array.isArray(result?.entries) ? result.entries : [];
+    state.logs.error = state.logs.available
+      ? ''
+      : result?.reason === 'api_logs_invalid'
+        ? '连接日志数据格式无效'
+        : '暂时无法从 API 进程读取连接日志';
+    renderLogs();
+  } catch (error) {
+    if (csrfToken !== requestToken || !requestToken) return;
+    if (error instanceof ApiFailure && error.status !== 401) {
+      state.logs.available = false;
+      state.logs.entries = [];
+      state.logs.error = error.message;
+      renderLogs();
+    }
+  } finally {
+    state.logs.loading = false;
+  }
+}
+
+function renderLogs() {
+  const logs = state.logs;
+  showError('logs-error', logs.error);
+  setText('logs-updated', logs.capturedAt ? `更新于 ${formatTime(logs.capturedAt)}` : '');
+  const keyword = logs.keyword.trim().toLowerCase();
+  const entries = logs.entries.filter((entry) => {
+    if (logs.category !== 'all' && entry.category !== logs.category) return false;
+    if (logs.outcome !== 'all' && entry.outcome !== logs.outcome) return false;
+    if (!keyword) return true;
+    const haystack = [
+      entry.userId,
+      entry.nickname,
+      entry.path,
+      entry.message,
+      entry.event,
+      entry.category,
+      entry.code === null || entry.code === undefined ? '' : String(entry.code),
+    ]
+      .filter((value) => typeof value === 'string')
+      .join(' ')
+      .toLowerCase();
+    return haystack.includes(keyword);
+  });
+  const summaryParts = [];
+  if (logs.available) {
+    summaryParts.push(`已记录 ${logs.totalRecorded} 条`);
+    summaryParts.push(`保留最近 ${logs.capacity} 条`);
+  }
+  summaryParts.push(`当前显示 ${entries.length} 条`);
+  setText('logs-summary', summaryParts.join(' · '));
+
+  const body = $('logs-body');
+  body.replaceChildren();
+  for (const entry of entries) {
+    const tr = document.createElement('tr');
+
+    const timeTd = document.createElement('td');
+    timeTd.textContent = formatLogTime(entry.occurredAt);
+    tr.append(timeTd);
+
+    const categoryTd = document.createElement('td');
+    categoryTd.textContent = logCategoryLabels[entry.category] || entry.category || '—';
+    tr.append(categoryTd);
+
+    const eventTd = document.createElement('td');
+    eventTd.textContent = logEventLabels[entry.event] || entry.event || '—';
+    tr.append(eventTd);
+
+    const outcomeTd = document.createElement('td');
+    const outcome = logOutcomeLabels[entry.outcome] || {
+      text: entry.outcome || '—',
+      kind: '',
+    };
+    const badge = document.createElement('span');
+    badge.className = `badge${outcome.kind ? ` ${outcome.kind}` : ''}`;
+    badge.textContent = outcome.text;
+    outcomeTd.append(badge);
+    tr.append(outcomeTd);
+
+    const userTd = document.createElement('td');
+    userTd.textContent = entry.userId
+      ? entry.nickname
+        ? `${entry.nickname}（${entry.userId}）`
+        : entry.userId
+      : '—';
+    if (entry.userId) userTd.title = entry.userId;
+    tr.append(userTd);
+
+    const pathTd = document.createElement('td');
+    pathTd.textContent = entry.path || '—';
+    if (entry.path) pathTd.title = entry.path;
+    tr.append(pathTd);
+
+    const codeTd = document.createElement('td');
+    codeTd.textContent =
+      entry.code === null || entry.code === undefined ? '—' : String(entry.code);
+    tr.append(codeTd);
+
+    const messageTd = document.createElement('td');
+    messageTd.className = 'cell-log-message';
+    messageTd.textContent = entry.message || '—';
+    tr.append(messageTd);
+
+    body.append(tr);
+  }
+  const empty = $('logs-empty');
+  empty.hidden = entries.length > 0 || Boolean(logs.error);
+  if (!empty.hidden) {
+    empty.textContent = logs.entries.length > 0 ? '没有匹配的日志' : '暂无连接日志';
+  }
+}
+
 function bindEvents() {
   $('login-form').addEventListener('submit', async (event) => {
     event.preventDefault();
@@ -1153,8 +1344,22 @@ function bindEvents() {
 
   $('refresh-button').addEventListener('click', () => {
     if (state.activeTab === 'overview') void loadOverview();
+    else if (state.activeTab === 'logs') void loadLogs();
     else if (state.activeTab === 'database') void loadTables(true);
     else void loadAudit();
+  });
+
+  $('logs-category').addEventListener('change', (event) => {
+    state.logs.category = event.target.value;
+    renderLogs();
+  });
+  $('logs-outcome').addEventListener('change', (event) => {
+    state.logs.outcome = event.target.value;
+    renderLogs();
+  });
+  $('logs-keyword').addEventListener('input', (event) => {
+    state.logs.keyword = event.target.value;
+    renderLogs();
   });
 
   $('table-search').addEventListener('input', (event) => {
@@ -1188,8 +1393,9 @@ function bindEvents() {
   });
 
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible' && state.activeTab === 'overview') {
-      void loadOverview();
+    if (document.visibilityState === 'visible') {
+      if (state.activeTab === 'overview') void loadOverview();
+      else if (state.activeTab === 'logs') void loadLogs();
     }
   });
 }
@@ -1200,9 +1406,10 @@ async function initialize() {
     if (
       document.visibilityState === 'visible' &&
       !$('app-view').hidden &&
-      state.activeTab === 'overview'
+      (state.activeTab === 'overview' || state.activeTab === 'logs')
     ) {
-      void loadOverview();
+      if (state.activeTab === 'overview') void loadOverview();
+      else void loadLogs();
     }
   }, 5000);
   try {

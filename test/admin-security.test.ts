@@ -7,6 +7,10 @@ import { test } from 'node:test';
 import type pg from 'pg';
 import { buildAdminApp, SESSION_COOKIE } from '../src/admin/app.js';
 import type { AdminConfig } from '../src/admin/config.js';
+import {
+  collectConnectionLogs,
+  normalizeConnectionLogs,
+} from '../src/admin/connection-logs.js';
 import { collectMetrics, normalizeApiMetrics } from '../src/admin/metrics.js';
 import { startApiMetricsServer } from '../src/monitor/api-metrics.js';
 import { requestUnixJson } from '../src/monitor/unix-client.js';
@@ -285,6 +289,176 @@ test('管理台归一化在线用户与业务流量并解析昵称', { skip: pro
   }
 });
 
+test('管理台归一化连接日志并过滤非法条目', () => {
+  const normalized = normalizeConnectionLogs({
+    capturedAt: '2026-12-18T00:00:00.000Z',
+    capacity: 500,
+    totalRecorded: 6,
+    entries: [
+      {
+        id: 2,
+        occurredAt: '2026-12-18T00:00:01.000Z',
+        connectionId: 1,
+        category: 'auth',
+        event: 'auth',
+        outcome: 'rejected',
+        userId: null,
+        path: null,
+        code: 4401,
+        message: '登录凭证无效或已过期',
+      },
+      {
+        id: 1,
+        occurredAt: 'bad-date',
+        connectionId: 1,
+        category: 'auth',
+        event: 'auth',
+        outcome: 'success',
+        userId: 'u1',
+        path: null,
+        code: null,
+        message: '身份认证成功',
+      },
+      {
+        id: 3,
+        occurredAt: '2026-12-18T00:00:02.000Z',
+        connectionId: 1,
+        category: 'unknown',
+        event: 'auth',
+        outcome: 'success',
+        userId: null,
+        path: null,
+        code: null,
+        message: 'x',
+      },
+      {
+        id: 4,
+        occurredAt: '2026-12-18T00:00:03.000Z',
+        connectionId: 1,
+        category: 'request',
+        event: 'bad\nevent',
+        outcome: 'rejected',
+        userId: null,
+        path: '/x',
+        code: 201,
+        message: 'x',
+      },
+      {
+        id: 5,
+        occurredAt: '2026-12-18T00:00:04.000Z',
+        connectionId: 1,
+        category: 'request',
+        event: 'request',
+        outcome: 'rejected',
+        userId: 'u1',
+        path: '/live/getRooms',
+        code: 202,
+        message: '登录已失效，请重新登录',
+      },
+    ],
+  });
+  assert.equal(normalized.available, true);
+  assert.equal(normalized.capturedAt, '2026-12-18T00:00:00.000Z');
+  assert.equal(normalized.capacity, 500);
+  assert.equal(normalized.totalRecorded, 6);
+  assert.deepEqual(
+    normalized.entries.map((entry) => entry.id),
+    [2, 5],
+  );
+  assert.equal(normalized.entries[0]?.nickname, null);
+
+  const invalid = normalizeConnectionLogs({ entries: 'not-an-array' });
+  assert.equal(invalid.available, false);
+  assert.equal(invalid.reason, 'api_logs_invalid');
+  assert.deepEqual(invalid.entries, []);
+});
+
+test('管理台从 API Socket 读取连接日志并解析昵称', { skip: process.platform === 'win32' }, async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'msch-admin-'));
+  const socketPath = join(directory, 'metrics.sock');
+  let requestedLimit = 0;
+  const server = await startApiMetricsServer({
+    socketPath,
+    getSnapshot: async () => ({
+      capturedAt: '2026-12-18T00:00:00.000Z',
+      api: {
+        tcpConnections: 0,
+        tcpSockets: 0,
+        tcpUsers: 0,
+        tcpAuthenticatedSockets: 0,
+        tcpAnonymousSockets: 0,
+        tcpTraffic: {
+          current: { rxBytes: 0, txBytes: 0, totalBytes: 0 },
+          total: { rxBytes: 0, txBytes: 0, totalBytes: 0 },
+        },
+        onlineUsers: [],
+        pool: { total: 0, idle: 0, waiting: 0 },
+        uptimeSeconds: 0,
+        rssBytes: 0,
+      },
+    }),
+    getConnectionLogs: (limit) => {
+      requestedLimit = limit;
+      return {
+        capturedAt: '2026-12-18T00:00:00.000Z',
+        capacity: 500,
+        totalRecorded: 1,
+        entries: [
+          {
+            id: 1,
+            occurredAt: '2026-12-18T00:00:00.000Z',
+            connectionId: 1,
+            category: 'request',
+            event: 'request',
+            outcome: 'rejected',
+            userId: 'u1',
+            path: '/live/getRooms',
+            code: 202,
+            message: '登录已失效，请重新登录',
+          },
+        ],
+      };
+    },
+  });
+  try {
+    const config: AdminConfig = {
+      enabled: true,
+      host: '127.0.0.1',
+      port: 3200,
+      databaseUrl: 'postgresql://unused:unused@127.0.0.1:1/unused',
+      username: 'admin',
+      passwordHash: 'unused',
+      dbWrites: false,
+      staticDir: resolve('data/static-unused'),
+      assetsDir: resolve('admin'),
+      apiMetricsSocket: socketPath,
+      sysmonSocket: join(tmpdir(), 'msch-missing-sysmon.sock'),
+      voiceVersion: 'edge-1',
+    };
+    const queries: unknown[][] = [];
+    const pool = {
+      query: async (sql: string, params: unknown[]) => {
+        queries.push([sql, params]);
+        return { rows: [{ id: 'u1', nickname: '阿茶' }] };
+      },
+    } as unknown as pg.Pool;
+    const result = await collectConnectionLogs(config, pool, 25);
+    assert.equal(requestedLimit, 25);
+    assert.equal(result.available, true);
+    assert.equal(result.entries[0]?.nickname, '阿茶');
+    assert.equal(result.entries[0]?.userId, 'u1');
+    assert.equal(result.entries[0]?.path, '/live/getRooms');
+    assert.equal(queries.length, 1);
+    assert.deepEqual(queries[0]?.[1], [['u1']]);
+
+    await assert.rejects(requestUnixJson(socketPath, '/logs?limit=0', 1000));
+    await assert.rejects(requestUnixJson(socketPath, '/logs?limit=501', 1000));
+  } finally {
+    await server.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 test('采集器不可用或数据库连接失败时指标分区降级而不使接口失败', async () => {
   const config: AdminConfig = {
     enabled: true,
@@ -430,6 +604,13 @@ test('管理接口拒绝跨站来源、缺少 CSRF 的修改和无会话访问',
     });
     assert.equal(unauthorized.statusCode, 401);
 
+    const unauthorizedLogs = await app.inject({
+      method: 'GET',
+      url: '/admin/api/connection-logs',
+      headers: { host: '127.0.0.1:9443' },
+    });
+    assert.equal(unauthorizedLogs.statusCode, 401);
+
     const session = await app.inject({
       method: 'GET',
       url: '/admin/api/session',
@@ -437,6 +618,15 @@ test('管理接口拒绝跨站来源、缺少 CSRF 的修改和无会话访问',
     });
     assert.equal(session.statusCode, 200);
     assert.equal(session.json().username, 'admin');
+
+    const unavailableLogs = await app.inject({
+      method: 'GET',
+      url: '/admin/api/connection-logs?limit=50',
+      headers: { host: '127.0.0.1:9443', cookie },
+    });
+    assert.equal(unavailableLogs.statusCode, 200);
+    assert.equal(unavailableLogs.json().available, false);
+    assert.deepEqual(unavailableLogs.json().entries, []);
 
     const noCsrf = await app.inject({
       method: 'POST',
