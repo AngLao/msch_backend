@@ -2,6 +2,41 @@
 
 本仓库为独立后端仓库 `msch_backend`；服务器部署、更新、备份与恢复、凭据轮换和故障排查以 [SERVER.md](SERVER.md) 为准。拆分前合并仓库时期的历史发布记录见 [docs/legacy-release-notes.md](docs/legacy-release-notes.md)。
 
+## 2026-12-18 Docker 镜像构建修复
+
+本次发布提交：
+- 构建与运维文档：`cbe4d39`（`fix(docker): 不再复制被忽略的测试目录`）。
+
+### 内容与数据影响
+
+- 修复 `docker compose build` 在 `.dockerignore` 排除 `test/` 后仍执行 `COPY test ./test` 导致的 `"/test": not found` 错误。生产镜像不再复制或编译测试，测试继续通过本地或 CI 的 `npm test` 执行。
+- 无迁移、无数据库结构或业务数据变更，无接口或 WebSocket 帧变化；前端无需同步发布。`compose.yaml`、`.env.example` 与 Caddy 配置未变。
+- 服务器若此前按临时指引手工删除了该 `COPY` 行，拉取本提交前先确认 `Dockerfile` 只有该行本地修改；必要时还原该文件后再拉取，避免与上游提交冲突。
+
+### 推送与服务器更新命令（维护者手动执行）
+
+```bash
+# 本地：合入稳定分支并推送（本次提交不自动推送）
+git switch main
+git merge --ff-only fix/docker-build-context
+git push origin main
+
+# 服务器：先确认没有未处理的本地上游冲突，再重建 API
+cd /home/anglao/moshang_backend
+git status --short
+git pull --ff-only origin main
+docker compose build api
+docker compose up -d
+docker compose ps
+docker compose logs --tail=100 api
+curl -fsS https://anglaoworkshop.xyz:8443/healthz
+```
+
+### 验证步骤与本次结果
+
+- 已验证（开发机）：`tsc --noEmit` 通过；移除 `COPY test ./test` 后，不包含 `test/` 的 TypeScript 配置仍可正常编译 `src/` 与 `scripts/`。
+- 未验证（开发机无 Docker）：未实际执行 `docker compose build api`。该修复直接消除了报错中的 `COPY test ./test`，但镜像构建和容器启动需在服务器确认。
+
 ## 2026-12-18 WebSocket v3 接口重构
 
 本次发布提交：
