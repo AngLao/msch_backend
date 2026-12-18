@@ -327,6 +327,7 @@ curl -fsS https://anglaoworkshop.xyz:8443/healthz
 
 - 如果 `git status --short` 显示服务器上有已跟踪文件的修改，先查明来源，不要覆盖；如果 `git pull --ff-only` 被拒绝，说明服务器历史与远端分叉，停下检查，不要使用 force push 或 `git reset --hard`。
 - `.env` 被 Git 忽略，正常不会出现在 `git status` 中，`git pull` 也不会覆盖它；更新后仍要确认没有新增必填环境变量。可先用 `git diff HEAD..origin/main -- .env.example compose.yaml` 核对是否需要补配置。
+- `Dockerfile.caddy` 的 builder 阶段固定 `GOPROXY=https://goproxy.cn,direct` 与 `GOSUMDB=sum.golang.google.cn`，供国内服务器下载 Go 模块与校验和；需要更换代理时修改该文件后重新执行 `docker compose build caddy`，并同步更新本条说明。
 - 迁移由当前新镜像以 `migrate:prod` 独立执行。当前迁移执行器把每个文件的 SQL 包在事务里，失败会回滚并返回非零；遇到失败不要启动新版本继续对外服务，确认原因后再处理，必要时用备份恢复。
 - 生产环境不要运行 `npm run smoke` 或修改 `WX_MOCK`。冒烟脚本依赖 mock 微信身份，只适用于本地/独立测试环境。
 - 发布后用真实小程序走一遍关键链路（登录、开桌/加入、给分、退分、WebSocket v3 同步、历史记录/离线缓存、隐藏恢复、管理员历史、头像），再观察一段日志。`/healthz` 只代表 API 与数据库连接正常，不代表业务功能已验证。本次为 WebSocket v3 破坏性契约升级，必须与前端 `msch_frontend` 同步发布，且确认旧版 HTTP `/api/v1` 已不再被调用。
