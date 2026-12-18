@@ -1,6 +1,4 @@
 import net, { type AddressInfo } from 'node:net';
-import { verifyToken } from '../auth.js';
-import { dispatchRpc, rpcRequiresAuth, type RpcResponse } from '../routes.js';
 import {
   ConnectionLog,
   type ConnectionLogInput,
@@ -8,11 +6,10 @@ import {
   normalizeClientIp,
 } from './connection-log.js';
 import { LineFramer, MAX_FRAME_BYTES } from './framing.js';
-import { hub, type HubPeer } from './hub.js';
 import { PROTOCOL_VERSION, nowIso, serializeFrame } from './protocol.js';
+import { createPersistentSession, type PersistentSession } from './session.js';
 
 const PING_INTERVAL_MS = 30_000;
-const REQUEST_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -63,18 +60,18 @@ export function createRealtimeServer(options: {
     net.Socket,
     { openedAt: number; userId: string | null }
   >();
+  const sessions = new Map<net.Socket, PersistentSession>();
   let closedRxBytes = 0;
   let closedTxBytes = 0;
   let pingTimer: ReturnType<typeof setInterval> | null = null;
-  let nextConnectionId = 1;
 
   const handleConnection = (socket: net.Socket): void => {
     socket.setNoDelay(true);
     socket.setKeepAlive(true, 30_000);
-    const connectionId = nextConnectionId;
-    nextConnectionId += 1;
+    const connectionId = connectionLog.allocateConnectionId();
     const clientIp = normalizeClientIp(socket.remoteAddress);
     connections.set(socket, { openedAt: Date.now(), userId: null });
+    let closingTransport = false;
     const log = (entry: Omit<ConnectionLogInput, 'connectionId' | 'ip'>): void => {
       connectionLog.append({ connectionId, ip: clientIp, ...entry });
     };
@@ -85,211 +82,78 @@ export function createRealtimeServer(options: {
       message: 'TCP 连接已建立',
     });
 
-    let userId: string | null = null;
-    let lastUserId: string | null = null;
-    let closing = false;
-    let cleaned = false;
-    let authChain: Promise<void> = Promise.resolve();
-    const seenRequestIds = new Set<string>();
-    const framer = new LineFramer(maxFrameBytes);
-
-    const peer: HubPeer = {
-      isOpen: () => !closing && !socket.destroyed && socket.writable,
-      sendRaw: (text, onSent) => {
-        if (closing || socket.destroyed) {
+    const session = createPersistentSession({
+      isOpen: () => !closingTransport && !socket.destroyed && socket.writable,
+      sendText: (text, onSent) => {
+        if (closingTransport || socket.destroyed) {
           onSent?.();
           return;
         }
         try {
-          socket.write(text, () => onSent?.());
+          socket.write(`${text}\n`, () => onSent?.());
         } catch {
           onSent?.();
         }
       },
-      close: () => {
-        if (closing) return;
-        closing = true;
+      closeWithFrame: (frame) => {
+        closingTransport = true;
+        try {
+          socket.end(serializeFrame(frame));
+        } catch {
+          socket.destroy();
+        }
+      },
+      closeTransport: () => {
+        if (closingTransport) return;
+        closingTransport = true;
         try {
           socket.end();
         } catch {
           socket.destroy();
         }
       },
-    };
-
-    const detachAuth = (): void => {
-      if (userId === null) return;
-      hub.remove(userId, peer);
-      userId = null;
-      const connection = connections.get(socket);
-      if (connection) connection.userId = null;
-    };
-
-    const cleanup = (): void => {
-      if (cleaned) return;
-      cleaned = true;
-      const finalUserId = lastUserId;
-      detachAuth();
-      log({
-        category: 'connection',
-        event: 'disconnect',
-        outcome: 'info',
-        userId: finalUserId,
-        message: 'TCP 连接已断开',
-      });
-      const connection = connections.get(socket);
-      if (connection) {
-        closedRxBytes += socket.bytesRead;
-        closedTxBytes += socket.bytesWritten;
-        connections.delete(socket);
-      }
-    };
-
-    const sendFrame = (frame: unknown, onSent?: () => void): void => {
-      peer.sendRaw(serializeFrame(frame), onSent);
-    };
-
-    const sendClose = (code: 4401 | 4402, msg: string): void => {
-      if (closing) return;
-      closing = true;
-      detachAuth();
-      const text = serializeFrame({
-        type: 'close',
-        protocolVersion: PROTOCOL_VERSION,
-        code,
-        msg,
-        serverTime: nowIso(),
-      });
-      try {
-        socket.end(text);
-      } catch {
-        socket.destroy();
-      }
-    };
-
-    const handleAuth = (token: unknown): void => {
-      authChain = authChain
-        .then(async () => {
-          if (closing) return;
-          if (typeof token !== 'string' || token.length === 0) {
-            log({
-              category: 'auth',
-              event: 'auth',
-              outcome: 'rejected',
-              code: 4401,
-              message: '缺少登录凭证',
-            });
-            detachAuth();
-            sendClose(4401, 'unauthorized');
-            return;
-          }
-          try {
-            const id = await verifyToken(token);
-            if (closing || socket.destroyed) return;
-            if (userId !== null && userId !== id) hub.remove(userId, peer);
-            userId = id;
-            lastUserId = id;
-            const connection = connections.get(socket);
-            if (connection) connection.userId = id;
-            hub.add(id, peer);
-            log({
-              category: 'auth',
-              event: 'auth',
-              outcome: 'success',
-              userId: id,
-              message: '身份认证成功',
-            });
-            sendFrame({
-              type: 'authOk',
-              protocolVersion: PROTOCOL_VERSION,
-              userId: id,
-              serverTime: nowIso(),
-            });
-          } catch {
-            if (closing) return;
-            log({
-              category: 'auth',
-              event: 'auth',
-              outcome: 'rejected',
-              code: 4401,
-              message: '登录凭证无效或已过期',
-            });
-            detachAuth();
-            sendClose(4401, 'unauthorized');
-          }
-        })
-        .catch((error: unknown) => {
-          console.error('[tcp] auth task failed', error instanceof Error ? error.message : error);
+      destroyTransport: () => {
+        closingTransport = true;
+        try {
+          socket.destroy();
+        } catch {
+          // 已关闭
+        }
+      },
+      log,
+      onAuthSuccess: (id) => {
+        const connection = connections.get(socket);
+        if (connection) connection.userId = id;
+      },
+      onAuthCleared: () => {
+        const connection = connections.get(socket);
+        if (connection) connection.userId = null;
+      },
+      onCleanup: (finalUserId) => {
+        log({
+          category: 'connection',
+          event: 'disconnect',
+          outcome: 'info',
+          userId: finalUserId,
+          message: 'TCP 连接已断开',
         });
-    };
-
-    const handleRequest = (frame: Record<string, unknown>): void => {
-      const id = frame.id;
-      if (typeof id !== 'string' || !REQUEST_ID_PATTERN.test(id)) return;
-      if (seenRequestIds.has(id)) return;
-      seenRequestIds.add(id);
-
-      const path = typeof frame.path === 'string' ? frame.path : '';
-      const data = frame.data;
-      const ready = rpcRequiresAuth(path) === true ? authChain : Promise.resolve();
-
-      void ready
-        .then(async () => {
-          if (closing || socket.destroyed) return;
-          const boundUserId = userId;
-          let response: RpcResponse;
-          try {
-            response = await dispatchRpc({ path, data, userId: boundUserId });
-          } catch (error) {
-            console.error('[tcp] rpc task failed', path, error);
-            response = { code: 201, msg: '服务暂时不可用，请稍后重试', data: null };
-          }
-          if (closing || socket.destroyed) return;
-          log({
-            category: 'request',
-            event: 'request',
-            outcome: response.code === 200 ? 'success' : 'rejected',
-            userId: boundUserId,
-            path,
-            code: response.code,
-            message: response.code === 200 ? '请求成功' : response.msg,
-          });
-          const resFrame = {
-            type: 'res',
-            protocolVersion: PROTOCOL_VERSION,
-            id,
-            code: response.code,
-            msg: response.msg,
-            data: response.data,
-            ...(response.encoding ? { encoding: response.encoding } : {}),
-            serverTime: nowIso(),
-          };
-          if (path === '/user/logOff' && response.code === 200 && boundUserId) {
-            log({
-              category: 'session',
-              event: 'logOff',
-              outcome: 'success',
-              userId: boundUserId,
-              path,
-              code: 200,
-              message: '用户退出登录',
-            });
-            sendFrame(resFrame, () => {
-              hub.closeUser(boundUserId);
-            });
-          } else {
-            sendFrame(resFrame);
-          }
-        })
-        .catch((error: unknown) => {
-          console.error('[tcp] request task failed', error instanceof Error ? error.message : error);
-        });
-    };
+        const connection = connections.get(socket);
+        if (connection) {
+          closedRxBytes += socket.bytesRead;
+          closedTxBytes += socket.bytesWritten;
+          connections.delete(socket);
+        }
+        sessions.delete(socket);
+      },
+      logPrefix: 'tcp',
+    });
+    sessions.set(socket, session);
+    const framer = new LineFramer(maxFrameBytes);
 
     socket.on('data', (chunk: Buffer) => {
-      if (closing) return;
+      if (session.isClosing()) return;
       const accepted = framer.push(chunk, (line) => {
-        if (closing) return;
+        if (session.isClosing()) return;
         let parsed: unknown;
         try {
           parsed = JSON.parse(line);
@@ -297,32 +161,7 @@ export function createRealtimeServer(options: {
           return;
         }
         if (!isPlainObject(parsed)) return;
-        if (parsed.protocolVersion !== PROTOCOL_VERSION) {
-          log({
-            category: 'protocol',
-            event: 'protocol',
-            outcome: 'rejected',
-            code: 4402,
-            message: '协议版本不匹配',
-          });
-          sendClose(4402, 'protocol version mismatch');
-          return;
-        }
-        const type = parsed.type;
-        if (type === 'auth') {
-          handleAuth(parsed.token);
-          return;
-        }
-        if (type === 'ping') {
-          sendFrame({
-            type: 'pong',
-            protocolVersion: PROTOCOL_VERSION,
-            serverTime: nowIso(),
-          });
-          return;
-        }
-        if (type === 'pong') return;
-        if (type === 'req') handleRequest(parsed);
+        session.handleFrame(parsed);
       });
       if (!accepted) {
         log({
@@ -331,17 +170,17 @@ export function createRealtimeServer(options: {
           outcome: 'rejected',
           message: '单帧超过大小上限，连接已断开',
         });
-        closing = true;
-        detachAuth();
-        socket.destroy();
+        session.abort();
       }
     });
 
     socket.on('error', () => {
-      cleanup();
+      session.cleanup();
       socket.destroy();
     });
-    socket.on('close', cleanup);
+    socket.on('close', () => {
+      session.cleanup();
+    });
   };
 
   const server = net.createServer({ allowHalfOpen: false }, handleConnection);
@@ -354,8 +193,8 @@ export function createRealtimeServer(options: {
         protocolVersion: PROTOCOL_VERSION,
         serverTime: nowIso(),
       };
-      for (const socket of connections.keys()) {
-        if (!socket.destroyed && socket.writable) {
+      for (const [socket, session] of sessions) {
+        if (!socket.destroyed && socket.writable && !session.isClosing()) {
           try {
             socket.write(serializeFrame(frame));
           } catch {
@@ -457,14 +296,21 @@ export function createRealtimeServer(options: {
         clearInterval(pingTimer);
         pingTimer = null;
       }
+      const sockets = [...connections.keys()];
+      for (const socket of sockets) {
+        try {
+          socket.destroy();
+        } catch {
+          // 已关闭
+        }
+      }
+      for (const session of [...sessions.values()]) session.cleanup();
       if (server.listening) {
         const closed = new Promise<void>((resolve) => server.close(() => resolve()));
-        for (const socket of connections.keys()) socket.destroy();
         await closed;
-      } else {
-        for (const socket of connections.keys()) socket.destroy();
       }
-      hub.closeAll();
+      sessions.clear();
+      connections.clear();
     },
     acceptConnection: handleConnection,
     connectionCount: () => connections.size,

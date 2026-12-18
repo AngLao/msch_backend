@@ -1,6 +1,6 @@
 export interface HubPeer {
   isOpen(): boolean;
-  sendRaw(text: string, onSent?: () => void): void;
+  sendFrame(frame: unknown, onSent?: () => void): void;
   close(): void;
 }
 
@@ -26,9 +26,8 @@ class Hub {
   sendToUser(userId: string, frame: unknown): void {
     const set = this.connections.get(userId);
     if (!set || set.size === 0) return;
-    const text = `${JSON.stringify(frame)}\n`;
     for (const peer of set) {
-      if (peer.isOpen()) peer.sendRaw(text);
+      if (peer.isOpen()) peer.sendFrame(frame);
     }
   }
 

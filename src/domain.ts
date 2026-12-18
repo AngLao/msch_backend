@@ -66,7 +66,9 @@ export function normalizeAvatarUrl(raw: string | null | undefined): string | nul
     if (value.length > 512) throw new BizError(CODE_BUSINESS, '头像地址过长');
     return value;
   }
-  if (/^\/static\/avatars\/[a-f0-9]{24}\.(jpg|png|webp|gif)$/.test(value)) return value;
+  if (/^\/static\/avatars\/[a-f0-9]{24}\.(jpg|png|webp|gif)(?:\?[^\s]*)?$/.test(value)) {
+    return value;
+  }
   throw new BizError(CODE_BUSINESS, '头像地址无效');
 }
 

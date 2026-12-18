@@ -4,7 +4,10 @@ import { config } from './config.js';
 import { closeDb, pool } from './db.js';
 import { createIngressServer, type IngressServer } from './ingress.js';
 import { startApiMetricsServer, type ApiMetricsServer } from './monitor/api-metrics.js';
+import { ConnectionLog } from './realtime/connection-log.js';
 import { createRealtimeServer } from './realtime/tcp.js';
+import type { RealtimeTrafficSnapshot } from './realtime/tcp.js';
+import { realtimeWsServerOf } from './realtime/ws.js';
 import { startOutboxWorker, type OutboxWorkerHandle } from './services/outbox.js';
 
 function countTcpConnections(app: FastifyInstance): Promise<number | null> {
@@ -13,10 +16,47 @@ function countTcpConnections(app: FastifyInstance): Promise<number | null> {
   });
 }
 
+function mergeTrafficStats(
+  tcp: RealtimeTrafficSnapshot,
+  ws: RealtimeTrafficSnapshot,
+): RealtimeTrafficSnapshot {
+  const onlineUsers = new Map<string, RealtimeTrafficSnapshot['onlineUsers'][number]>();
+  for (const user of [...tcp.onlineUsers, ...ws.onlineUsers]) {
+    const existing = onlineUsers.get(user.userId);
+    if (!existing) {
+      onlineUsers.set(user.userId, { ...user });
+      continue;
+    }
+    existing.connections += user.connections;
+    existing.connectedAt =
+      existing.connectedAt <= user.connectedAt ? existing.connectedAt : user.connectedAt;
+    existing.rxBytes += user.rxBytes;
+    existing.txBytes += user.txBytes;
+    existing.totalBytes = existing.rxBytes + existing.txBytes;
+  }
+  return {
+    sockets: tcp.sockets + ws.sockets,
+    users: onlineUsers.size,
+    authenticatedSockets: tcp.authenticatedSockets + ws.authenticatedSockets,
+    anonymousSockets: tcp.anonymousSockets + ws.anonymousSockets,
+    currentRxBytes: tcp.currentRxBytes + ws.currentRxBytes,
+    currentTxBytes: tcp.currentTxBytes + ws.currentTxBytes,
+    currentTotalBytes: tcp.currentTotalBytes + ws.currentTotalBytes,
+    totalRxBytes: tcp.totalRxBytes + ws.totalRxBytes,
+    totalTxBytes: tcp.totalTxBytes + ws.totalTxBytes,
+    totalTotalBytes: tcp.totalTotalBytes + ws.totalTotalBytes,
+    onlineUsers: [...onlineUsers.values()].sort(
+      (left, right) =>
+        right.totalBytes - left.totalBytes || left.userId.localeCompare(right.userId),
+    ),
+  };
+}
+
 async function main(): Promise<void> {
-  const app = await buildApp();
+  const connectionLog = new ConnectionLog();
+  const app = await buildApp({ connectionLog });
   const outboxWorker: OutboxWorkerHandle = startOutboxWorker();
-  const realtimeServer = createRealtimeServer();
+  const realtimeServer = createRealtimeServer({ connectionLog });
   let ingressServer: IngressServer | null = null;
   let metricsServer: ApiMetricsServer | null = null;
   let closing = false;
@@ -59,7 +99,9 @@ async function main(): Promise<void> {
           socketPath: config.apiMetricsSocket,
           getConnectionLogs: (limit) => realtimeServer.recentLogs(limit),
           getSnapshot: async () => {
-            const realtime = realtimeServer.trafficStats();
+            const tcpTraffic = realtimeServer.trafficStats();
+            const wsTraffic = realtimeWsServerOf(app)?.trafficStats();
+            const realtime = wsTraffic ? mergeTrafficStats(tcpTraffic, wsTraffic) : tcpTraffic;
             const httpConnections = await countTcpConnections(app);
             const totalConnections =
               httpConnections === null

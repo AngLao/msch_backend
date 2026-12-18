@@ -86,12 +86,19 @@ export class ConnectionLog {
   private readonly now: () => number;
   private readonly entries: ConnectionLogEntry[] = [];
   private nextId = 1;
+  private nextConnectionId = 1;
   private totalRecorded = 0;
 
   constructor(options: ConnectionLogOptions = {}) {
     const capacity = options.capacity ?? DEFAULT_CONNECTION_LOG_CAPACITY;
     this.capacity = Number.isInteger(capacity) && capacity > 0 ? capacity : DEFAULT_CONNECTION_LOG_CAPACITY;
     this.now = options.now ?? Date.now;
+  }
+
+  allocateConnectionId(): number {
+    const id = this.nextConnectionId;
+    this.nextConnectionId += 1;
+    return id;
   }
 
   append(input: ConnectionLogInput): ConnectionLogEntry {

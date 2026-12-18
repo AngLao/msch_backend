@@ -2,13 +2,25 @@ import Fastify, { type FastifyInstance } from 'fastify';
 import { ZodError } from 'zod';
 import { config } from './config.js';
 import { pool } from './db.js';
+import { registerHttpApi } from './http-api.js';
+import type { ConnectionLog } from './realtime/connection-log.js';
+import { MAX_FRAME_BYTES } from './realtime/framing.js';
+import { registerRealtime } from './realtime/ws.js';
 import { registerStatic } from './static.js';
 
-export async function buildApp(): Promise<FastifyInstance> {
+export async function buildApp(
+  options: { connectionLog?: ConnectionLog } = {},
+): Promise<FastifyInstance> {
   const app = Fastify({
+    bodyLimit: MAX_FRAME_BYTES,
     logger: {
       level: config.nodeEnv === 'production' ? 'info' : 'debug',
-      redact: ['req.headers.jwttoken', 'headers.jwttoken'],
+      redact: [
+        'req.headers.jwttoken',
+        'headers.jwttoken',
+        'req.headers.authorization',
+        'headers.authorization',
+      ],
     },
   });
 
@@ -42,5 +54,7 @@ export async function buildApp(): Promise<FastifyInstance> {
   });
 
   registerStatic(app);
+  registerHttpApi(app, { connectionLog: options.connectionLog });
+  await registerRealtime(app, { connectionLog: options.connectionLog });
   return app;
 }

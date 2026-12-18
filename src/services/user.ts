@@ -40,12 +40,13 @@ function toPublicUser(row: UserRow): PublicUser {
 
 function avatarFileName(url: string | null): string | null {
   if (!url) return null;
-  const prefixes = [`${config.publicBaseUrl}/static/avatars/`, '/static/avatars/'];
-  for (const prefix of prefixes) {
-    if (!url.startsWith(prefix)) continue;
-    const name = url.slice(prefix.length);
-    if (/^[a-f0-9]{24}\.(jpg|png|webp|gif)$/.test(name)) return name;
-  }
+  // 前端在头像 URL 后追加 ?v=<时间戳> 作为缓存刷新参数，解析文件名时忽略查询参数。
+  const clean = url.split('?')[0] ?? '';
+  const marker = '/static/avatars/';
+  const index = clean.indexOf(marker);
+  if (index < 0) return null;
+  const name = clean.slice(index + marker.length);
+  if (/^[a-f0-9]{24}\.(jpg|png|webp|gif)$/.test(name)) return name;
   return null;
 }
 

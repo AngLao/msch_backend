@@ -1,5 +1,6 @@
 import { pool } from '../db.js';
 import type { LiveScoreChange, LiveScoreEntry } from '../types.js';
+import { eventStreams } from './events.js';
 import { hub } from './hub.js';
 import { PROTOCOL_VERSION, nowIso } from './protocol.js';
 
@@ -13,6 +14,15 @@ export async function activeRecipientIds(gameId: string): Promise<string[]> {
     [gameId],
   );
   return res.rows.map((row) => row.user_id);
+}
+
+function pushToUser(userId: string, frame: Record<string, unknown>): void {
+  eventStreams.append(userId, frame);
+  hub.sendToUser(userId, frame);
+}
+
+function pushToUsers(userIds: Iterable<string>, frame: Record<string, unknown>): void {
+  for (const userId of userIds) pushToUser(userId, frame);
 }
 
 export interface LiveScoresNotification {
@@ -37,13 +47,13 @@ export async function notifyLiveScores(notification: LiveScoresNotification): Pr
     ...notification,
     serverTime: nowIso(),
   };
-  hub.sendToUsers(ids, frame);
+  pushToUsers(ids, frame);
 }
 
 export async function notifyStructureChanged(gameId: string, revision: string): Promise<void> {
   const ids = await activeRecipientIds(gameId);
   if (ids.length === 0) return;
-  hub.sendToUsers(ids, {
+  pushToUsers(ids, {
     type: 'live.structureChanged',
     protocolVersion: PROTOCOL_VERSION,
     gameId,
@@ -64,7 +74,7 @@ export async function notifyKicked(
     revision,
     serverTime: nowIso(),
   };
-  hub.sendToUsers(userIds, frame);
+  pushToUsers(userIds, frame);
 }
 
 export function notifyGameEnded(
@@ -73,7 +83,7 @@ export function notifyGameEnded(
   revision: string,
   completionSeq: string,
 ): void {
-  hub.sendToUser(userId, {
+  pushToUser(userId, {
     type: 'live.gameEnded',
     protocolVersion: PROTOCOL_VERSION,
     gameId,
