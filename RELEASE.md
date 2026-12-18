@@ -2,6 +2,49 @@
 
 本仓库为独立后端仓库 `msch_backend`；服务器部署、更新、备份与恢复、凭据轮换和故障排查以 [SERVER.md](SERVER.md) 为准。拆分前合并仓库时期的历史发布记录见 [docs/legacy-release-notes.md](docs/legacy-release-notes.md)。
 
+## 2026-12-18 Live 新增 getMyRooms 多房间快照接口
+
+本次发布提交：
+- 代码、测试与文档：`81d966c`（`feat(live): 新增 getMyRooms 返回全部进行中房间快照`）。
+- 发布记录：本次发布记录提交（`docs(release): 记录 Live getMyRooms 接口`）。
+
+### 内容与数据影响
+
+- 新增 TCP v4 RPC 方法 `/live/getMyRooms`（需登录，`req.data: {}`，`res.data: { rooms: LiveSnapshot[] }`）：返回当前用户已加入的全部进行中对局（`status: 1`，含在座与旁观成员，排除被踢/已退出/已结束），按 `roomNo` 升序；全部 `LiveSnapshot` 在同一 `REPEATABLE READ READ ONLY` 事务内构建，实现位于 `src/services/live-query.ts`。
+- 保留 `/live/getCurrent` 兼容旧前端；新前端改用 `/live/getMyRooms` 获取多房间快照。
+- 数据库：无新增迁移，无表结构或业务数据变更。
+- 前端需同步发布：新前端首页与后台语音/实时同步改用 `/live/getMyRooms`；旧后端调用该路径会返回 `201`「接口不存在」，需先上线本后端版本再发布小程序。旧前端继续调用 `/live/getCurrent` 仍可用。
+
+### 推送与服务器更新命令（维护者手动执行）
+
+```bash
+# 本地：推送（本次提交不自动推送）
+git push origin main
+
+# 服务器：更新代码并重建 API 镜像
+cd /home/anglao/msch_backend
+git status --short
+git pull --ff-only origin main
+docker compose build api
+docker compose up -d api
+docker compose ps
+curl -fsS https://anglaoworkshop.xyz:35338/healthz
+```
+
+本次无数据库迁移，无需重建管理台镜像；API 重启后既有连接会按客户端重连机制恢复。
+
+### 验证步骤与本次结果
+
+```bash
+npm run typecheck
+npm run build
+npm test
+npm run smoke   # 独立测试库与环境
+```
+
+- 已验证（开发机，Node `v26.15.0`）：`npm run typecheck` 与 `npm run build` 通过；`npm test` 中不依赖 PostgreSQL 的用例通过（共 `61` 项：`40` 项通过、`3` 项因 Windows Unix Socket 跳过）。
+- 未验证（开发机没有 PostgreSQL 17 测试库与运行中的 API 服务）：`test/integration.test.ts` 的 `18` 项均因 `127.0.0.1:55432` `ECONNREFUSED` 失败（包含新增的 `/live/getMyRooms` 服务与 TCP 断言）；`npm run smoke` 未运行。需在独立测试库/测试环境执行 `npm test` 与 `npm run smoke` 验证新接口全链路后再推送发布。
+
 ## 2026-12-18 管理台新增连接操作与被拒日志
 
 本次发布提交：
