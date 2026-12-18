@@ -2,60 +2,6 @@
 
 本仓库为独立后端仓库 `msch_backend`；服务器部署、更新、备份与恢复、凭据轮换和故障排查以 [SERVER.md](SERVER.md) 为准。拆分前合并仓库时期的历史发布记录见 [docs/legacy-release-notes.md](docs/legacy-release-notes.md)。
 
-## 2026-12-18 用户身份统一为 openid、资料目录接口与邀请二维码落地页
-
-本次发布提交：
-- 代码、迁移、测试与文档：`253283b`（`feat(user): 用户身份统一为 openid 并新增资料目录接口`）。
-- 邀请二维码落地页：`99db732`（`fix(live): 邀请二维码落地页改为首页`）。
-- 发布记录：本次发布记录提交（`docs(release): 记录 openid 身份迁移与资料目录接口`）。
-
-### 内容与数据影响
-
-- 用户身份统一为微信 openid（`/^[A-Za-z0-9_-]{1,64}$/`）：`/user/login` 返回 `{ jwttoken, openid }`（不再返回 `memberId`）；JWT 以 openid 为 subject 并携带 openid 声明，旧版以内部成员 id 签发的 token 按登录失效处理（持久连接 `close` 帧 `4401`、HTTP 业务码 `202`），由前端静默重登；`/user/getUserInfo` 返回 `UserInfo`（`openid`、`nickname`、`avatarUrl`、`profileUpdatedAt`、`province`、`city`、`role`、`isDisableRecover`，不再返回 `_id`）；`/user/register` 与 `/user/updateUserInfo` 改为返回 `UserProfile`；新增 `/user/getProfiles`（登录，请求 `{ openids }` 1–100 个合法 openid，去重后返回 `{ profiles: UserProfile[] }`，省略不存在用户且不返回角色/地区等私有字段）。
-- 资料更新时间：`desk.users` 新增 `profile_updated_at`（`profileUpdatedAt`，ISO 8601 UTC）；注册、昵称/头像实际变更（含 `/user/uploadAvatar` 头像变化与管理台修改昵称）推进该时间，仅改省份/城市或提交相同昵称/头像不推进；`avatarUrl` 仍按字符串原样保存与返回（含 `?v=<时间戳>`）。
-- 实时、历史、语音、管理员与 Outbox 中的用户标识字段（`userId`、`senderId`、`receiverId`、`masterId`、`AdminHistoryUser.id`、查询参数 `userId` 等）取值统一为 openid；数据库对应列存储 openid，`/admin/history/users` 键集分页游标改为 `(create_time, openid)`，管理台连接日志/在线用户指标与语音缓存检查也按 openid 关联用户。
-- `/user/logOff` 注销时把 openid 改写为合法标识 `deleted_<内部 id>`（不再使用不符合 openid 格式的 `deleted:<id>`），已注销用户在历史快照中的原 openid 保留、资料目录不再返回。
-- 迁移 `010_openid_identity.sql`：新增 `desk.users.profile_updated_at`；规范化旧已注销用户 openid；把实时/历史/语音/管理员/Outbox 各表用户标识列从内部成员 id 改写为 openid 并扩展到 `varchar(64)`。迁移执行器在同一事务内执行后置步骤（`scripts/openid-migration.ts`）：重算全部历史快照 `content_hash`、同步 `history_feed_events.payload.contentHash`、把 `desk.user_voice_clips` 的语音缓存文件从内部 id 重命名为 openid 并更新 `path`。历史不可变触发器在迁移事务中临时关闭后恢复。数据库与 `static` 卷均需在迁移前备份；必须通过 `npm run migrate` / `npm run migrate:prod` 执行，不能只手工运行 SQL 文件。
-- `/live/getInviteCode` 的官方小程序码 `page` 与降级标准二维码内容由 `pages/multi-person/join/join?scene=<roomNo>` 改为 `pages/home/index?scene=<roomNo>`；`scene` 仍为 1–3，`/live/join` 接口与业务码不变。
-- 首帧/协议/HTTP 回退、`protocolVersion: 4`、`/api/v1/events/poll` 与其余业务字段、幂等与事务语义不变；`WX_MOCK=1` 测试身份的 openid 改为按 code 规范化得到的合法 openid 格式标识。
-- 前端同步：破坏性变更，必须同步发布。服务器先用新镜像完成迁移 010（先备份数据库与 `static` 卷）并上线后端，再发布已切换 openid、资料目录与新版二维码落地页的小程序；旧版小程序与旧 token 不兼容。前端需改为读取 `/user/login.openid`、`/user/getUserInfo.openid` 与 `profileUpdatedAt`、调用 `/user/getProfiles` 获取最新昵称头像，并以 openid 作为本地缓存与历史归属主键。
-
-### 推送与服务器更新命令（维护者手动执行）
-
-```bash
-# 本地：推送（本次提交不自动推送）
-git push origin main
-
-# 服务器：更新前先确认数据库备份与 static 卷备份可用
-cd /home/anglao/msch_backend
-git status --short
-git pull --ff-only origin main
-docker compose build api
-# 仅当已启用管理台 profile 时重建并更新管理进程与采集器：
-# docker compose --profile admin build
-# docker compose --profile admin up -d
-# 先迁移（010 会改写用户标识、重算历史哈希并重命名语音缓存文件），失败时不要启动新代码
-docker compose run --rm --no-deps api npm run migrate:prod
-docker compose up -d
-docker compose ps
-docker compose logs --tail=100 api
-curl -fsS https://anglaoworkshop.xyz/healthz
-```
-
-迁移完成后在服务器确认：`SELECT count(*) FROM desk.users WHERE openid !~ '^[A-Za-z0-9_-]{1,64}$'` 为 `0`；登录接口返回 `openid`；`/user/getProfiles` 返回公开资料；历史详情 `contentHash` 前端校验通过；语音缓存无大范围 `pathInvalid`/`missing`。本次未修改 `Caddyfile`、`compose.yaml`、`Dockerfile*`，Caddy 与数据库配置无需变更；管理台静态页面未变，但管理台按 openid 解析昵称/语音缓存的改动需要重建并更新 `admin` 进程（启用 profile 时）。
-
-### 验证步骤与本次结果
-
-```bash
-npm run typecheck
-npm run build
-npm test        # 需要独立 PostgreSQL 17 测试库
-npm run smoke   # 需要独立测试环境与 WX_MOCK 配置
-```
-
-- 已验证（开发机，Node `v24.22.3` 与仓库依赖）：`tsc --noEmit` 与 `tsc -p tsconfig.json` 通过；不依赖数据库的 49 项测试中 46 项通过、3 项因 Windows 无 Unix Socket 跳过，包含 `test/qr.test.ts` 对 `pages/home/index?scene=<roomNo>` 的断言与 `test/multiprotocol.test.ts`、`test/tcp-protocol.test.ts` 的 v4/HTTP 回退/事件轮询回归。
-- 未验证（开发机没有 PostgreSQL 17 测试库、Docker/Caddy 与真实小程序）：`test/integration.test.ts`（已纳入迁移 010 并新增 openid 登录/资料/getProfiles、资料更新时间与实时/历史/管理员标识使用 openid 的集成用例）、`npm run migrate:prod` 在已有数据上的 010 数据改写与历史哈希重算、`npm run smoke`、真实微信登录与旧 token 失效、二维码扫码落地 `pages/home/index`，均需在独立测试环境或服务器更新后验证；发布前务必确认备份可用。
-
 ## 2026-12-18 适配三通道（WebSocket / TCP / HTTP 回退）与事件轮询
 
 本次发布提交：
