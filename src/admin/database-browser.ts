@@ -436,9 +436,6 @@ export class DatabaseBrowser {
       params.push(value);
       return `${quoteIdentifier(column)} = $${params.length}`;
     });
-    if (values.some(({ column }) => column === 'nickname')) {
-      assignments.push('"profile_updated_at" = now()');
-    }
     assignments.push('"update_time" = now()');
     params.push(id);
     const idParam = `$${params.length}`;

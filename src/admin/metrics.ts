@@ -227,7 +227,7 @@ export async function resolveNicknames(
 ): Promise<Map<string, string>> {
   if (userIds.length === 0) return new Map();
   const result = await pool.query<{ id: string; nickname: string }>(
-    'SELECT openid AS id, nickname FROM desk.users WHERE openid = ANY($1::varchar[])',
+    'SELECT id, nickname FROM desk.users WHERE id = ANY($1::varchar[])',
     [userIds],
   );
   return new Map(result.rows.map((row) => [row.id, row.nickname]));

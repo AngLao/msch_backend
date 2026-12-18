@@ -11,41 +11,30 @@ import {
 } from '../domain.js';
 import { BizError, CODE_BUSINESS, CODE_UNREGISTERED } from '../errors.js';
 import { newId } from '../ids.js';
-import type { UserInfo, UserProfile, UserRow } from '../types.js';
+import type { UserRole, UserRow } from '../types.js';
 import { isUniqueViolation, requireUser } from './common.js';
 import { scheduleUserVoice } from './voice.js';
 import { code2Openid } from '../wechat.js';
 
-function toUserProfile(row: UserRow): UserProfile {
-  return {
-    openid: row.openid,
-    nickname: row.nickname,
-    avatarUrl: row.avatar_url,
-    profileUpdatedAt: row.profile_updated_at.toISOString(),
-  };
+export interface PublicUser {
+  _id: string;
+  nickname: string;
+  avatarUrl: string | null;
+  province: string | null;
+  city: string | null;
+  role: UserRole;
+  isDisableRecover: boolean;
 }
 
-function toUserInfo(row: UserRow): UserInfo {
+function toPublicUser(row: UserRow): PublicUser {
   return {
-    ...toUserProfile(row),
+    _id: row.id,
+    nickname: row.nickname,
+    avatarUrl: row.avatar_url,
     province: row.province,
     city: row.city,
     role: row.role,
     isDisableRecover: row.is_disable_recover,
-  };
-}
-
-function profileFromQueryRow(row: {
-  openid: string;
-  nickname: string;
-  avatar_url: string | null;
-  profile_updated_at: Date;
-}): UserProfile {
-  return {
-    openid: row.openid,
-    nickname: row.nickname,
-    avatarUrl: row.avatar_url,
-    profileUpdatedAt: row.profile_updated_at.toISOString(),
   };
 }
 
@@ -71,7 +60,7 @@ async function removeAvatarFile(url: string | null): Promise<void> {
   }
 }
 
-export async function login(code: string): Promise<{ jwttoken: string; openid: string }> {
+export async function login(code: string): Promise<{ jwttoken: string; memberId: string }> {
   const openid = await code2Openid(code);
   const res = await pool.query<UserRow>(
     'SELECT * FROM desk.users WHERE openid = $1 AND deleted_at IS NULL',
@@ -79,14 +68,14 @@ export async function login(code: string): Promise<{ jwttoken: string; openid: s
   );
   const user = res.rows[0];
   if (!user) throw new BizError(CODE_UNREGISTERED, '请先完成注册');
-  return { jwttoken: await signToken(user.openid), openid: user.openid };
+  return { jwttoken: await signToken(user.id), memberId: user.id };
 }
 
 export async function register(input: {
   nickname: string;
   avatarUrl: string;
   code: string;
-}): Promise<UserProfile> {
+}): Promise<Record<string, never>> {
   const nickname = requireNickname(input.nickname);
   const avatarUrl = normalizeAvatarUrl(input.avatarUrl);
   const openid = await code2Openid(input.code);
@@ -100,80 +89,48 @@ export async function register(input: {
   }
 
   const id = newId();
-  let created: UserRow | undefined;
   try {
-    const inserted = await pool.query<UserRow>(
+    await pool.query(
       `INSERT INTO desk.users (id, openid, nickname, avatar_url)
-       VALUES ($1, $2, $3, $4)
-       RETURNING *`,
+       VALUES ($1, $2, $3, $4)`,
       [id, openid, nickname, avatarUrl],
     );
-    created = inserted.rows[0];
   } catch (error) {
     if (isUniqueViolation(error)) {
       throw new BizError(CODE_BUSINESS, '该微信已注册，请直接登录');
     }
     throw error;
   }
-  if (!created) throw new Error('user register did not return a row');
-  scheduleUserVoice(openid);
-  return toUserProfile(created);
+  scheduleUserVoice(id);
+  return {};
 }
 
-export async function getUserInfo(userId: string): Promise<UserInfo> {
-  return toUserInfo(await requireUser(pool, userId));
-}
-
-export async function getProfiles(openids: string[]): Promise<{ profiles: UserProfile[] }> {
-  const unique = [...new Set(openids)];
-  if (unique.length === 0) return { profiles: [] };
-  const res = await pool.query<{
-    openid: string;
-    nickname: string;
-    avatar_url: string | null;
-    profile_updated_at: Date;
-  }>(
-    `SELECT openid, nickname, avatar_url, profile_updated_at
-     FROM desk.users
-     WHERE openid = ANY($1::varchar[]) AND deleted_at IS NULL`,
-    [unique],
-  );
-  const byOpenid = new Map(res.rows.map((row) => [row.openid, profileFromQueryRow(row)]));
-  const profiles: UserProfile[] = [];
-  for (const openid of unique) {
-    const profile = byOpenid.get(openid);
-    if (profile) profiles.push(profile);
-  }
-  return { profiles };
+export async function getUserInfo(userId: string): Promise<PublicUser> {
+  return toPublicUser(await requireUser(pool, userId));
 }
 
 export async function updateUserInfo(
   userId: string,
   input: { nickname: string; avatarUrl: string; province?: string; city?: string },
-): Promise<UserProfile> {
+): Promise<Record<string, never>> {
   const nickname = requireNickname(input.nickname);
   const avatarUrl = normalizeAvatarUrl(input.avatarUrl);
   const province = input.province?.trim() || null;
   const city = input.city?.trim() || null;
   const current = await requireUser(pool, userId);
-  const profileChanged = current.nickname !== nickname || current.avatar_url !== avatarUrl;
-  const res = await pool.query<UserRow>(
+  const res = await pool.query(
     `UPDATE desk.users
      SET nickname = $2,
          avatar_url = $3,
          province = COALESCE($4, province),
          city = COALESCE($5, city),
-         profile_updated_at = CASE WHEN $6 THEN now() ELSE profile_updated_at END,
          update_time = now()
-     WHERE openid = $1 AND deleted_at IS NULL
-     RETURNING *`,
-    [userId, nickname, avatarUrl, province, city, profileChanged],
+     WHERE id = $1 AND deleted_at IS NULL`,
+    [userId, nickname, avatarUrl, province, city],
   );
   if (res.rowCount === 0) throw new BizError(CODE_UNREGISTERED, '请先完成注册');
-  const updated = res.rows[0];
-  if (!updated) throw new Error('user update did not return a row');
   if (current.nickname !== nickname) scheduleUserVoice(userId);
-  return toUserProfile(updated);
+  return {};
 }
 
 export async function uploadAvatar(userId: string, data: string): Promise<{ url: string }> {
@@ -195,11 +152,7 @@ export async function uploadAvatar(userId: string, data: string): Promise<{ url:
   const url = `${config.publicBaseUrl}/static/avatars/${fileName}`;
   try {
     await pool.query(
-      `UPDATE desk.users
-       SET avatar_url = $2,
-           profile_updated_at = CASE WHEN avatar_url IS DISTINCT FROM $2 THEN now() ELSE profile_updated_at END,
-           update_time = now()
-       WHERE openid = $1`,
+      'UPDATE desk.users SET avatar_url = $2, update_time = now() WHERE id = $1',
       [userId, url],
     );
   } catch (error) {
@@ -224,8 +177,8 @@ export async function logOff(userId: string): Promise<Record<string, never>> {
          avatar_url = null,
          is_disable_recover = false,
          update_time = now()
-     WHERE openid = $1 AND deleted_at IS NULL`,
-    [userId, `deleted_${user.id}`],
+     WHERE id = $1 AND deleted_at IS NULL`,
+    [userId, `deleted:${userId}`],
   );
   await removeAvatarFile(user.avatar_url);
   return {};

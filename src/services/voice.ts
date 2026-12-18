@@ -219,8 +219,8 @@ export async function getRoomVoices(
   const ids = candidates.map((member) => member.user_id);
   const usersRes = ids.length
     ? await pool.query<{ id: string; nickname: string }>(
-        `SELECT openid AS id, nickname FROM desk.users
-         WHERE openid = ANY($1::varchar[]) AND deleted_at IS NULL`,
+        `SELECT id, nickname FROM desk.users
+         WHERE id = ANY($1::varchar[]) AND deleted_at IS NULL`,
         [ids],
       )
     : { rows: [] as Array<{ id: string; nickname: string }> };

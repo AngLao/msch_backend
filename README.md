@@ -15,8 +15,7 @@ msch_backend 仓库根
 │  ├─ 006_user_voice_clips.sql     # 注册用户昵称语音缓存元数据
 │  ├─ 007_remove_voice_dialects.sql # 删除已停用方言的昵称语音缓存记录
 │  ├─ 008_admin_audit_log.sql      # 管理台数据修改审计（不记录字段值）
-│  ├─ 009_drop_legacy_tables.sql   # 删除已稳定的历史旧表 desks/desk_members/score_records/hidden_desks
-│  └─ 010_openid_identity.sql      # 用户身份统一为 openid、profile_updated_at、用户标识列扩容与历史数据改写
+│  └─ 009_drop_legacy_tables.sql   # 删除已稳定的历史旧表 desks/desk_members/score_records/hidden_desks
 ├─ src/
 │  ├─ admin/                       # 独立管理进程：认证、数据库浏览器、指标与缓存检查
 │  ├─ monitor/                     # 主机指标解析、只读 Unix Socket 客户端与 API 指标
@@ -31,7 +30,6 @@ msch_backend 仓库根
 │  └─ db.ts / auth.ts / config.ts
 ├─ scripts/
 │  ├─ migrate.ts                   # DDL 迁移执行器
-│  ├─ openid-migration.ts          # 迁移 010 的事务内历史哈希重算与语音缓存改名
 │  ├─ backup-db.sh                 # backup 容器每 12 小时自动备份数据库并保留最近 3 份
 │  ├─ admin-password.ts            # 管理台密码哈希生成（隐藏输入/标准输入）
 │  └─ smoke.ts                     # TCP v4 RPC 冒烟，可选管理台冒烟
@@ -41,7 +39,6 @@ msch_backend 仓库根
 
 - 历史旧表 `desks/desk_members/score_records/hidden_desks` 已由 `009_drop_legacy_tables.sql` 删除；旧数据导入脚本同步移除，当前业务只读写 Live/History/Outbox 等表。
 - 历史表 `history_games/history_members/history_records/history_feed_events` 通过触发器拒绝 `UPDATE/DELETE/TRUNCATE`；`history_visibility` 与 `history_stream_state` 可更新。
-- 迁移 `010_openid_identity.sql` 会把实时、历史、语音、管理员与 Outbox 中的用户标识从内部成员 id 改写为微信 openid，并把所有用户标识列扩到 `varchar(64)`；同一迁移还需由迁移执行器（`scripts/migrate.ts`）在事务内重算全部历史 `content_hash`、同步 `history_feed_events.payload.contentHash` 并重命名昵称语音缓存文件。生产升级必须先备份数据库与静态资源卷，并只通过 `npm run migrate` / `npm run migrate:prod` 执行，不要只手工执行 SQL 文件。
 - `history_stream_state` 单行锁负责 `completionSeq` 与 `eventSeq`；历史事件序号由触发器串行分配，提交前对外不可见。
 - 对局结束在同一事务内生成不可变历史、每个参与者的 `game_completed` 事件和 Outbox 消息；Outbox Worker 在 API 进程内以租约、退避、`FOR UPDATE SKIP LOCKED` 投递，不等待客户端 ACK。
 - 历史表不依赖 `desk.users` 外键；未注册/注销不会破坏历史快照。
@@ -58,7 +55,7 @@ npm test             # 默认 TEST_DATABASE_URL=postgresql://moshang@127.0.0.1:5
 npm run smoke        # 需要另行启动 API，且目标是独立测试库
 ```
 
-集成测试每个用例会重建 `desk` schema（`001`→`010`），请只把 `TEST_DATABASE_URL` 指向一次性测试库。可用 `docker compose -f compose.dev.yaml up -d` 或本机 PostgreSQL 17，端口不同时设置 `TEST_DATABASE_URL`。管理台相关单元测试不依赖数据库。
+集成测试每个用例会重建 `desk` schema（`001`→`009`），请只把 `TEST_DATABASE_URL` 指向一次性测试库。可用 `docker compose -f compose.dev.yaml up -d` 或本机 PostgreSQL 17，端口不同时设置 `TEST_DATABASE_URL`。管理台相关单元测试不依赖数据库。
 
 本地启动 API（`WX_MOCK=1` 仅用于测试）：
 
@@ -92,7 +89,7 @@ npm run smoke
 - 远程访问：在管理终端执行 `ssh -N -L 9443:127.0.0.1:9443 anglao@服务器`，再打开本机 `http://127.0.0.1:9443/admin/`。也可在服务器本机用浏览器访问。
 - 认证：登录后的随机会话只保存在管理进程内存，重启即失效；Cookie 为 `HttpOnly`、`SameSite=Strict`（仅本机 HTTP，不设置 `Secure`），30 分钟空闲过期、8 小时绝对过期。所有修改请求同时校验同源 Origin、会话和 `x-admin-csrf` 请求头。登录失败限速，失败不写数据库。管理接口使用独立 JSON 和真实 HTTP 状态码，不使用小程序统一信封。
 - 只读指标：`GET /admin/api/metrics` 返回主机负载（1/5/15 分钟、CPU、内存、交换区、运行时间）、默认路由网卡的上下行速率与累计字节、API 的连接/业务长连接/连接池指标、PostgreSQL 连接数与状态；其中业务长连接指标合并统计 TCP 与 WebSocket，包含当前在线用户（用户 ID、昵称、连接数、最早连接时间）、当前连接收发字节与合计、当前进程累计收发字节与合计，以及已认证/未认证连接数。累计值从 API 进程本次启动开始，进程重启后归零；字节数是业务长连接应用层收发量（含协议与心跳帧，不含 HTTPS 静态资源）。`GET /admin/api/voice-cache` 返回语音缓存的健康、失败、版本/昵称过期、缺失、大小不符、路径无效和孤儿文件统计。
-- 连接日志：管理台「连接日志」页展示业务 TCP/WebSocket 的连接建立/断开、身份认证成功或失败、退出登录、业务 RPC 请求（含成功与被拒，展示请求路径/操作、结果码与消息；HTTP 回退业务请求以连接 ID `0` 记录，高频事件轮询不逐条记录）以及协议版本不匹配 `4402`、单帧超限等协议异常；每条记录包含客户端 IP（IPv4-mapped 地址规范化为 IPv4，不记录端口；经 Caddy 的 WebSocket/HTTP 连接优先取受信反向代理提供的客户端 IP），支持按类别、结果和关键字（用户、IP、路径、消息）筛选，并在页签可见时每 5 秒刷新。`GET /admin/api/connection-logs?limit=200` 经只读 Unix Socket `/logs` 从 API 进程读取，最多返回最近 500 条，日志只保存在 API 进程内存中，进程重启后清空；不记录 token 或原始报文，指标与日志中的用户 ID 为 openid，消息与路径会清理控制字符并截断，用户昵称由管理进程按 openid 从 `desk.users` 解析。该功能不新增数据库表或迁移，也不改变小程序 v4 契约。
+- 连接日志：管理台「连接日志」页展示业务 TCP/WebSocket 的连接建立/断开、身份认证成功或失败、退出登录、业务 RPC 请求（含成功与被拒，展示请求路径/操作、结果码与消息；HTTP 回退业务请求以连接 ID `0` 记录，高频事件轮询不逐条记录）以及协议版本不匹配 `4402`、单帧超限等协议异常；每条记录包含客户端 IP（IPv4-mapped 地址规范化为 IPv4，不记录端口；经 Caddy 的 WebSocket/HTTP 连接优先取受信反向代理提供的客户端 IP），支持按类别、结果和关键字（用户、IP、路径、消息）筛选，并在页签可见时每 5 秒刷新。`GET /admin/api/connection-logs?limit=200` 经只读 Unix Socket `/logs` 从 API 进程读取，最多返回最近 500 条，日志只保存在 API 进程内存中，进程重启后清空；不记录 token、openid 或原始报文，消息与路径会清理控制字符并截断，用户昵称由管理进程按用户 ID 从 `desk.users` 解析。该功能不新增数据库表或迁移，也不改变小程序 v4 契约。
 - 数据库：`GET /admin/api/tables` 从 `pg_catalog` 读取 `desk` 表结构；`POST /admin/api/tables/:table/query` 支持列筛选、排序、分页，在 `REPEATABLE READ READ ONLY` 事务中执行并设置 5 秒语句超时；不提供任意 SQL、插入或删除。
 - 受控修改：`POST /admin/api/tables/users/update` 仅在 `ADMIN_DB_WRITES=1` 时可用，只接受昵称、省份和城市，要求主键与 `xmin` 行版本同时匹配；冲突返回 409。昵称复用服务端昵称校验；改名后由游戏 API 现有的语音哈希检查按需重建，管理台不直接操作游戏进程的 TTS 队列。其余 `desk` 表全部只读。
 - 审计：成功的数据修改与审计记录在同一事务写入 `desk.admin_audit_log`，只记录操作者、表、主键、修改列名和时间，不记录字段值；`GET /admin/api/audit` 只返回这些元数据。
@@ -110,12 +107,8 @@ npm run smoke
 ### User
 
 - `/user/login`（公开）、`/user/register`（公开）、`/user/closeRecover`（公开，当前返回 `201`「当前版本不支持账号找回」）。
-- 用户身份统一为微信 openid（`/^[A-Za-z0-9_-]{1,64}$/`）：`/user/login` 返回 `{ jwttoken, openid }`；JWT 的 subject 为 openid 且包含 openid 声明（旧版以内部成员 id 签发的 token 会按登录失效处理，由前端静默重新登录）；`/user/getUserInfo` 返回 `UserInfo`（含 `openid`、`nickname`、`avatarUrl`、`profileUpdatedAt`、`province`、`city`、`role`、`isDisableRecover`），不再返回 `_id`；`/user/register` 与 `/user/updateUserInfo` 返回 `UserProfile`（`openid`、`nickname`、`avatarUrl`、`profileUpdatedAt`）。
-- 新增 `/user/getProfiles`（登录）：请求 `{ openids }`（1–100 个合法 openid，按 openid 去重），返回 `{ profiles: UserProfile[] }`；只返回存在且未注销用户的公开展示资料，不存在的 openid 省略，不返回角色、省份、城市等私有字段，保持请求顺序。
-- `profileUpdatedAt`（数据库 `desk.users.profile_updated_at`，ISO 8601 UTC）在注册、昵称或头像实际变更（含管理台修改昵称）时推进；仅改省份/城市或提交相同昵称/头像不推进。
-- `/user/updateUserInfo` 将 `avatarUrl` 按字符串原样保存（允许带 `?v=<时间戳>` 查询参数）并由 `/user/getUserInfo`、`/user/getProfiles` 原样返回；静态头像路由忽略查询参数，旧头像清理同样忽略查询参数；头像实际变更（含 `/user/uploadAvatar`）也会推进 `profileUpdatedAt`。
-- `/user/uploadAvatar`（`req.data.data` 为 base64，可带 data URL 前缀；服务端单帧上限 12 MiB）、`/user/logOff`（成功响应送达后服务端关闭该用户全部已认证持久连接，WebSocket 与 TCP 均关闭；客户端清空连接认证状态并继续维护未认证连接或 HTTP 通道；注销时 openid 改写为合法标识 `deleted_<内部 id>`，历史快照保留原 openid）。
-- 实时、历史、语音、管理员与 Outbox 中的 `userId`、`senderId`、`receiverId`、`masterId`、`AdminHistoryUser.id` 以及查询参数 `userId` 等用户标识字段取值均为 openid；数据库各表对应列存储 openid（迁移 010 完成旧数据改写）。`/admin/history/users` 的键集分页游标使用 `(create_time, openid)`。
+- `/user/getUserInfo`、`/user/updateUserInfo`、`/user/uploadAvatar`（`req.data.data` 为 base64，可带 data URL 前缀；服务端单帧上限 12 MiB）、`/user/logOff`（成功响应送达后服务端关闭该用户全部已认证持久连接，WebSocket 与 TCP 均关闭；客户端清空连接认证状态并继续维护未认证连接或 HTTP 通道）。
+- `/user/updateUserInfo` 将 `avatarUrl` 按字符串原样保存（允许带 `?v=<时间戳>` 查询参数）并由 `/user/getUserInfo` 原样返回；静态头像路由忽略查询参数，旧头像清理同样忽略查询参数。
 
 ### Live
 
@@ -124,7 +117,6 @@ npm run smoke
 - `/live/getMyRooms`：登录后请求 `{}`，返回 `{ rooms: LiveSnapshot[] }`；仅包含当前用户已加入（`left_at IS NULL` 且非台板/虚拟成员）的 `status: 1` 对局，含在座与旁观成员，排除被踢/已退出/已结束，按 `roomNo` 升序；全部快照在同一 `REPEATABLE READ READ ONLY` 事务内构建。前端同步：新前端首页与后台改用该接口替代 `/live/getCurrent`，旧后端会返回 `201`「接口不存在」，需后端先上线再发布小程序。
 - `/live/getCurrent` 保留用于兼容旧前端，返回单个当前进行中对局快照或 `null`。
 - `/live/endGame` 结束时若没有任何真实用户成员（仅有台板/虚拟成员也算空房间）且没有给分流水，会删除该 `live_games` 记录且不生成历史，返回的 `completionSeq` 为 `null`。
-- `/live/getInviteCode` 的官方小程序码 `page` 与降级标准二维码内容统一为 `pages/home/index?scene=<roomNo>`（原独立加入页已删除，`scene` 仍为 1–3）。
 
 - 所有写操作在事务中锁定 `live_games` 行、校验管理员/成员权限、修改成员/流水并递增 `revision`；结束后拒绝任何 Live 写操作。
 - `/live/getSnapshot` 在 `REPEATABLE READ READ ONLY` 单事务内读取对局、成员、流水、角色，避免跨快照版本不一致。
@@ -145,7 +137,7 @@ npm run smoke
 
 ### Voice（昵称语音缓存）
 
-- `/voice/getRoomVoices`：鉴权；请求 `{ gameId, dialect }`，校验调用者可访问该场次，返回 `{ voiceVersion, members: [{ userId, nameHash, available }] }`（`userId` 为 openid；在座且可计分的普通成员；台板/虚拟/旁观不生成）。
+- `/voice/getRoomVoices`：鉴权；请求 `{ gameId, dialect }`，校验调用者可访问该场次，返回 `{ voiceVersion, members: [{ userId, nameHash, available }] }`（在座且可计分的普通成员；台板/虚拟/旁观不生成）。
 - `/voice/getClip`：鉴权，返回 `encoding: 'base64'` 的 MP3 base64；请求 `{ gameId, userId, dialect }`，仅当该用户当前注册昵称的缓存已生成（`status=ready`、哈希与版本匹配）时返回，否则错误 `res`（`code: 201`，`data: null`）由客户端回退默认无名播报。
 - 用户注册与改名后异步触发：昵称清洗只保留中文、英文、数字，按 4 种音色（普通话、东北话、陕西话、粤语）用 Edge TTS 生成片段，写入 `STATIC_DIR/voice/<dialect>/<userId>.mp3` 与 `desk.user_voice_clips`；改名先删除旧文件/记录再生成，清洗后为空则只删除。失败记录为 `failed`，房间查询会再次排队生成。
 - 配置见 `.env.example` 的 `TTS_*` 与 `FFMPEG_PATH`；`TTS_MOCK=1` 仅用于测试/冒烟，生产拒绝启动。昵称片段不通过公开静态路由暴露。

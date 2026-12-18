@@ -742,15 +742,15 @@ async function main(): Promise<void> {
               ($9, $10, '冒烟局外', 'user')`,
       [
         ids.admin,
-        ids.admin,
+        `mock:${ids.admin}`,
         ids.u1,
-        ids.u1,
+        `mock:${ids.u1}`,
         ids.u2,
-        ids.u2,
+        `mock:${ids.u2}`,
         ids.u3,
-        ids.u3,
+        `mock:${ids.u3}`,
         ids.outsider,
-        ids.outsider,
+        `mock:${ids.outsider}`,
       ],
     );
 
@@ -788,23 +788,8 @@ async function main(): Promise<void> {
     assert.equal(httpPublic.msg, '当前版本不支持账号找回');
     const httpUnauth = await httpRequest('/live/getMyRooms', {});
     assert.equal(httpUnauth.code, 202);
-    const httpInfo = await httpCall<{
-      openid: string;
-      profileUpdatedAt: string;
-    }>('/user/getUserInfo', {}, u1);
-    assert.equal(httpInfo.openid, ids.u1);
-    assert.equal(Number.isNaN(Date.parse(httpInfo.profileUpdatedAt)), false);
-    const profiles = await httpCall<{
-      profiles: Array<{ openid: string; nickname: string; profileUpdatedAt: string }>;
-    }>('/user/getProfiles', { openids: [ids.u1, ids.u2, 'sm-no-such-user'] }, u1);
-    assert.deepEqual(
-      profiles.profiles.map((profile) => profile.openid).sort(),
-      [ids.u1, ids.u2].sort(),
-    );
-    assert.equal(
-      profiles.profiles.some((profile) => 'role' in profile || 'province' in profile),
-      false,
-    );
+    const httpInfo = await httpCall<{ _id: string }>('/user/getUserInfo', {}, u1);
+    assert.equal(httpInfo._id, ids.u1);
     const avatarWithVersion = `https://anglaoworkshop.xyz/static/avatars/0123456789abcdef01234567.png?v=${Date.now()}`;
     await httpCall(
       '/user/updateUserInfo',

@@ -9,24 +9,9 @@ export interface UserRow {
   city: string | null;
   role: UserRole;
   is_disable_recover: boolean;
-  profile_updated_at: Date;
   deleted_at: Date | null;
   create_time: Date;
   update_time: Date;
-}
-
-export interface UserProfile {
-  openid: string;
-  nickname: string;
-  avatarUrl: string | null;
-  profileUpdatedAt: string;
-}
-
-export interface UserInfo extends UserProfile {
-  province: string | null;
-  city: string | null;
-  role: UserRole;
-  isDisableRecover: boolean;
 }
 
 export interface LiveGameRow {

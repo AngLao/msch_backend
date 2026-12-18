@@ -156,7 +156,6 @@ docker compose logs --tail=100 backup
 - 生产镜像构建不复制 `test/`（`.dockerignore` 已排除测试目录），测试通过本地或 CI 的 `npm test` 执行。不要在 `Dockerfile` 中恢复 `COPY test ./test`，否则构建上下文缺少该目录时会报 `"/test": not found`。
 - 迁移由 `desk.schema_migrations` 记录，只执行尚未应用的迁移文件；不要手工删除该表记录来“重跑迁移”。
 - 新增迁移 `009_drop_legacy_tables.sql` 会永久删除历史旧表 `desks/desk_members/score_records/hidden_desks`，执行前必须确认已有可用备份（见第 5 节）；首次启动后 `backup` 服务会立即生成第一份备份，之后每 12 小时一次。
-- 新增迁移 `010_openid_identity.sql` 会把业务表中的用户标识从内部成员 id 改写为微信 openid，并重算历史快照 `content_hash` 与事件 `contentHash`、重命名昵称语音缓存文件；执行前必须备份数据库与 `static` 数据卷，且只能通过 `npm run migrate:prod` 执行（迁移执行器会在同一事务内完成历史哈希重算与语音文件改名）。
 - `db` 不发布宿主机端口；`caddy` 发布宿主机 `443:443`（HTTPS/WSS 与 HTTP 回退/事件轮询），`api` 发布 `35338:35338`（原始 TCP 业务入口，容器内再由 TLS/原始 TCP 分流）。
 - Caddy 首次申请证书需要一段时间，失败时看 `docker compose logs caddy`，确认 DNS、RAM 权限、AccessKey 和出站网络。
 
@@ -214,7 +213,7 @@ docker compose exec api npm run admin -- revoke '<openid>'
 - 授权成功会输出“已授予管理员”和实际 `role=admin`。角色每次请求从数据库读取，立即生效，不需要重启 API 或重新签发 token。
 - 管理员在小程序重新进入「我的」后会看到「管理员」标识以及「房间管理」「全部历史」入口。若 `list` 已显示 `role=admin` 但小程序仍没有入口，先切到其他页面再返回「我的」或重新打开小程序；仍无效则确认可用 `api` 容器是按下文第 4 节重建的新版本，并且小程序已重新编译发布。
 - 如果提示 `missing script: admin`，说明服务器运行的 `api` 镜像还是旧版本，需按第 4 节拉取代码、重建 `api` 并重建容器；如果提示数据库缺少 `desk.users.role`，说明迁移未执行，先备份数据库，再执行 `docker compose run --rm --no-deps api npm run migrate:prod` 并重建 `api`。`api` 容器未运行时，可把 `exec api` 换成 `run --rm --no-deps api`。
-- `nickname`、`avatar_url` 分别是注册名称和头像地址；`role` 为 `user` 或 `admin`。`openid` 在本地 `WX_MOCK=1` 联调时为按微信 code 规范化得到的模拟标识（同样满足 openid 格式），生产环境是真实微信 openid；查询结果只在受控运维终端查看。
+- `nickname`、`avatar_url` 分别是注册名称和头像地址；`role` 为 `user` 或 `admin`。`openid` 在本地 `WX_MOCK=1` 联调时为 `mock:` 开头的模拟值，生产环境是真实微信 openid；查询结果只在受控运维终端查看。
 - 应用内不提供任命或撤销管理员。需要多个管理员时，让其他管理员也先注册并执行同样的 `grant`；如该管理员当前是某个房间的桌主，可由其他管理员在小程序中转移桌主。
 - 固定房间为 `1`、`2`、`3` 号，默认展示名为「大房」「小房」「四楼」，同一房间同时只能有一场进行中的对局；每次结束并重新开始都会生成新场次，上一场成员和分数不会带入。
 
@@ -328,7 +327,7 @@ docker compose build api
 # Dockerfile.caddy 或 Caddy 插件定义有变化时再执行；否则复用已有镜像：
 # docker compose build caddy
 
-# 先按第 5.1 节做一次数据库备份（009 会删除历史旧表；010 会改写用户标识并重算历史哈希，均不可逆）
+# 先按第 5.1 节做一次数据库备份（009 会删除历史旧表，不可逆）
 # 先迁移，再启动新代码；迁移失败时不要继续 up -d
 docker compose run --rm --no-deps api npm run migrate:prod
 docker compose up -d
@@ -348,13 +347,11 @@ curl -fsS https://anglaoworkshop.xyz/healthz
 - `.env` 被 Git 忽略，正常不会出现在 `git status` 中，`git pull` 也不会覆盖它；更新后仍要确认没有新增必填环境变量。可先用 `git diff HEAD..origin/main -- .env.example compose.yaml` 核对是否需要补配置。
 - `Dockerfile.caddy` 的 builder 阶段固定 `GOPROXY=https://goproxy.cn,direct` 与 `GOSUMDB=sum.golang.google.cn`，供国内服务器下载 Go 模块与校验和；需要更换代理时修改该文件后重新执行 `docker compose build caddy`，并同步更新本条说明。
 - 本次多协议适配把 WebSocket/HTTP 回退恢复到标准 HTTPS 443：执行 `docker compose up -d` 后确认 `caddy` 映射 `443:443`、`api` 映射 `35338:35338`，`INGRESS_TLS_TARGET=caddy:443`，容器与宿主机均有 IPv6 套接字支持；`.env` 的 `PUBLIC_BASE_URL` 改为 `https://anglaoworkshop.xyz`。安全组和系统防火墙放行 TCP 443 与 35338。
-- 迁移由当前新镜像以 `migrate:prod` 独立执行。当前迁移执行器把每个文件的 SQL（以及 `010_openid_identity.sql` 的历史哈希重算与语音缓存改名后置步骤）包在同一事务里，失败会回滚并返回非零；遇到失败不要启动新版本继续对外服务，确认原因后再处理，必要时用备份恢复。
+- 迁移由当前新镜像以 `migrate:prod` 独立执行。当前迁移执行器把每个文件的 SQL 包在事务里，失败会回滚并返回非零；遇到失败不要启动新版本继续对外服务，确认原因后再处理，必要时用备份恢复。
 - 生产环境不要运行 `npm run smoke` 或修改 `WX_MOCK`。冒烟脚本依赖 mock 微信身份，只适用于本地/独立测试环境。
 - 发布后用真实小程序走一遍关键链路（登录、开桌/加入、给分、退分、WebSocket/TCP v4 同步、HTTP 回退与事件轮询、历史记录/离线缓存、隐藏恢复、管理员历史、头像），再观察一段日志。`/healthz` 只代表 API 与数据库连接正常，不代表业务功能已验证。本次新增 WebSocket `/ws`、HTTP 回退 `/api/v1<path>` 与 `/api/v1/events/poll`，协议版本仍为 `protocolVersion: 4`；后端先上线后发布新版小程序，旧版仅用 TCP v4 的前端不受影响。
-- 本次用户身份统一为 openid：`/user/login` 返回 `openid`，`/user/getUserInfo` 返回 `openid` 与 `profileUpdatedAt`，新增 `/user/getProfiles`，`/user/register` 与 `/user/updateUserInfo` 返回 `UserProfile`；实时/历史/语音/管理员接口中的用户标识字段均为 openid；`/live/getInviteCode` 的落地页已改为 `pages/home/index?scene=<roomNo>`。这是破坏性变更：必须先用新镜像执行迁移 010，再上线后端，最后发布同步改造的新版小程序；旧版小程序与旧版 token 不再兼容。迁移前确认已备份数据库与 `static` 数据卷。
 - 启用管理台 profile 时，除公网检查外，还应在本机或 SSH 端口转发后打开 `http://127.0.0.1:9443/admin/` 验证登录、指标和数据库页；用 `ss -ltn` 确认管理端口只绑定 `127.0.0.1`。迁移 `008_admin_audit_log.sql` 只新增只读审计元数据表，不改业务数据；不要在未备份时跳过迁移。
 - 旧表 `desks/desk_members/score_records/hidden_desks` 已由 `009_drop_legacy_tables.sql` 删除，不再保留；升级后确认 `to_regclass` 均为空，并用 `docker compose logs --tail=100 backup` 确认自动备份服务已生成第一份 `moshang-*.dump`。
-- 迁移 `010_openid_identity.sql` 完成后可执行 `SELECT count(*) FROM desk.users WHERE openid !~ '^[A-Za-z0-9_-]{1,64}$'` 应为 `0`，并确认 `desk.user_voice_clips.path` 已按 openid 更新、历史详情 `contentHash` 与返回内容一致。
 
 ### 回退上一版应用
 

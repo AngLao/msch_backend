@@ -1,7 +1,6 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { pool } from '../src/db.js';
-import { migrateOpenidArtifacts } from './openid-migration.js';
 
 const migrationsDir = resolve(process.env.MIGRATIONS_DIR ?? join(process.cwd(), 'migrations'));
 
@@ -31,9 +30,6 @@ async function main(): Promise<void> {
       await client.query('BEGIN');
       try {
         await client.query(sql);
-        if (file === '010_openid_identity.sql') {
-          await migrateOpenidArtifacts(client);
-        }
         await client.query('INSERT INTO desk.schema_migrations (name) VALUES ($1)', [file]);
         await client.query('COMMIT');
         console.log(`applied ${file}`);

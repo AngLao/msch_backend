@@ -224,7 +224,7 @@ export async function joinGame(userId: string, input: JoinInput): Promise<LiveJo
     }
     const name = user.nickname;
     const avatarUrl = user.avatar_url;
-    const color = colorFor(user.openid);
+    const color = colorFor(user.id);
     if (existing) {
       await client.query(
         `UPDATE desk.live_members

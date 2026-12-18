@@ -6,7 +6,6 @@ import {
   emptySchema,
   giveScoreSchema,
   historySyncSchema,
-  getProfilesSchema,
   kickOutMembersSchema,
   liveGameSchema,
   liveJoinSchema,
@@ -81,9 +80,6 @@ register('/user/register', { auth: false, schema: registerSchema }, ({ data }) =
 );
 register('/user/getUserInfo', { schema: emptySchema }, ({ userId }) =>
   userService.getUserInfo(userId),
-);
-register('/user/getProfiles', { schema: getProfilesSchema }, ({ data }) =>
-  userService.getProfiles(data.openids),
 );
 register('/user/updateUserInfo', { schema: updateUserSchema }, ({ userId, data }) =>
   userService.updateUserInfo(userId, data),
