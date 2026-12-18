@@ -2,6 +2,58 @@
 
 本仓库为独立后端仓库 `msch_backend`；服务器部署、更新、备份与恢复、凭据轮换和故障排查以 [SERVER.md](SERVER.md) 为准。拆分前合并仓库时期的历史发布记录见 [docs/legacy-release-notes.md](docs/legacy-release-notes.md)。
 
+## 2026-12-18 管理台改为仅本机回环访问
+
+本次发布提交：
+- 管理台、部署与文档：`e852cda`（`refactor(admin): 管理台改为仅本机回环访问`）。
+
+### 内容与数据影响
+
+- 移除 `caddy-admin` 服务、`Caddyfile.admin` 和管理域名/管理员证书流程；`admin` 端口只发布到宿主机 `127.0.0.1:${ADMIN_LOCAL_PORT:-9443}`，不经过公网 Caddy。本机浏览器直接访问，远程通过 SSH 本地端口转发。
+- `.env` 不再需要 `ADMIN_DOMAIN`、`ADMIN_BIND_IP`、`ADMIN_PUBLIC_PORT`；新增可选 `ADMIN_LOCAL_PORT`（默认 `9443`）。旧变量和旧 `caddy-admin` 容器可以清理，不影响数据库、静态资源与公网 Caddy 证书卷。
+- 管理台会话 Cookie 改名为 `msch_admin_session`；由于只通过本机 HTTP 访问，不再设置 `Secure`，保留 `HttpOnly`、`SameSite=Strict`、30 分钟空闲与 8 小时绝对过期。修改请求继续校验同源 Origin（允许 HTTP）与 CSRF 令牌；管理进程默认监听地址改为回环，Compose 仅在容器内设为 `0.0.0.0` 供回环端口映射使用。
+- 无新增迁移、无数据库数据变更；小程序 WebSocket v3 契约无变化，前端无需同步发布。
+- 本机访问地址为 `http://127.0.0.1:9443/admin/`；远程访问示例：
+
+  ```bash
+  ssh -N -L 127.0.0.1:9443:127.0.0.1:9443 anglao@ANGLAO-desktop
+  ```
+
+  然后在本机浏览器打开同一地址。不要将管理端口改绑到 `0.0.0.0`、局域网地址或反向代理。
+
+### 推送与服务器更新命令（维护者手动执行）
+
+```bash
+# 本地：合入稳定分支并推送（本次提交不自动推送）
+git switch main
+git merge --ff-only admin-local-only
+git push origin main
+
+# 服务器：先备份数据库；更新 .env，删除 ADMIN_DOMAIN、ADMIN_BIND_IP、ADMIN_PUBLIC_PORT，
+# 需要时设置 ADMIN_LOCAL_PORT（默认 9443）
+cd /home/anglao/moshang_backend
+git status --short
+git pull --ff-only origin main
+docker compose build api
+
+# 已启用管理台时
+docker compose --profile admin build
+docker compose run --rm --no-deps api npm run migrate:prod
+docker compose --profile admin up -d --remove-orphans
+
+# 在服务器本机验证；应返回 200，且端口只绑定 127.0.0.1
+curl -sS -o /dev/null -w '%{http_code}\n' http://127.0.0.1:9443/admin/
+ss -ltn | grep ':9443'
+```
+
+- 若旧 `caddy-admin` 仍在运行，`--remove-orphans` 会按新配置移除该孤儿容器。旧的 `caddy_admin_data`、`caddy_admin_config` 卷不再使用，可在确认无其他用途后清理。
+- 若服务端限制了 SSH 登录来源，SSH 端口转发仍走现有的 22 端口规则；不需要放行 9443 到局域网或公网。
+
+### 验证步骤与本次结果
+
+- 已验证（开发机）：`tsc --noEmit`、`tsc -p tsconfig.json` 通过；管理认证与同源/CSRF、数据库查询与审计构造、语音缓存检查的单元测试通过；测试确认管理登录在 HTTP 同源下成功且 Cookie 不含 `Secure`。Unix Socket 回环用例在 Windows 上按平台跳过。
+- 未验证（开发机没有 Docker、PostgreSQL 和浏览器隧道环境）：Docker 端口只绑定回环、Compose 更新与旧 `caddy-admin` 清理、真实浏览器登录、SSH 端口转发、数据库集成测试和完整 `npm test`。发布前需在服务器按上述验证命令确认。
+
 ## 2026-12-18 Caddy 镜像 Go 模块代理
 
 本次发布提交：
