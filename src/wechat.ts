@@ -27,7 +27,11 @@ function assertConfig(): void {
 }
 
 export async function code2Openid(code: string): Promise<string> {
-  if (config.wxMock) return `mock:${code}`;
+  if (config.wxMock) {
+    // 仅测试/冒烟使用：mock 身份同样满足 openid 格式，便于覆盖 openid 契约。
+    const sanitized = code.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 64);
+    return sanitized.length > 0 ? sanitized : 'mock_user';
+  }
   assertConfig();
   const query = new URLSearchParams({
     appid: config.wxAppId,

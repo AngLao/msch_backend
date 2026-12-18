@@ -48,7 +48,7 @@ export async function insertHistorySnapshot(
             x.is_onlooker, x.is_virtual, x.is_tai_ban,
             x.joined_at::timestamptz, x.left_at::timestamptz, x.left_reason
      FROM jsonb_to_recordset($2::jsonb) AS x(
-       user_id varchar(32), name varchar(64), avatar_url text, color varchar(16),
+       user_id varchar(64), name varchar(64), avatar_url text, color varchar(16),
        final_score integer, is_participant boolean, is_onlooker boolean,
        is_virtual boolean, is_tai_ban boolean, joined_at text, left_at text,
        left_reason varchar(16)
@@ -77,7 +77,7 @@ export async function insertHistorySnapshot(
             x.rbs, x.ras, x.created_at::timestamptz, x.is_refunded,
             x.refunded_at::timestamptz
      FROM jsonb_to_recordset($2::jsonb) AS x(
-       record_id varchar(64), sender_id varchar(32), receiver_id varchar(32),
+       record_id varchar(64), sender_id varchar(64), receiver_id varchar(64),
        score integer, sbs integer, sas integer, rbs integer, ras integer,
        created_at text, is_refunded boolean, refunded_at text
      )`,

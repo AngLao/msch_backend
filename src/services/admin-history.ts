@@ -202,7 +202,7 @@ export async function adminListHistoryUsers(
   let cursorClause = '';
   if (beforeTime !== undefined && input.beforeUserId !== undefined) {
     params.push(beforeTime, input.beforeUserId);
-    cursorClause = `AND (u.create_time, u.id) < ($${params.length - 1}::timestamptz, $${params.length}::varchar)`;
+    cursorClause = `AND (u.create_time, u.openid) < ($${params.length - 1}::timestamptz, $${params.length}::varchar)`;
   }
   params.push(limit + 1);
   const res = await pool.query<{
@@ -215,7 +215,7 @@ export async function adminListHistoryUsers(
     total_score: string;
     last_played_at: Date | null;
   }>(
-    `SELECT u.id, u.nickname, u.avatar_url, u.role, u.create_time,
+    `SELECT u.openid AS id, u.nickname, u.avatar_url, u.role, u.create_time,
        stats.total_num::text AS total_num,
        stats.total_score::text AS total_score,
        stats.last_played_at
@@ -226,10 +226,10 @@ export async function adminListHistoryUsers(
               max(g.ended_at) AS last_played_at
        FROM desk.history_members m
        JOIN desk.history_games g ON g.game_id = m.game_id
-       WHERE m.user_id = u.id AND m.is_participant = true
+       WHERE m.user_id = u.openid AND m.is_participant = true
      ) stats
      WHERE u.deleted_at IS NULL ${cursorClause}
-     ORDER BY u.create_time DESC, u.id DESC
+     ORDER BY u.create_time DESC, u.openid DESC
      LIMIT $${params.length}`,
     params,
   );

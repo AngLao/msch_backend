@@ -138,7 +138,7 @@ export async function endGame(userId: string, gameId: string): Promise<LiveEndRe
            (user_id, event_type, game_id, schema_version, payload, dedupe_key)
          SELECT x.user_id, 'game_completed', $1, 1, x.payload, x.dedupe_key
          FROM jsonb_to_recordset($2::jsonb) AS x(
-           user_id varchar(32), payload jsonb, dedupe_key text
+           user_id varchar(64), payload jsonb, dedupe_key text
          )`,
         [detail.gameId, JSON.stringify(participantEvents)],
       );

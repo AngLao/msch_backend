@@ -209,7 +209,7 @@ export class VoiceCacheInspector {
         SELECT c.user_id, c.dialect, c.sanitized_name, c.name_hash, c.voice_version,
                c.status, c.bytes, c.path, u.nickname, u.deleted_at
         FROM desk.user_voice_clips c
-        LEFT JOIN desk.users u ON u.id = c.user_id
+        LEFT JOIN desk.users u ON u.openid = c.user_id
       `);
       rows = result.rows;
     } catch {

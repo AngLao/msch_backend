@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { OPENID_PATTERN } from './domain.js';
 
 const idSchema = z.string().trim().min(1, '缺少对局参数').max(64, '参数过长');
 const decimalSchema = z
@@ -13,6 +14,10 @@ function isIsoDateTime(value: string): boolean {
 const isoDateTimeSchema = z
   .string()
   .refine(isIsoDateTime, '时间格式不正确');
+
+const openidSchema = z
+  .string()
+  .regex(OPENID_PATTERN, '用户标识无效');
 
 export const loginSchema = z.object({
   code: z.string().min(1, '缺少登录凭证'),
@@ -33,6 +38,13 @@ export const updateUserSchema = z.object({
 
 export const uploadAvatarSchema = z.object({
   data: z.string().min(1, '缺少图片数据'),
+});
+
+export const getProfilesSchema = z.object({
+  openids: z
+    .array(openidSchema)
+    .min(1, '缺少用户标识')
+    .max(100, '一次最多查询 100 个用户'),
 });
 
 export const emptySchema = z.object({});

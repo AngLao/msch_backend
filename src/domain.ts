@@ -7,6 +7,11 @@ export const MIN_GIVE_SCORE = 1;
 export const MAX_DESK_MEMBERS = 50;
 export const MAX_AVATAR_BYTES = 5 * 1024 * 1024;
 export const DEFAULT_AVATAR_PATH = '/images/my132.jpg';
+export const OPENID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
+
+export function isValidOpenid(value: string): boolean {
+  return OPENID_PATTERN.test(value);
+}
 
 export const FIXED_ROOM_NUMBERS = [1, 2, 3] as const;
 export type FixedRoomNo = (typeof FIXED_ROOM_NUMBERS)[number];

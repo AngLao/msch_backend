@@ -18,6 +18,7 @@ type HistoryCore = typeof import('../src/services/history-core.js');
 type RealtimeModule = typeof import('../src/realtime/tcp.js');
 type ErrorsModule = typeof import('../src/errors.js');
 type VoiceService = typeof import('../src/services/voice.js');
+type UserService = typeof import('../src/services/user.js');
 
 let pool: pg.Pool;
 let dbModule: DbModule;
@@ -34,6 +35,7 @@ let historyCore: HistoryCore;
 let realtimeModule: RealtimeModule;
 let errors: ErrorsModule;
 let voiceService: VoiceService;
+let userService: UserService;
 
 const MIGRATIONS = [
   '001_init.sql',
@@ -45,6 +47,7 @@ const MIGRATIONS = [
   '007_remove_voice_dialects.sql',
   '008_admin_audit_log.sql',
   '009_drop_legacy_tables.sql',
+  '010_openid_identity.sql',
 ];
 
 async function resetDatabase(): Promise<void> {
@@ -68,7 +71,7 @@ async function insertUser(
   await pool.query(
     `INSERT INTO desk.users (id, openid, nickname, role)
      VALUES ($1, $2, $3, $4)`,
-    [id, `mock:${id}`, nickname, role],
+    [id, id, nickname, role],
   );
 }
 
@@ -167,6 +170,7 @@ before(async () => {
   realtimeModule = await import('../src/realtime/tcp.js');
   errors = await import('../src/errors.js');
   voiceService = await import('../src/services/voice.js');
+  userService = await import('../src/services/user.js');
 });
 
 beforeEach(async () => {
@@ -227,6 +231,113 @@ test('昵称语音缓存生成、改名重建、空昵称删除与房间权限',
     ['u1'],
   );
   assert.equal(count.rows[0]?.count, '0');
+});
+
+test('用户身份统一为 openid：登录、资料接口与 getProfiles', async () => {
+  await setupUsers();
+  const loggedIn = await userService.login('u1');
+  assert.equal(loggedIn.openid, 'u1');
+  assert.equal(typeof loggedIn.jwttoken, 'string');
+
+  const info = await userService.getUserInfo('u1');
+  assert.equal(info.openid, 'u1');
+  assert.equal('_id' in info, false);
+  assert.equal(Number.isNaN(Date.parse(info.profileUpdatedAt)), false);
+  assert.equal(info.role, 'user');
+  assert.equal(info.isDisableRecover, false);
+
+  await pool.query(
+    "UPDATE desk.users SET profile_updated_at = '2020-01-01T00:00:00.000Z' WHERE openid = 'u1'",
+  );
+  const unchanged = await userService.updateUserInfo('u1', {
+    nickname: info.nickname,
+    avatarUrl: info.avatarUrl ?? '',
+  });
+  assert.equal(unchanged.profileUpdatedAt, '2020-01-01T00:00:00.000Z');
+  const updated = await userService.updateUserInfo('u1', {
+    nickname: '新阿茶',
+    avatarUrl: info.avatarUrl ?? '',
+    province: '浙江',
+  });
+  assert.equal(updated.openid, 'u1');
+  assert.equal(updated.nickname, '新阿茶');
+  assert.notEqual(updated.profileUpdatedAt, '2020-01-01T00:00:00.000Z');
+  assert.equal('province' in updated, false);
+
+  const profiles = await userService.getProfiles(['u2', 'missing-user', 'u1', 'u2']);
+  assert.deepEqual(
+    profiles.profiles.map((profile) => profile.openid),
+    ['u2', 'u1'],
+  );
+  for (const profile of profiles.profiles) {
+    assert.deepEqual(Object.keys(profile).sort(), [
+      'avatarUrl',
+      'nickname',
+      'openid',
+      'profileUpdatedAt',
+    ]);
+  }
+
+  const registered = await userService.register({
+    nickname: '新用户',
+    avatarUrl: '/images/my132.jpg',
+    code: 'new_user',
+  });
+  assert.equal(registered.openid, 'new_user');
+  assert.equal(Number.isNaN(Date.parse(registered.profileUpdatedAt)), false);
+  assert.deepEqual(Object.keys(registered).sort(), [
+    'avatarUrl',
+    'nickname',
+    'openid',
+    'profileUpdatedAt',
+  ]);
+  const relogin = await userService.login('new_user');
+  assert.equal(relogin.openid, 'new_user');
+  await assert.rejects(
+    userService.register({ nickname: '重复', avatarUrl: '', code: 'new_user' }),
+    (error: unknown) => assertBizError(error, 201),
+  );
+});
+
+test('实时、历史与管理员接口的用户标识使用 openid 而非内部成员 id', async () => {
+  await pool.query(
+    `INSERT INTO desk.users (id, openid, nickname, role)
+     VALUES ('internal-admin-id', 'openid_admin', '管理员', 'admin')`,
+  );
+  await pool.query(
+    `INSERT INTO desk.users (id, openid, nickname)
+     VALUES ('internal-u1-id', 'openid_u1', '玩家')`,
+  );
+  const started = await liveQuery.startRoom('openid_admin', 1);
+  await liveQuery.joinGame('openid_u1', { gameId: started.gameId });
+  await liveQuery.joinGame('openid_admin', { gameId: started.gameId });
+  const given = await liveScore.giveScore('openid_admin', {
+    gameId: started.gameId,
+    receiverId: 'openid_u1',
+    score: 5,
+    opId: 'openid-op',
+  });
+  assert.equal(given.senderId, 'openid_admin');
+  assert.equal(given.receiverId, 'openid_u1');
+  assert.equal(
+    given.scores.find((entry) => entry.userId === 'openid_u1')?.totalScore,
+    5,
+  );
+  const snapshot = await liveQuery.getSnapshot('openid_u1', started.gameId);
+  assert.equal(snapshot.masterId, 'openid_admin');
+  assert.ok(snapshot.members.some((member) => member.userId === 'openid_u1'));
+  assert.equal(snapshot.members.some((member) => member.userId === 'internal-u1-id'), false);
+  await liveEnd.endGame('openid_admin', started.gameId);
+
+  const detail = await historyService.getHistoryGame('openid_u1', started.gameId);
+  assert.ok(detail.members.some((member) => member.userId === 'openid_u1'));
+  assert.equal(detail.members.some((member) => member.userId === 'internal-u1-id'), false);
+  assert.deepEqual(historyDomain.validateHistoryDetail(detail), []);
+  assert.equal(detail.contentHash, historyDomain.hashHistoryContent(detail));
+
+  const users = await adminHistory.adminListHistoryUsers('openid_admin', {});
+  assert.ok(users.items.some((item) => item.id === 'openid_u1'));
+  assert.equal(users.items.some((item) => item.id === 'internal-u1-id'), false);
 });
 
 test('历史四表 UPDATE/DELETE/TRUNCATE 拒绝，visibility 可正常更新', async () => {
@@ -1240,14 +1351,14 @@ test('TCP v4 RPC 与实时推送保持相同 revision，覆盖鉴权、给分、
     assert.equal(reauthOk.userId, 'u2');
     const reauthInfo = await request(reauth, '/user/getUserInfo', {});
     assert.equal(reauthInfo.code, 200);
-    assert.equal((reauthInfo.data as { _id: string })._id, 'u2');
+    assert.equal((reauthInfo.data as { openid: string }).openid, 'u2');
 
     const [info1, info2] = await Promise.all([
       request(ws, '/user/getUserInfo', {}),
       request(u2Client, '/user/getUserInfo', {}),
     ]);
-    assert.equal((info1.data as { _id: string })._id, 'u1');
-    assert.equal((info2.data as { _id: string })._id, 'u2');
+    assert.equal((info1.data as { openid: string }).openid, 'u1');
+    assert.equal((info2.data as { openid: string }).openid, 'u2');
 
     const pngBase64 =
       'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
@@ -1483,7 +1594,7 @@ test('TCP v4 注销响应送达后关闭该用户认证连接，其他连接保�
 
     const u1StillWorks = await request(u1Client, '/user/getUserInfo', {});
     assert.equal(u1StillWorks.code, 200);
-    assert.equal((u1StillWorks.data as { _id: string })._id, 'u1');
+    assert.equal((u1StillWorks.data as { openid: string }).openid, 'u1');
 
     let logoffLogs = realtime.recentLogs(200).entries;
     for (

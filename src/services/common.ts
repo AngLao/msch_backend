@@ -32,7 +32,7 @@ export function isUniqueViolation(error: unknown): boolean {
 
 export async function getUserRow(db: Db, userId: string): Promise<UserRow | null> {
   const res = await db.query<UserRow>(
-    'SELECT * FROM desk.users WHERE id = $1 AND deleted_at IS NULL',
+    'SELECT * FROM desk.users WHERE openid = $1 AND deleted_at IS NULL',
     [userId],
   );
   return res.rows[0] ?? null;
@@ -54,7 +54,8 @@ export async function rolesOf(db: Db, userIds: string[]): Promise<Map<string, Us
   const unique = [...new Set(userIds)];
   if (unique.length === 0) return new Map();
   const res = await db.query<{ id: string; role: UserRole }>(
-    'SELECT id, role FROM desk.users WHERE id = ANY($1::varchar[]) AND deleted_at IS NULL',
+    `SELECT openid AS id, role FROM desk.users
+     WHERE openid = ANY($1::varchar[]) AND deleted_at IS NULL`,
     [unique],
   );
   return new Map(res.rows.map((row) => [row.id, row.role]));
@@ -64,8 +65,8 @@ export async function adminUserIds(db: Db, userIds: string[]): Promise<Set<strin
   const unique = [...new Set(userIds)];
   if (unique.length === 0) return new Set();
   const res = await db.query<{ id: string }>(
-    `SELECT id FROM desk.users
-     WHERE id = ANY($1::varchar[]) AND role = 'admin' AND deleted_at IS NULL`,
+    `SELECT openid AS id FROM desk.users
+     WHERE openid = ANY($1::varchar[]) AND role = 'admin' AND deleted_at IS NULL`,
     [unique],
   );
   return new Set(res.rows.map((row) => row.id));
