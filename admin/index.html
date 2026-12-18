@@ -223,7 +223,7 @@
             <div>
               <h2>连接日志</h2>
               <p>
-                记录业务 TCP 的连接、身份认证、退出登录与被拒请求；仅保存在 API 进程内存中，重启后清空，不记录登录凭证、openid、IP 或原始报文。
+                记录业务 TCP 的连接、身份认证、退出登录、全部业务请求（含成功与被拒）及协议异常，并展示客户端 IP 与请求路径；仅保存在 API 进程内存中，重启后清空，不记录登录凭证、openid 或原始报文。
               </p>
             </div>
             <span id="logs-updated" class="updated-at"></span>
@@ -256,7 +256,7 @@
                   id="logs-keyword"
                   type="search"
                   maxlength="100"
-                  placeholder="用户 ID / 昵称 / 路径 / 消息"
+                  placeholder="用户 ID / 昵称 / IP / 路径 / 消息"
                 />
               </label>
             </div>
@@ -271,7 +271,8 @@
                     <th>事件</th>
                     <th>结果</th>
                     <th>用户</th>
-                    <th>路径</th>
+                    <th>IP</th>
+                    <th>操作路径</th>
                     <th>错误码</th>
                     <th>详情</th>
                   </tr>

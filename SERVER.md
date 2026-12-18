@@ -17,7 +17,7 @@
 api 公网入口（INGRESS_PORT=35338，IPv6 双栈套接字；按首字节分流）
    ├─ TLS（0x16）→ caddy:3443（阿里云 DNS-01 自动申请/续期证书）
    │                 └─ HTTPS /healthz、/static/avatars/* → api:3100
-   └─ 其余 TCP / 空闲连接 → api:3101（TCP v4 业务长连接，IPv6 双栈 ::）
+   └─ 其余 TCP / 空闲连接 → 同进程业务 TCP（保留真实客户端 IP；TCP_PORT=3101 仍监听供本机直连/测试）
    ▼
 api（Node 26 + Fastify + node:net，HTTP 与 TCP 长连接同进程）
    │ Docker 内网 5432
@@ -51,7 +51,7 @@ sysmon（宿主机网络命名空间、只读根文件系统、非 root、无发
 | 健康检查 | `https://anglaoworkshop.xyz:35338/healthz`，正常返回 `{"status":"ok"}`；数据库不可用返回 HTTP 503 与 `{"status":"error"}` |
 | 入站端口 | 公网仅 TCP 35338；SSH 22 建议只允许管理 IP 或跳板机。不要开放 80、443、5432、3100、3101。管理台只发布到宿主机回环 `127.0.0.1:ADMIN_LOCAL_PORT`，不开放给局域网或公网。服务器需启用 IPv6 套接字支持（业务 TCP 与入口监听 `::` 双栈，可接受 IPv4-mapped 连接） |
 | 出站 | 不做限制；构建需要访问镜像源、npm、Go 模块和 GitHub，运行需要访问微信 API 与阿里云 DNS API |
-| 反向代理与分流 | `api` 将容器内 `35338` 发布到宿主机，按连接首字节分流：TLS 转发到 `caddy:3443`，其余进入本机业务 TCP 端口 `3101`。Caddy 不再发布宿主机端口，只在 Docker 内网监听 `{$DOMAIN}:3443` 并反代到 `api:3100` |
+| 反向代理与分流 | `api` 将容器内 `35338` 发布到宿主机，按连接首字节分流：TLS 转发到 `caddy:3443`，其余直接交给同进程业务 TCP 处理（保留真实客户端地址；业务 TCP 端口 `3101` 仍单独监听供本机直连/测试）。Caddy 不再发布宿主机端口，只在 Docker 内网监听 `{$DOMAIN}:3443` 并反代到 `api:3100` |
 | 证书 | 通过 `github.com/caddy-dns/alidns` 做 DNS-01 验证，不依赖 80/443 入站，也不需要手工创建 TXT 记录；`DOMAIN` 的 DNS 必须托管在阿里云云解析 |
 | API 配置 | `compose.yaml` 固定 `NODE_ENV=production`、`WX_MOCK=0`、`PORT=3100`、`TCP_PORT=3101`、`INGRESS_PORT=35338`、`INGRESS_TLS_TARGET=caddy:3443`、`STATIC_DIR=/data/static`，并从 `POSTGRES_PASSWORD` 生成 `DATABASE_URL`。API 进程的 HTTP、公网入口与业务 TCP 均监听 IPv6 双栈 `::` |
 | 数据卷 | `pgdata`（数据库）、`backups`（数据库自动备份，最多 3 份）、`static`（上传头像）、`caddy_data`（证书与 ACME 状态）、`caddy_config`；实际卷名带 Compose 项目名前缀，操作时不要依赖手写卷名 |
@@ -293,6 +293,7 @@ ss -ltn | grep ':9443'
 
 - 管理台默认只读，`ADMIN_DB_WRITES=0`。需要浏览器修改用户昵称、省份或城市时，确认风险后将 `.env` 的 `ADMIN_DB_WRITES` 改为 `1`，再执行 `docker compose --profile admin up -d admin`。计分、场次、成员、历史、outbox、序号和语音缓存表始终只读；修改成功会写入 `desk.admin_audit_log`，记录操作者、表、主键、修改列名和时间，不记录字段值。
 - 管理台通过本机 HTTP 访问，Cookie 不设置 `Secure`，只依赖宿主机回环绑定、`HttpOnly`、`SameSite=Strict`、同源 Origin 和 CSRF 令牌保护。远程访问必须走 SSH 端口转发，不要把该端口改绑到局域网地址、反向代理或公网入口。
+- 管理台「连接日志」展示业务 TCP 最近 500 条连接事件与全部业务请求的操作路径、结果、用户和客户端 IP（IPv4-mapped 地址规范化为 IPv4），只保存在 API 进程内存，API 重启后清空；不记录 token、openid 或原始报文，IP 不写入数据库。客户端 IP 由公网入口直接交给同进程业务 TCP 时保留，未经反向代理头推断。
 - `admin` 进程不接收 `JWT_SECRET`、微信或 TTS 凭据。登录凭据独立于小程序；会话只保存在管理进程内存中，重启 `admin`、修改密码或重建容器后需要重新登录。容器内 `admin:3200` 仅用于宿主机回环端口映射和健康检查，不对公网发布。
 - 旧版本若配置过管理域名或 `caddy-admin`，新版本不再使用 `ADMIN_DOMAIN`、`ADMIN_BIND_IP`、`ADMIN_PUBLIC_PORT` 和 `Caddyfile.admin`，可以从 `.env` 删除这些变量并停止旧的 `caddy-admin` 容器；若旧 `caddy-admin` 仍占用端口，首次升级改用 `docker compose --profile admin up -d --remove-orphans` 清理旧容器。不要删除数据库、静态资源或 Caddy 的 `caddy_data` 卷。
 - 修改昵称后不会从管理进程直接调用游戏 API 的 TTS 队列；游戏 API 在读取房间语音时发现昵称哈希不匹配会按现有逻辑重新生成，期间管理台缓存检查显示为昵称变化或待处理。

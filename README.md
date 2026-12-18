@@ -88,7 +88,7 @@ npm run smoke
 - 远程访问：在管理终端执行 `ssh -N -L 9443:127.0.0.1:9443 anglao@服务器`，再打开本机 `http://127.0.0.1:9443/admin/`。也可在服务器本机用浏览器访问。
 - 认证：登录后的随机会话只保存在管理进程内存，重启即失效；Cookie 为 `HttpOnly`、`SameSite=Strict`（仅本机 HTTP，不设置 `Secure`），30 分钟空闲过期、8 小时绝对过期。所有修改请求同时校验同源 Origin、会话和 `x-admin-csrf` 请求头。登录失败限速，失败不写数据库。管理接口使用独立 JSON 和真实 HTTP 状态码，不使用小程序统一信封。
 - 只读指标：`GET /admin/api/metrics` 返回主机负载（1/5/15 分钟、CPU、内存、交换区、运行时间）、默认路由网卡的上下行速率与累计字节、API 的 TCP 连接/业务长连接/连接池指标、PostgreSQL 连接数与状态；其中业务 TCP 指标包含当前在线用户（用户 ID、昵称、连接数、最早连接时间）、当前连接收发字节与合计、当前进程累计收发字节与合计，以及已认证/未认证连接数。累计值从 API 进程本次启动开始，进程重启后归零；字节数是业务 TCP 应用层收发量（含协议与心跳帧，不含 HTTPS 静态资源）。`GET /admin/api/voice-cache` 返回语音缓存的健康、失败、版本/昵称过期、缺失、大小不符、路径无效和孤儿文件统计。
-- 连接日志：管理台「连接日志」页展示业务 TCP 的连接建立/断开、身份认证成功或失败、退出登录，以及所有非 `200` 的 RPC 被拒请求（含未认证 `202`、业务失败 `201/203/205/206`、协议版本不匹配 `4402`、单帧超限等）；支持按类别、结果和被拒原因关键字筛选，并在页签可见时每 5 秒刷新。`GET /admin/api/connection-logs?limit=200` 经只读 Unix Socket `/logs` 从 API 进程读取，最多返回最近 500 条，日志只保存在 API 进程内存中，进程重启后清空；不记录 token、openid、IP 或原始报文，消息与路径会清理控制字符并截断，用户昵称由管理进程按用户 ID 从 `desk.users` 解析。该功能不新增数据库表或迁移，也不改变小程序 TCP v4 契约。
+- 连接日志：管理台「连接日志」页展示业务 TCP 的连接建立/断开、身份认证成功或失败、退出登录、全部业务 RPC 请求（含成功与被拒，展示请求路径/操作、结果码与消息）以及协议版本不匹配 `4402`、单帧超限等协议异常；每条记录包含客户端 IP（IPv4-mapped 地址规范化为 IPv4，不记录端口），支持按类别、结果和关键字（用户、IP、路径、消息）筛选，并在页签可见时每 5 秒刷新。`GET /admin/api/connection-logs?limit=200` 经只读 Unix Socket `/logs` 从 API 进程读取，最多返回最近 500 条，日志只保存在 API 进程内存中，进程重启后清空；不记录 token、openid 或原始报文，消息与路径会清理控制字符并截断，用户昵称由管理进程按用户 ID 从 `desk.users` 解析。该功能不新增数据库表或迁移，也不改变小程序 TCP v4 契约。
 - 数据库：`GET /admin/api/tables` 从 `pg_catalog` 读取 `desk` 表结构；`POST /admin/api/tables/:table/query` 支持列筛选、排序、分页，在 `REPEATABLE READ READ ONLY` 事务中执行并设置 5 秒语句超时；不提供任意 SQL、插入或删除。
 - 受控修改：`POST /admin/api/tables/users/update` 仅在 `ADMIN_DB_WRITES=1` 时可用，只接受昵称、省份和城市，要求主键与 `xmin` 行版本同时匹配；冲突返回 409。昵称复用服务端昵称校验；改名后由游戏 API 现有的语音哈希检查按需重建，管理台不直接操作游戏进程的 TTS 队列。其余 `desk` 表全部只读。
 - 审计：成功的数据修改与审计记录在同一事务写入 `desk.admin_audit_log`，只记录操作者、表、主键、修改列名和时间，不记录字段值；`GET /admin/api/audit` 只返回这些元数据。
@@ -141,7 +141,7 @@ npm run smoke
 
 ### TCP v4
 
-- 生产入口 `anglaoworkshop.xyz:35338` 同时承载 HTTPS（`/healthz`、`/static/avatars/*`）与原始 TCP 业务长连接：入口按连接首字节分流，TLS（`0x16`）转发到 Caddy 内部 `3443`，其余字节与空闲连接进入业务 TCP 服务。容器内 `PORT=3100`（HTTP）、`TCP_PORT=3101`（业务 TCP，IPv6 双栈 `::`）、`INGRESS_PORT=35338`（公网入口）；本地开发可设 `INGRESS_PORT=0` 关闭入口，直接连接 `TCP_PORT`。
+- 生产入口 `anglaoworkshop.xyz:35338` 同时承载 HTTPS（`/healthz`、`/static/avatars/*`）与原始 TCP 业务长连接：入口按连接首字节分流，TLS（`0x16`）转发到 Caddy 内部 `3443`，其余字节与空闲连接直接交给同进程业务 TCP 服务（保留真实客户端地址，便于连接日志记录客户端 IP）。容器内 `PORT=3100`（HTTP）、`TCP_PORT=3101`（业务 TCP，IPv6 双栈 `::`，仍监听供本机直连与冒烟）、`INGRESS_PORT=35338`（公网入口）；本地开发可设 `INGRESS_PORT=0` 关闭入口，直接连接 `TCP_PORT`。
 - 所有客户端与服务端帧均携带 `protocolVersion: 4`，帧为一行 JSON + `\n`。版本不匹配时服务端先下发 `close` 帧（`code: 4402`）再关闭连接（客户端停止重连）；token 无效/过期时先下发 `close` 帧（`code: 4401`）再关闭连接并清除认证状态；未知帧忽略。服务器单帧上限 12 MiB。
 - 连接建立后保持常驻（不因未认证或未发送 `auth` 关闭）；有 token 时发送 `{type:'auth', protocolVersion:4, token}`，`auth` 可在任意时刻再次发送以绑定或刷新连接身份，成功返回 `authOk`；公开方法可在未认证连接调用，受保护方法返回 `code: 202` 且不关闭连接。
 - 业务请求帧 `{type:'req', protocolVersion:4, id, path, data}`（`id` 满足 `/^[A-Za-z0-9_-]{1,64}$/`，同连接内唯一）；服务端对每个 `id` 至多返回一个 `res` 帧，未知 `path` 返回 `201`「接口不存在」；并发请求可乱序响应。

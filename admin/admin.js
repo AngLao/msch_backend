@@ -1222,6 +1222,7 @@ function renderLogs() {
     const haystack = [
       entry.userId,
       entry.nickname,
+      entry.ip,
       entry.path,
       entry.message,
       entry.event,
@@ -1277,6 +1278,11 @@ function renderLogs() {
       : '—';
     if (entry.userId) userTd.title = entry.userId;
     tr.append(userTd);
+
+    const ipTd = document.createElement('td');
+    ipTd.textContent = entry.ip || '—';
+    if (entry.ip) ipTd.title = entry.ip;
+    tr.append(ipTd);
 
     const pathTd = document.createElement('td');
     pathTd.textContent = entry.path || '—';

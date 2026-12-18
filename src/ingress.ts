@@ -3,8 +3,9 @@ import net, { type AddressInfo } from 'node:net';
 export interface IngressOptions {
   tlsHost: string;
   tlsPort: number;
-  rawHost: string;
-  rawPort: number;
+  rawHost?: string;
+  rawPort?: number;
+  handleRaw?: (client: net.Socket) => void;
   holdMs?: number;
 }
 
@@ -16,8 +17,15 @@ export interface IngressServer {
 }
 
 export function createIngressServer(options: IngressOptions): IngressServer {
+  if (
+    !options.handleRaw &&
+    (options.rawHost === undefined || options.rawPort === undefined)
+  ) {
+    throw new Error('ingress raw handler or raw upstream is required');
+  }
   const holdMs = options.holdMs ?? 100;
   const sockets = new Set<net.Socket>();
+  const handedOff = new Set<net.Socket>();
 
   const server = net.createServer({ allowHalfOpen: false }, (client) => {
     sockets.add(client);
@@ -27,6 +35,7 @@ export function createIngressServer(options: IngressOptions): IngressServer {
 
     const cleanup = (): void => {
       sockets.delete(client);
+      handedOff.delete(client);
     };
 
     const route = (kind: 'tls' | 'raw'): void => {
@@ -36,12 +45,33 @@ export function createIngressServer(options: IngressOptions): IngressServer {
       client.off('data', onData);
       client.pause();
 
-      const upstream = net.connect(
-        kind === 'tls'
-          ? { host: options.tlsHost, port: options.tlsPort }
-          : { host: options.rawHost, port: options.rawPort },
-      );
       const buffered = pending.splice(0);
+      if (kind === 'raw' && options.handleRaw) {
+        handedOff.add(client);
+        for (let index = buffered.length - 1; index >= 0; index -= 1) {
+          const chunk = buffered[index];
+          if (chunk) client.unshift(chunk);
+        }
+        try {
+          options.handleRaw(client);
+          client.resume();
+        } catch {
+          client.destroy();
+        }
+        return;
+      }
+      const rawHost = options.rawHost;
+      const rawPort = options.rawPort;
+      let upstream: net.Socket;
+      if (kind === 'tls') {
+        upstream = net.connect({ host: options.tlsHost, port: options.tlsPort });
+      } else {
+        if (rawHost === undefined || rawPort === undefined) {
+          client.destroy();
+          return;
+        }
+        upstream = net.connect({ host: rawHost, port: rawPort });
+      }
       upstream.once('connect', () => {
         for (const chunk of buffered) upstream.write(chunk);
         client.pipe(upstream);
@@ -101,6 +131,6 @@ export function createIngressServer(options: IngressOptions): IngressServer {
         for (const socket of sockets) socket.destroy();
       }
     },
-    connectionCount: () => sockets.size,
+    connectionCount: () => sockets.size - handedOff.size,
   };
 }

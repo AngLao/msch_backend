@@ -3,6 +3,7 @@ import {
   CONNECTION_LOG_CATEGORIES,
   CONNECTION_LOG_OUTCOMES,
   MAX_CONNECTION_LOG_LIMIT,
+  normalizeClientIp,
   type ConnectionLogCategory,
   type ConnectionLogOutcome,
 } from '../realtime/connection-log.js';
@@ -19,6 +20,7 @@ export interface ConnectionLogEntryView {
   outcome: ConnectionLogOutcome;
   userId: string | null;
   nickname: string | null;
+  ip: string | null;
   path: string | null;
   code: number | null;
   message: string;
@@ -84,6 +86,15 @@ function normalizeEntry(raw: unknown): ConnectionLogEntryView | null {
   const userId = optionalText(raw.userId, 64);
   const path = optionalText(raw.path, 200);
   if (userId === undefined || path === undefined) return null;
+  let ip: string | null = null;
+  if (raw.ip !== null && raw.ip !== undefined) {
+    if (typeof raw.ip !== 'string') return null;
+    const trimmedIp = raw.ip.trim();
+    if (trimmedIp.length > 0) {
+      ip = normalizeClientIp(trimmedIp);
+      if (ip === null) return null;
+    }
+  }
   const code = raw.code === null || raw.code === undefined ? null : raw.code;
   if (code !== null && (typeof code !== 'number' || !Number.isInteger(code))) return null;
   if (typeof raw.message !== 'string' || raw.message.length > 240) return null;
@@ -96,6 +107,7 @@ function normalizeEntry(raw: unknown): ConnectionLogEntryView | null {
     outcome: raw.outcome as ConnectionLogOutcome,
     userId,
     nickname: null,
+    ip,
     path,
     code,
     message: raw.message,

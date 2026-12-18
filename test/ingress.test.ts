@@ -99,3 +99,44 @@ test('公网入口使用 IPv6 套接字并按首字节区分 TLS 与原始 TCP',
     await new Promise<void>((resolve) => tlsServer.close(() => resolve()));
   }
 });
+
+test('公网入口可将原始 TCP 直接交给进程内处理器并保留缓冲数据', async () => {
+  const received: Buffer[] = [];
+  let remoteAddress = '';
+  const ingress: IngressServer = createIngressServer({
+    tlsHost: '::1',
+    tlsPort: 1,
+    handleRaw: (client) => {
+      remoteAddress = client.remoteAddress ?? '';
+      client.on('data', (chunk: Buffer) => {
+        received.push(chunk);
+        client.write(chunk);
+      });
+    },
+    holdMs: 50,
+  });
+  const ingressAddress = await ingress.listen(0);
+  const socket = net.createConnection({ host: '127.0.0.1', port: ingressAddress.port });
+  try {
+    await new Promise<void>((resolve, reject) => {
+      socket.once('connect', () => resolve());
+      socket.once('error', reject);
+    });
+    socket.write('hello-raw\n');
+    const echoed = await readAtLeast(socket, Buffer.from('hello-raw\n'));
+    assert.match(echoed.toString('utf8'), /hello-raw/);
+    assert.deepEqual(
+      received.map((chunk) => chunk.toString('utf8')),
+      ['hello-raw\n'],
+    );
+    assert.match(remoteAddress, /127\.0\.0\.1$/);
+    assert.equal(
+      ingress.connectionCount(),
+      0,
+      '直接交给业务服务后的原始连接不计入入口自身连接数',
+    );
+  } finally {
+    socket.destroy();
+    await ingress.close();
+  }
+});

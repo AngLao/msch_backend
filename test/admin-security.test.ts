@@ -303,6 +303,7 @@ test('管理台归一化连接日志并过滤非法条目', () => {
         event: 'auth',
         outcome: 'rejected',
         userId: null,
+        ip: '203.0.113.7',
         path: null,
         code: 4401,
         message: '登录凭证无效或已过期',
@@ -351,6 +352,20 @@ test('管理台归一化连接日志并过滤非法条目', () => {
         event: 'request',
         outcome: 'rejected',
         userId: 'u1',
+        ip: '::ffff:192.0.2.1',
+        path: '/live/getRooms',
+        code: 202,
+        message: '登录已失效，请重新登录',
+      },
+      {
+        id: 6,
+        occurredAt: '2026-12-18T00:00:05.000Z',
+        connectionId: 1,
+        category: 'request',
+        event: 'request',
+        outcome: 'rejected',
+        userId: 'u1',
+        ip: 'not-an-ip',
         path: '/live/getRooms',
         code: 202,
         message: '登录已失效，请重新登录',
@@ -366,6 +381,8 @@ test('管理台归一化连接日志并过滤非法条目', () => {
     [2, 5],
   );
   assert.equal(normalized.entries[0]?.nickname, null);
+  assert.equal(normalized.entries[0]?.ip, '203.0.113.7');
+  assert.equal(normalized.entries[1]?.ip, '192.0.2.1');
 
   const invalid = normalizeConnectionLogs({ entries: 'not-an-array' });
   assert.equal(invalid.available, false);
@@ -412,6 +429,7 @@ test('管理台从 API Socket 读取连接日志并解析昵称', { skip: proces
             event: 'request',
             outcome: 'rejected',
             userId: 'u1',
+            ip: '198.51.100.9',
             path: '/live/getRooms',
             code: 202,
             message: '登录已失效，请重新登录',
@@ -448,6 +466,7 @@ test('管理台从 API Socket 读取连接日志并解析昵称', { skip: proces
     assert.equal(result.entries[0]?.nickname, '阿茶');
     assert.equal(result.entries[0]?.userId, 'u1');
     assert.equal(result.entries[0]?.path, '/live/getRooms');
+    assert.equal(result.entries[0]?.ip, '198.51.100.9');
     assert.equal(queries.length, 1);
     assert.deepEqual(queries[0]?.[1], [['u1']]);
 
@@ -648,6 +667,7 @@ test('管理接口拒绝跨站来源、缺少 CSRF 的修改和无会话访问',
 
     const page = await app.inject({ method: 'GET', url: '/admin/', headers: { host: '127.0.0.1:9443' } });
     assert.equal(page.statusCode, 200);
+    assert.match(String(page.body), /<th>IP<\/th>/);
     assert.match(String(page.headers['content-security-policy']), /frame-ancestors 'none'/);
     assert.match(String(page.headers['content-security-policy']), /script-src 'self'/);
     const script = await app.inject({

@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
+import net from 'node:net';
 import { after, before, test } from 'node:test';
+import { createIngressServer } from '../src/ingress.js';
 import { TcpFrameClient } from './tcp-client.js';
 
 type AuthModule = typeof import('../src/auth.js');
@@ -327,6 +329,7 @@ test('连接日志记录连接、认证、请求被拒与断开且不泄露 toke
       entry.userId === 'log-user',
   );
   assert.ok(authOkEntry);
+  assert.equal(authOkEntry.ip, '::1');
   assert.ok(
     fresh.some(
       (entry) =>
@@ -353,6 +356,7 @@ test('连接日志记录连接、认证、请求被拒与断开且不泄露 toke
   );
   assert.ok(unauthRejected);
   assert.equal(unauthRejected.userId, null);
+  assert.equal(unauthRejected.ip, '::1');
   const unknownPath = fresh.find(
     (entry) =>
       entry.category === 'request' &&
@@ -363,6 +367,8 @@ test('连接日志记录连接、认证、请求被拒与断开且不泄露 toke
   );
   assert.ok(unknownPath);
   assert.equal(unknownPath.message, '接口不存在');
+  assert.equal(unknownPath.ip, '::1');
+  assert.ok(fresh.every((entry) => entry.ip === '::1'));
   assert.ok(
     fresh.some(
       (entry) =>
@@ -382,4 +388,55 @@ test('连接日志记录连接、认证、请求被拒与断开且不泄露 toke
   const serialized = JSON.stringify(snapshot);
   assert.equal(serialized.includes(token), false);
   assert.equal(serialized.includes('invalid-token-value'), false);
+});
+
+test('公网入口原始 TCP 直接交给业务服务并保留真实客户端 IP', async () => {
+  const ingress = createIngressServer({
+    tlsHost: '::1',
+    tlsPort: 1,
+    handleRaw: (client) => realtime.acceptConnection(client),
+    holdMs: 50,
+  });
+  const address = await ingress.listen(0);
+  const baseId = realtime.recentLogs(500).entries[0]?.id ?? 0;
+  const socket = net.createConnection({ host: '127.0.0.1', port: address.port });
+  try {
+    await new Promise<void>((resolve, reject) => {
+      socket.once('connect', () => resolve());
+      socket.once('error', reject);
+    });
+    socket.write('{"type":"ping","protocolVersion":4}\n');
+    const reply = await new Promise<string>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('timed out waiting for pong')), 3000);
+      let buffered = '';
+      socket.on('data', (chunk: Buffer) => {
+        buffered += chunk.toString('utf8');
+        if (buffered.includes('\n')) {
+          clearTimeout(timer);
+          resolve(buffered);
+        }
+      });
+      socket.once('error', reject);
+    });
+    assert.match(reply, /"type":"pong"/);
+
+    let connectEntry: ReturnType<RealtimeServer['recentLogs']>['entries'][number] | undefined;
+    for (let attempt = 0; attempt < 50; attempt += 1) {
+      connectEntry = realtime
+        .recentLogs(500)
+        .entries.find(
+          (entry) =>
+            entry.id > baseId &&
+            entry.category === 'connection' &&
+            entry.event === 'connect' &&
+            entry.ip === '127.0.0.1',
+        );
+      if (connectEntry) break;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    assert.ok(connectEntry, '连接日志应记录经公网入口进入的真实客户端 IP');
+  } finally {
+    socket.destroy();
+    await ingress.close();
+  }
 });

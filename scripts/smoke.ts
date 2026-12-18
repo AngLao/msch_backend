@@ -354,7 +354,9 @@ async function smokeAdminPanel(userId: string): Promise<void> {
       (entry) =>
         entry.category === 'auth' &&
         entry.outcome === 'success' &&
-        entry.userId === userId,
+        entry.userId === userId &&
+        typeof entry.ip === 'string' &&
+        entry.ip.length > 0,
     ),
     '管理台连接日志缺少用户认证成功记录',
   );
@@ -365,7 +367,9 @@ async function smokeAdminPanel(userId: string): Promise<void> {
         entry.outcome === 'rejected' &&
         entry.code === 201 &&
         entry.path === '/live/startRoom' &&
-        entry.userId === userId,
+        entry.userId === userId &&
+        typeof entry.ip === 'string' &&
+        entry.ip.length > 0,
     ),
     '管理台连接日志缺少普通用户被拒记录',
   );
@@ -383,9 +387,24 @@ async function smokeAdminPanel(userId: string): Promise<void> {
       (entry) =>
         entry.category === 'protocol' &&
         entry.outcome === 'rejected' &&
-        entry.code === 4402,
+        entry.code === 4402 &&
+        typeof entry.ip === 'string' &&
+        entry.ip.length > 0,
     ),
     '管理台连接日志缺少协议版本被拒记录',
+  );
+  assert.ok(
+    entries.some(
+      (entry) =>
+        entry.category === 'request' &&
+        entry.outcome === 'success' &&
+        entry.userId === userId &&
+        typeof entry.path === 'string' &&
+        entry.path.startsWith('/') &&
+        typeof entry.ip === 'string' &&
+        entry.ip.length > 0,
+    ),
+    '管理台连接日志缺少成功请求或客户端 IP 记录',
   );
 
   const withoutCsrf = await request('/admin/api/tables/users/query', {

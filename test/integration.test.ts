@@ -1519,6 +1519,17 @@ test('TCP v4 注销响应送达后关闭该用户认证连接，其他连接保�
           entry.userId === 'u4',
       ),
     );
+    assert.ok(
+      logoffLogs.some(
+        (entry) =>
+          entry.category === 'request' &&
+          entry.outcome === 'success' &&
+          entry.path === '/user/getUserInfo' &&
+          entry.userId === 'u1' &&
+          entry.ip !== null,
+      ),
+      '成功请求应以路径与客户端 IP 写入连接日志',
+    );
 
     const deleted = await pool.query<{ deleted_at: Date | null }>(
       'SELECT deleted_at FROM desk.users WHERE id = $1',

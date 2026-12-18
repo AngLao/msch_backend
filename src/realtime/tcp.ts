@@ -5,6 +5,7 @@ import {
   ConnectionLog,
   type ConnectionLogInput,
   type ConnectionLogSnapshot,
+  normalizeClientIp,
 } from './connection-log.js';
 import { LineFramer, MAX_FRAME_BYTES } from './framing.js';
 import { hub, type HubPeer } from './hub.js';
@@ -21,6 +22,7 @@ export interface RealtimeServer {
   listen(port: number, host?: string): Promise<AddressInfo>;
   address(): AddressInfo | null;
   close(): Promise<void>;
+  acceptConnection(socket: net.Socket): void;
   connectionCount(): number;
   trafficStats(): RealtimeTrafficSnapshot;
   recentLogs(limit?: number): ConnectionLogSnapshot;
@@ -71,9 +73,10 @@ export function createRealtimeServer(options: {
     socket.setKeepAlive(true, 30_000);
     const connectionId = nextConnectionId;
     nextConnectionId += 1;
+    const clientIp = normalizeClientIp(socket.remoteAddress);
     connections.set(socket, { openedAt: Date.now(), userId: null });
-    const log = (entry: Omit<ConnectionLogInput, 'connectionId'>): void => {
-      connectionLog.append({ connectionId, ...entry });
+    const log = (entry: Omit<ConnectionLogInput, 'connectionId' | 'ip'>): void => {
+      connectionLog.append({ connectionId, ip: clientIp, ...entry });
     };
     log({
       category: 'connection',
@@ -242,17 +245,15 @@ export function createRealtimeServer(options: {
             response = { code: 201, msg: '服务暂时不可用，请稍后重试', data: null };
           }
           if (closing || socket.destroyed) return;
-          if (response.code !== 200) {
-            log({
-              category: 'request',
-              event: 'request',
-              outcome: 'rejected',
-              userId: boundUserId,
-              path,
-              code: response.code,
-              message: response.msg,
-            });
-          }
+          log({
+            category: 'request',
+            event: 'request',
+            outcome: response.code === 200 ? 'success' : 'rejected',
+            userId: boundUserId,
+            path,
+            code: response.code,
+            message: response.code === 200 ? '请求成功' : response.msg,
+          });
           const resFrame = {
             type: 'res',
             protocolVersion: PROTOCOL_VERSION,
@@ -465,6 +466,7 @@ export function createRealtimeServer(options: {
       }
       hub.closeAll();
     },
+    acceptConnection: handleConnection,
     connectionCount: () => connections.size,
     trafficStats,
     recentLogs: (limit = 200) => connectionLog.snapshot(limit),
