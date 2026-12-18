@@ -2,6 +2,67 @@
 
 本仓库为独立后端仓库 `msch_backend`；服务器部署、更新、备份与恢复、凭据轮换和故障排查以 [SERVER.md](SERVER.md) 为准。拆分前合并仓库时期的历史发布记录见 [docs/legacy-release-notes.md](docs/legacy-release-notes.md)。
 
+## 2026-12-18 清理历史旧表并增加数据库自动备份
+
+本次发布提交：
+- 迁移、部署、测试与文档：`4293fd8`（`feat(db): 清理历史旧表并增加数据库自动备份`）。
+
+### 内容与数据影响
+
+- **删除历史旧表（不可逆）**：新增迁移 `009_drop_legacy_tables.sql`，按依赖顺序删除 `desk.hidden_desks`、`desk.score_records`、`desk.desk_members`、`desk.desks`。当前 Live/History/Outbox 等业务表与数据不受影响；旧表不再用于核对或回退，执行迁移前必须先完成数据库备份。
+- 移除仅用于旧数据导入的历史代码与脚本：`src/services/legacy-migration.ts`、`scripts/migrate-data-preflight.ts`、`scripts/migrate-data-import.ts`、`scripts/migrate-data-verify.ts`，并从 `package.json` 删除全部 `migrate:data:*` 命令；`README.md`、`SERVER.md`、`AGENTS.md` 同步移除旧数据导入说明。
+- 规范数据库命名：生产库固定 `moshang`、生产角色 `moshang`，测试库使用独立 `moshang_test`（`TEST_DATABASE_URL`），禁止测试指向生产；对象统一位于 `desk` schema，表名小写 snake_case 并按领域前缀命名，索引使用 `idx_<表名>_<用途>`、唯一索引使用 `uq_<表名>_<用途>`，迁移按 `migrations/00N_snake_case.sql` 顺序编号且已应用迁移不可修改；备份文件固定 `moshang-YYYYMMDDTHHMMSSZ.dump`（UTC）。
+- 自动备份：`compose.yaml` 新增 `backup` 服务（`postgres:17-alpine`）与命名卷 `backups`。服务在 `db` 健康后立即备份一次，之后每 12 小时（`BACKUP_INTERVAL_SECONDS=43200`）执行 `pg_dump -Fc`，经 `pg_restore --list` 校验后写入 `/backups`；只保留最近 3 份（`BACKUP_KEEP=3`），失败时清理临时文件并保留已有备份。备份脚本为 `scripts/backup-db.sh`，支持 `--once` 手动补做一次。`backups` 卷与数据库同机同盘，异地复制与恢复演练仍需运维执行，详见 `SERVER.md` 第 5 节。
+- 数据库迁移变更：新增 `009_drop_legacy_tables.sql`，会删除旧表及其数据，不可逆；发布前先备份，迁移失败时不要启动不兼容版本，必要时按 `SERVER.md` 第 5 节恢复备份。
+- 前端无需同步发布：TCP v4 契约、接口字段、业务错误码与实时推送均无变更。
+
+### 推送与服务器更新命令（维护者手动执行）
+
+```bash
+# 本地：推送（本次提交不自动推送）
+git push origin main
+
+# 服务器：先备份当前数据库，再更新代码并执行迁移 009
+cd /home/anglao/moshang_backend
+git status --short
+git pull --ff-only origin main
+
+install -d -m 700 /home/anglao/moshang-backups
+backup="/home/anglao/moshang-backups/moshang-$(date -u +%Y%m%dT%H%M%SZ).dump"
+docker compose exec -T db pg_dump -U moshang -d moshang -Fc > "$backup"
+docker compose exec -T db pg_restore --list < "$backup" > /dev/null
+ls -lh "$backup"
+
+docker compose build api
+docker compose run --rm --no-deps api npm run migrate:prod
+docker compose up -d
+docker compose ps
+docker compose logs --tail=100 api
+docker compose logs --tail=100 backup
+
+docker compose exec backup ls -lh /backups
+docker compose exec -T db psql -U moshang -d moshang -v ON_ERROR_STOP=1 -c \
+  "SELECT to_regclass('desk.desks') AS desks, to_regclass('desk.desk_members') AS desk_members, to_regclass('desk.score_records') AS score_records, to_regclass('desk.hidden_desks') AS hidden_desks;"
+curl -fsS https://anglaoworkshop.xyz:35338/healthz
+```
+
+- 若当前服务器未运行 `db`，先执行 `docker compose up -d db` 等其健康后再备份；首次执行 `docker compose up -d` 后 `backup` 会生成第一份自动备份。
+- `migrate:prod` 已应用过 `009` 后再次执行会跳过；不要手工修改 `desk.schema_migrations` 或删除旧表迁移记录。
+- 需要立即验证自动备份可执行 `docker compose exec backup /bin/sh /usr/local/bin/backup-db.sh --once`，再查看 `docker compose logs --tail=50 backup` 与 `/backups` 列表；保留策略按文件名时间倒序最多 3 份。
+- 回退边界：`009` 删除的旧表不可恢复；如需回退到迁移前状态，按 `SERVER.md` 第 5.3 节使用发布前备份恢复，恢复后将被覆盖迁移后的数据。
+
+### 验证步骤与本次结果
+
+```bash
+npm run typecheck
+npm run build
+npm test
+npm run smoke   # 独立测试库与环境
+```
+
+- 已验证（开发机，Node `v24.22.3`）：`tsc --noEmit` 与 `tsc -p tsconfig.json` 通过；数据库无关单测通过（`34` 项中 `32` 项通过、`2` 项平台相关 Unix Socket 用例跳过）；新增集成测试断言 `009` 后四个旧表均不存在且当前业务表保留（代码与类型检查通过）。
+- 未验证（开发机没有 PostgreSQL 17 测试库、Docker/Compose、真实服务器环境）：`npm test` 的数据库集成用例因 `127.0.0.1:55432` 无 PostgreSQL 连接失败；`npm run smoke` 未运行；`009` 迁移在真实 PostgreSQL 17 上的执行与旧表清理结果、`compose.yaml` 的 `backup` 服务启动/12 小时循环/首次备份/校验/保留 3 份与恢复流程均未实际执行，必须在服务器或独立测试环境按上述命令验证。
+
 ## 2026-12-18 管理台展示当前连接用户与业务流量
 
 本次发布提交：
