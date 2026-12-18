@@ -2,6 +2,58 @@
 
 本仓库为独立后端仓库 `msch_backend`；服务器部署、更新、备份与恢复、凭据轮换和故障排查以 [SERVER.md](SERVER.md) 为准。拆分前合并仓库时期的历史发布记录见 [docs/legacy-release-notes.md](docs/legacy-release-notes.md)。
 
+## 2026-12-18 适配三通道（WebSocket / TCP / HTTP 回退）与事件轮询
+
+本次发布提交：
+- 代码、测试与文档：`4fde5a9`（`feat(realtime): 适配前端三通道与 HTTP 事件轮询`）。
+- 发布记录：本次发布记录提交（`docs(release): 记录三通道与 HTTP 事件轮询适配`）。
+
+### 内容与数据影响
+
+- 持久连接恢复 WebSocket 路由 `wss://anglaoworkshop.xyz/ws`（`@fastify/websocket` + `ws`，`protocolVersion: 4`），与 TCP `anglaoworkshop.xyz:35338` 共用 `src/realtime/session.ts` 的 `auth`/`authOk`/`ping`/`pong`/`req`/`res`/`close` 帧语义、Hub 按用户推送与业务服务；WebSocket 每条文本消息为一帧 JSON，支持换行兼容，单帧 `maxPayload` 12 MiB；协议/鉴权失败先下发 JSON `close` 帧（`4402`/`4401`）再关闭连接。TCP 仍为 UTF-8 JSON 行协议，IPv6 双栈监听不变。
+- 新增 HTTP 业务回退 `POST /api/v1<path>`（复用 `dispatchRpc` 业务方法、业务码与二进制 `encoding: 'base64'` 信封，HTTP 一律返回 200 业务信封；`Authorization: Bearer <jwttoken>` 认证，公开方法无需认证；bodyLimit 12 MiB；非 2xx/解析失败由客户端按传输失败处理）。新增事件轮询 `POST /api/v1/events/poll`（需认证，`{cursor}` → `{cursor, frames, reset}`）：首次空游标返回当前游标、不回放历史；推送帧在发送 Hub 的同时按用户写入内存缓冲（每用户最多 500 帧，最多 10 位十进制游标），游标失效、缓冲溢出或用户重新认证（WebSocket/TCP `authOk`）时返回 `reset: true` 与可用游标。`/user/logOff` 成功响应后通过共享 Hub 关闭该用户全部已认证 WebSocket/TCP 连接，HTTP 回退在响应完成后触发同一关闭逻辑。
+- 同一用户可在 WebSocket/TCP/HTTP 通道与切换探测期间短暂并存，连接建立/关闭不改变登录态、房间成员状态或触发离开房间；写操作仍共享原有事务与 `opId` 幂等。`/live/getMyRooms` 等既有业务接口字段与业务码不变。
+- 头像缓存刷新：`/user/updateUserInfo` 继续原样保存并返回带 `?v=<时间戳>` 的 `avatarUrl`，头像地址校验与旧头像清理均忽略查询参数，静态头像路由继续忽略查询参数；`/user/getUserInfo` 原样返回保存值。
+- 部署：`Caddyfile` 站点改为 `https://{$DOMAIN}`（容器内 443），`compose.yaml` 将 `caddy` 发布 `443:443`、`INGRESS_TLS_TARGET=caddy:443`、`PUBLIC_BASE_URL` 默认改为 `https://anglaoworkshop.xyz`；`api` 继续发布 `35338:35338` 承载原始 TCP，同端口 TLS 仍转发到 `caddy:443` 以兼容带端口 HTTPS。`.env.example` 同步更新；安全组/系统防火墙需放行 TCP 443 与 35338，`.env` 中 `PUBLIC_BASE_URL` 改为 `https://anglaoworkshop.xyz`。
+- 管理台观测：连接日志合并记录 TCP/WebSocket 连接、认证、请求与协议异常（HTTP 回退业务请求以连接 ID `0` 记录，高频事件轮询不逐条记录），IP 优先取受信 Caddy 的 `X-Forwarded-For`；API 指标合并统计 TCP/WebSocket 在线用户与流量；Fastify 日志脱敏 `Authorization` 请求头。不记录 token/openid/原始报文。
+- 数据库：无新增迁移，无表结构或业务数据变更；事件轮询缓冲与连接日志均在 API 进程内存中，进程重启后清空。
+- 前端同步：前端更新已按 `wss://anglaoworkshop.xyz/ws` → `anglaoworkshop.xyz:35338`（IPv6）→ `https://anglaoworkshop.xyz/api/v1` 自动切换并调用 `/api/v1/events/poll`；微信公众平台需配置 socket 合法域名 `wss://anglaoworkshop.xyz`、request 合法域名 `https://anglaoworkshop.xyz`、TCP 合法域名 `anglaoworkshop.xyz`（不填端口）。后端先上线后再发布新版小程序；旧版仅用 TCP v4 的前端继续可用。
+
+### 推送与服务器更新命令（维护者手动执行）
+
+```bash
+# 本地：推送（本次提交不自动推送）
+git push origin main
+
+# 服务器：更新前先确认数据库备份可用，并放行 TCP 443 与 35338
+cd /home/anglao/msch_backend
+git status --short
+git pull --ff-only origin main
+chmod 600 .env
+# 编辑 .env：PUBLIC_BASE_URL=https://anglaoworkshop.xyz（不要保留 :35338 后缀）
+docker compose build api
+docker compose up -d
+docker compose ps
+docker compose logs --tail=100 api caddy
+curl -fsS https://anglaoworkshop.xyz/healthz
+curl -fsS https://anglaoworkshop.xyz:35338/healthz
+ss -ltn | grep -E ':(443|35338)\b'
+```
+
+未启用管理台 profile 时可跳过管理台相关命令；本次未修改 `admin/` 静态文件与管理进程，无需重建管理台镜像。Caddy 容器因发布端口与站点地址变化需要随 `docker compose up -d` 重建；`Dockerfile.caddy` 未变，无需重新构建 Caddy 镜像。API 重启会使既有连接按客户端重连机制恢复；连接日志与事件轮询缓冲从零开始属于预期行为。
+
+### 验证步骤与本次结果
+
+```bash
+npm run typecheck
+npm run build
+npm test        # 需要独立 PostgreSQL 17 测试库
+npm run smoke   # 需要独立测试环境与 WX_MOCK 配置
+```
+
+- 已验证（开发机，Node `v26` 运行时）：`tsc --noEmit` 与 `tsc -p tsconfig.json` 通过；不依赖数据库的 49 项测试中 46 项通过、3 项因 Windows 无 Unix Socket 跳过，新增 `test/multiprotocol.test.ts` 覆盖 WebSocket v4 帧/常驻未认证连接/ping-pong/业务码/`close` 帧 `4401`/`4402`/重复 `id`、HTTP 回退信封与 Bearer 鉴权/未知路径/参数错误/事件轮询首次空游标/增量帧/无效游标 reset/重新认证 reset/缓冲溢出、头像 URL 查询参数校验；同时复核既有 TCP v4、行分帧、公网入口、领域与连接日志测试通过。
+- 未验证（开发机没有 PostgreSQL 17 测试库、Docker/Caddy 运行环境与真实小程序）：`test/integration.test.ts` 的数据库集成用例、`npm run smoke`（含新增 WebSocket/HTTP/事件轮询与头像 URL 断言）、真实 443 端口证书/WSS/HTTP 回退与微信公众平台域名校验、管理台合并指标在浏览器中的展示，均需在独立测试环境或服务器更新后验证。
+
 ## 2026-12-18 连接日志记录客户端 IP 与全部业务请求
 
 本次发布提交：
