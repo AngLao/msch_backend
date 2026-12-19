@@ -17,6 +17,7 @@ test('公网只发布 35338，管理台只绑定局域网地址且不经过公�
   );
   assert.doesNotMatch(compose, /0\.0\.0\.0:\$\{ADMIN_LOCAL_PORT/);
   assert.match(compose, /enable_ipv6:\s*true/);
+  assert.match(compose, /subnet:\s*172\.30\.0\.0\/24/);
   assert.match(compose, /subnet:\s*fd00:[0-9a-f:]+\/64/i);
   assert.match(compose, /PUBLIC_BASE_URL: \$\{PUBLIC_BASE_URL:-https:\/\/anglaoworkshop\.xyz:35338\}/);
 

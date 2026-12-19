@@ -178,4 +178,5 @@ networks:
     enable_ipv6: true
     ipam:
       config:
+        - subnet: 172.30.0.0/24
         - subnet: fd00:6d73:6368::/64
