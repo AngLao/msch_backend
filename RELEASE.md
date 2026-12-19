@@ -2,6 +2,74 @@
 
 本仓库为独立后端仓库 `msch_backend`；服务器部署、更新、数据库初始化/重置、备份与恢复、凭据轮换和故障排查以 [SERVER.md](SERVER.md) 为准。拆分前合并仓库时期的历史发布记录已归档，不再随本仓库维护。
 
+## 2026-12-19 宿主入口代理保留真实 IPv4/IPv6 地址并记录地址族
+
+本次发布提交：
+- 代码、测试与文档：`a68b08a`（`feat(network): 使用宿主入口代理保留真实客户端 IPv4/IPv6 地址`）。
+- 发布记录：本次发布记录提交（`docs(release): 记录宿主机入口代理与地址族日志`）。
+
+### 内容与数据影响
+
+- 撤销容器内网 IPv6 方案：当前主机上 Docker IPv6 容器网络存在宿主机到容器的 IPv6 邻居发现问题，导致客户端无法连接且半开连接在管理台长期显示在线。`compose.yaml` 的 `internal` 网络恢复 Docker 默认 IPv4 配置，不要求容器启用 IPv6 或 `ip6tables`；Docker daemon 可使用默认配置。
+- 新增 host-network 的 `edge` 服务（`src/edge.ts`、`src/edge-server.ts`）：以 `network_mode: host` 直接监听宿主机 `[::]:35338` 取得客户端真实 IPv4/IPv6 源地址，在连接前写入 PROXY protocol v1 头并转发到只绑定宿主机回环的 `api` 入口 `127.0.0.1:35339`（Compose `ports: "127.0.0.1:35339:35338"`）。`api` 容器不再发布公网 `35338`。
+- 入口与业务 TCP：`src/realtime/proxy-protocol.ts` 统一格式化/解析 PROXY protocol v1 并校验地址族；`src/ingress.ts` 在首字节分流前解析并剥离 PROXY 头，支持分片头；原始 TCP 把解析出的真实客户端 IP 交给业务 TCP 记录（`RealtimeServer.acceptConnection` 支持客户端 IP 覆盖），TLS 流转发 Caddy 时继续携带原始 PROXY 头，Caddy 再用解析出的地址覆盖 `X-Forwarded-For`；API 仍只在受信内网/回环代理后读取该头。
+- 连接日志新增 `ipVersion` 字段（`4`/`6`，按规范化后的 IP 计算；`/admin/api/connection-logs` 返回同字段），管理台「连接日志」新增「地址族」列显示 IPv4/IPv6，用于区分客户端是经 IPv4 还是 IPv6 连接；原有 IP 列记录完整地址。
+- 数据库结构无变化：`db/schema.sql` 未修改，不需要执行 `db:init`、`db:reset:prod -- --yes` 或停机重建。
+- 前端小程序无需同步发布，业务协议、DTO 与错误码不变；管理台静态资源随 `api`/`admin` 镜像构建，需重建 `api`、`edge`；启用管理台 profile 时还需重建 `admin` 镜像（`admin` 页面新增地址族列）。Caddy 继续使用已包含内置 `proxy_protocol` 的镜像与当前 `Caddyfile`。
+
+### 推送与服务器更新命令（维护者手动执行）
+
+```bash
+# 本地：推送（本次提交不自动推送）
+git push origin main
+
+cd /home/anglao/msch_backend
+git status --short
+git pull --ff-only origin main
+chmod 600 .env
+
+# 1. 恢复 Docker daemon 默认配置（若之前添加了 ipv6/ip6tables 则删除，保留合法 JSON）
+vim /etc/docker/daemon.json
+python3 -m json.tool /etc/docker/daemon.json >/dev/null && echo "JSON OK"
+# 仅在修改了 daemon.json 时重启 Docker：
+# sudo systemctl restart docker
+
+# 2. 重建 api、edge（以及可选的 admin）镜像；确保 Caddy 使用内置 PROXY protocol 版本
+docker compose build api edge
+# 已启用管理台 profile 时：
+# docker compose --profile admin build admin
+
+# 3. 清理旧 IPv6 网络并重建容器（不要使用 -v）
+docker compose --profile admin down --remove-orphans
+docker network rm backend_internal 2>/dev/null || true
+docker compose up -d
+docker compose --profile admin up -d
+
+# 4. 验证入口与真实地址
+docker compose ps
+ss -ltnp | grep -E ':(35338|35339)\b'
+curl -fsS https://anglaoworkshop.xyz:35338/healthz
+docker compose logs --tail=100 api
+docker compose logs --tail=100 caddy
+```
+
+- 更新后应满足：`edge` 容器运行且以 host 网络监听宿主机 `35338`；`api` 只发布 `127.0.0.1:35339->35338/tcp`；公网 `35338` 不再由 `api` 容器发布（否则 `edge` 会端口冲突或流量绕过入口代理）。从外网 IPv4 和 IPv6 分别连接后，管理台「连接日志」应显示客户端真实公网地址及「地址族」为 IPv4/IPv6，而不是 `172.x`/`127.0.0.1`。管理台页签需加载重建后的静态页后才会出现「地址族」列。
+- 安全组/路由器仍需放行 TCP 35338（IPv4/IPv6 按域名记录）；宿主机需有 IPv6 套接字/路由。宿主机与 Docker 的 IPv6 转发配置可保留，但不再用于容器内网。
+- 本次无需数据库初始化/重建，也不需要修改小程序业务协议。
+
+### 验证步骤与本次结果
+
+```bash
+npm run typecheck
+npm run build
+node --check admin/admin.js
+npm test          # 需要独立 PostgreSQL 17 测试库；目标库名必须 _test 结尾
+npm run smoke     # 需要独立测试环境与 WX_MOCK 配置
+```
+
+- 已验证（开发机，使用环境自带 Node `v24.22.3` 执行等价命令）：`tsc --noEmit`、`tsc -p tsconfig.json` 与 `node --check admin/admin.js` 通过；不依赖数据库的 17 个测试文件共 74 项中 71 项通过、3 项 Windows Unix Socket 用例跳过、0 失败，覆盖 PROXY protocol 格式化/分片解析/非法头、`edge` 真实 IPv4/IPv6 转发、入口解析 PROXY 头后的原始 TCP 真实 IP 与 TLS 上游转发、连接日志 `ipVersion`、部署配置与既有单元测试。
+- 未验证（开发机没有 PostgreSQL 17 测试库、Docker 与浏览器自动化）：`npm test` 中依赖数据库的 `test/integration.test.ts`、`npm run smoke`、`docker compose build api edge admin` 实际构建、真实宿主机 host-network `edge` 与 IPv4/IPv6 外部连接、Caddy PROXY protocol 实链路以及管理台「地址族」列的浏览器展示；需在服务器更新后按上述命令确认。
+
 ## 2026-12-19 无真实用户成员或无事件的场次结束时删除 session
 
 本次发布提交：
