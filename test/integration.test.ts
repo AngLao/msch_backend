@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { after, before, beforeEach, test } from 'node:test';
 import type pg from 'pg';
 import { assertTestDatabaseUrl, databaseNameOfUrl } from '../src/db-safety.js';
+import { TAIBAN_USER_ID } from '../src/ids.js';
 import type { LiveStartResult } from '../src/services/live-query.js';
 import type {
   AdminHistoryListResult,
@@ -77,7 +78,7 @@ interface UserInfo {
   _id: string;
   nickname: string;
   avatarUrl: string | null;
-  role: 'user' | 'admin';
+  role: 'user' | 'admin' | 'boss';
 }
 
 interface RpcReply<T = unknown> {
@@ -100,7 +101,7 @@ async function resetDatabase(): Promise<void> {
 
 async function insertUser(
   id: string,
-  role: 'user' | 'admin' = 'user',
+  role: 'user' | 'admin' | 'boss' = 'user',
   nickname = `玩家${id}`,
   createdAt?: string,
 ): Promise<void> {
@@ -159,10 +160,10 @@ async function memberIdOf(
 async function taibanMemberId(gameId: string): Promise<string> {
   const res = await pool.query<{ id: string }>(
     `SELECT id FROM desk.session_members
-     WHERE session_id = $1 AND kind = 'taiban' AND state = 'active'
+     WHERE session_id = $1 AND user_id = $2 AND kind = 'player' AND state = 'active'
      ORDER BY joined_at DESC, id DESC
      LIMIT 1`,
-    [gameId],
+    [gameId, TAIBAN_USER_ID],
   );
   const id = res.rows[0]?.id;
   assert.ok(id, `active taiban member not found in session ${gameId}`);
@@ -692,16 +693,23 @@ test('房间来自 desk.rooms：可新增启用房间开局，停用/不存在/�
   assert.equal(active7.gameId, started.gameId);
   assert.equal(active7.roomNo, 7);
   assert.equal(active7.gameName, '阁楼');
-  assert.equal(active7.memberCount, 1);
+  assert.equal(active7.memberCount, 2);
   assert.equal(active7.eventCount, 0);
   assert.equal(active7.revision, joinedByRoom.revision);
-  assert.deepEqual(active7.members.map((member) => member.kind).sort(), ['player', 'taiban']);
+  assert.deepEqual(
+    active7.members.map((member) => member.userId).sort(),
+    ['u1', TAIBAN_USER_ID].sort(),
+  );
+  assert.deepEqual(active7.members.map((member) => member.kind), ['player', 'player']);
   assert.equal(active7.members.find((member) => member.userId === 'u1')?.score, 0);
 
   const active2 = rooms.rooms.find((room) => room.roomNo === 2)?.active;
   assert.ok(active2);
   assert.equal(active2.gameId, secondRoom.gameId);
-  assert.deepEqual(active2.members.map((member) => member.kind).sort(), ['player', 'taiban']);
+  assert.deepEqual(
+    active2.members.map((member) => member.userId).sort(),
+    ['u2', TAIBAN_USER_ID].sort(),
+  );
 });
 
 test('成员与权限：join 返回 memberId，活动成员复用，普通用户被拒绝，管理员角色每次从数据库读取', async () => {
@@ -769,16 +777,20 @@ test('成员与权限：join 返回 memberId，活动成员复用，普通用户
   assert.deepEqual(snap.events, []);
   assert.equal(snap.isShowRevokeBtn, false);
 
-  const taiban = snap.members.find((member) => member.kind === 'taiban');
+  const taiban = snap.members.find((member) => member.isTaiBan);
   assert.ok(taiban);
   assert.equal(taiban.memberId, taibanM);
-  assert.equal(taiban.userId, null);
-  assert.equal(taiban.isParticipant, false);
+  assert.equal(taiban.kind, 'player');
+  assert.equal(taiban.userId, TAIBAN_USER_ID);
+  assert.equal(taiban.isParticipant, true);
   assert.equal(taiban.isActive, true);
   // 普通用户视角不返回可踢列表；管理员视角才由服务端计算。
   assert.deepEqual(snap.canBeKickOutMemberIds, []);
   const adminSnap = await liveQuery.getSnapshot('admin', started.gameId);
-  assert.deepEqual(adminSnap.canBeKickOutMemberIds, [u1Join.memberId]);
+  assert.deepEqual(
+    [...adminSnap.canBeKickOutMemberIds].sort(),
+    [taibanM, u1Join.memberId].sort(),
+  );
 
   const adminMember = snap.members.find((member) => member.userId === 'admin');
   assert.ok(adminMember);
@@ -863,6 +875,120 @@ test('成员与权限：join 返回 memberId，活动成员复用，普通用户
   assert.equal(afterRevoke.members.find((member) => member.userId === 'admin')?.isMaster, true);
   const admin2AfterRevoke = await liveQuery.getSnapshot('admin2', started.gameId);
   assert.equal(admin2AfterRevoke.canBeKickOutMemberIds.includes(adminJoin.memberId), true);
+});
+
+test('老板角色拥有管理员全部权限并出现在 adminIds/isAdmin', async () => {
+  await setupUsers();
+  await insertUser('boss', 'boss', '老板');
+
+  const started = await liveQuery.startRoom('boss', 1);
+  const bossM = await joinAs('boss', started.gameId);
+  const u1M = await joinAs('u1', started.gameId);
+  const snap = await liveQuery.getSnapshot('boss', started.gameId);
+  assert.equal(snap.viewerRole, 'boss');
+  assert.deepEqual(snap.adminIds, ['boss']);
+  assert.equal(snap.members.find((member) => member.memberId === bossM)?.isAdmin, true);
+  assert.equal(snap.members.find((member) => member.memberId === u1M)?.isAdmin, false);
+
+  const give = await liveScore.giveScore('boss', {
+    gameId: started.gameId,
+    receiverMemberId: u1M,
+    score: 5,
+    opId: 'boss-give',
+  });
+  assert.equal(give.isShowRevokeBtn, true);
+  const refund = await liveScore.refundScore('boss', {
+    gameId: started.gameId,
+    eventId: give.event.eventId,
+    opId: 'boss-refund',
+  });
+  assert.equal(refund.event.kind, 'refund');
+  assert.equal(refund.isShowRevokeBtn, false);
+
+  const ended = await liveEnd.endGame('boss', started.gameId);
+  assert.equal(ended.alreadyEnded, false);
+  assert.ok(ended.completionSeq);
+  const adminList = await adminHistory.adminListHistory('boss', {});
+  assert.equal(adminList.items.some((item) => item.gameId === started.gameId), true);
+  await assert.rejects(
+    adminHistory.adminListHistory('u1', {}),
+    (error: unknown) => assertBizError(error, 201, '仅管理员'),
+  );
+});
+
+test('注销仅打标签、房间内禁止注销、复注册新 ID 且看不到旧历史', async () => {
+  await setupUsers();
+  const userService = await import('../src/services/user.js');
+  await insertUser('u4', 'user', '注销茶友');
+  await pool.query("UPDATE desk.users SET avatar_url = 'http://example.test/old.png' WHERE id = 'u4'");
+
+  const activeRoom = await liveQuery.startRoom('admin', 1);
+  await joinAs('u4', activeRoom.gameId);
+  await assert.rejects(
+    userService.logOff('u4'),
+    (error: unknown) => assertBizError(error, 201, '正在房间内'),
+  );
+  const whileInRoom = await pool.query<{ deleted_at: Date | null }>(
+    'SELECT deleted_at FROM desk.users WHERE id = $1',
+    ['u4'],
+  );
+  assert.equal(whileInRoom.rows[0]?.deleted_at, null);
+  await liveEnd.endGame('admin', activeRoom.gameId);
+
+  const completed = await createCompletedGame(1, ['admin', 'u4', 'u2'], 10);
+  await userService.logOff('u4');
+  const oldRow = await pool.query<{
+    id: string;
+    openid: string;
+    nickname: string;
+    avatar_url: string | null;
+    deleted_at: Date | null;
+  }>(
+    'SELECT id, openid, nickname, avatar_url, deleted_at FROM desk.users WHERE id = $1',
+    ['u4'],
+  );
+  assert.equal(oldRow.rows[0]?.openid, 'mock:u4');
+  assert.equal(oldRow.rows[0]?.nickname, '注销茶友');
+  assert.equal(oldRow.rows[0]?.avatar_url, 'http://example.test/old.png');
+  assert.notEqual(oldRow.rows[0]?.deleted_at, null);
+
+  await assert.rejects(
+    historyService.getHistoryGame('u4', completed.gameId),
+    (error: unknown) => assertBizError(error, 203),
+  );
+  const oldDetail = await historyService.getHistoryGame('admin', completed.gameId);
+  const oldMember = oldDetail.members.find((member) => member.userId === 'u4');
+  assert.ok(oldMember);
+  assert.equal(oldMember.name, '注销茶友');
+
+  await userService.register({ nickname: '重注册茶友', code: 'u4' });
+  const activeRows = await pool.query<{
+    id: string;
+    nickname: string;
+    avatar_url: string | null;
+    role: string;
+  }>(
+    "SELECT id, nickname, avatar_url, role FROM desk.users WHERE openid = 'mock:u4' AND deleted_at IS NULL",
+  );
+  assert.equal(activeRows.rowCount, 1);
+  const newUser = activeRows.rows[0];
+  assert.ok(newUser);
+  assert.notEqual(newUser.id, 'u4');
+  assert.equal(newUser.nickname, '重注册茶友');
+  assert.equal(newUser.avatar_url, null);
+  assert.equal(newUser.role, 'user');
+
+  await assert.rejects(
+    historyService.getHistoryGame(newUser.id, completed.gameId),
+    (error: unknown) => assertBizError(error, 205),
+  );
+  const newSync = await historyService.syncHistory(newUser.id, { cursor: '0' });
+  assert.deepEqual(newSync.events, []);
+
+  const adminDetail = await adminHistory.adminGetHistoryGame('admin', completed.gameId);
+  assert.equal(adminDetail.members.find((member) => member.userId === 'u4')?.name, '注销茶友');
+  const byOldUser = await adminHistory.adminListHistory('admin', { userId: 'u4' });
+  assert.equal(byOldUser.items.some((item) => item.gameId === completed.gameId), true);
 });
 
 test('被踢用户不可重入；离桌重入生成新 memberId，旧行与旧分保留，净分按全成员行求和', async () => {
@@ -953,7 +1079,10 @@ test('被踢用户不可重入；离桌重入生成新 memberId，旧行与旧�
   assert.equal(newRow.isParticipant, true);
   assert.equal(newRow.score, 0);
   assert.equal(newRow.leftAt, null);
-  assert.deepEqual(snapAfterRejoin.canBeKickOutMemberIds, [u1New]);
+  assert.deepEqual(
+    [...snapAfterRejoin.canBeKickOutMemberIds].sort(),
+    [await taibanMemberId(gameId), u1New].sort(),
+  );
 
   // 旧成员行已不在座，不能再作为收分人。
   await assert.rejects(
@@ -994,7 +1123,7 @@ test('被踢用户不可重入；离桌重入生成新 memberId，旧行与旧�
   assert.equal(ended.completionSeq, '1');
   const detail = await historyService.getHistoryGame('u1', gameId);
   assert.deepEqual(historyDomain.validateHistoryDetail(detail), []);
-  assert.equal(detail.participantCount, 4); // admin + u1(old) + u1(new) + u2(kicked)
+  assert.equal(detail.participantCount, 5); // admin + u1(old) + u1(new) + u2(kicked) + 台板
   assert.equal(detail.eventCount, 2);
   assert.equal(detail.members.length, 5); // 含台板
   assert.equal(detail.members.filter((member) => member.userId === 'u1').length, 2);
@@ -1005,29 +1134,30 @@ test('被踢用户不可重入；离桌重入生成新 memberId，旧行与旧�
   );
   assert.equal(feed.rowCount, 1);
   assert.equal(feed.rows[0]?.payload.myFinalScore, 19);
-  assert.equal(feed.rows[0]?.payload.participantCount, 4);
+  assert.equal(feed.rows[0]?.payload.participantCount, 5);
   assert.equal(feed.rows[0]?.payload.eventCount, 2);
 });
 
-test('台板与虚拟成员无固定 userId，旧常量不能操作，台板开关受事件账本约束', async () => {
+test('台板作为普通用户参与，旧常量不能操作，关闭保留成员与流水并允许重新开启', async () => {
   await setupUsers();
   const started = await liveQuery.startRoom('admin', 1);
   const gameId = started.gameId;
   const adminM = await joinAs('admin', gameId);
   const snap = await liveQuery.getSnapshot('admin', gameId);
-  const taiban = snap.members.find((member) => member.kind === 'taiban');
+  const taiban = snap.members.find((member) => member.isTaiBan);
   assert.ok(taiban);
-  assert.equal(taiban.userId, null);
+  assert.equal(taiban.kind, 'player');
+  assert.equal(taiban.userId, TAIBAN_USER_ID);
   assert.equal(taiban.isTaiBan, true);
   assert.equal(taiban.isVirtual, false);
-  assert.equal(taiban.isParticipant, false);
+  assert.equal(taiban.isParticipant, true);
   assert.equal(taiban.isActive, true);
   assert.equal(taiban.isMaster, false);
   assert.equal(taiban.isAdmin, false);
   assert.equal(taiban.memberId, await taibanMemberId(gameId));
   assert.notEqual(taiban.memberId, '888888888888888888888888');
   assert.equal(snap.adminIds.includes('admin'), true);
-  assert.equal(snap.canBeKickOutMemberIds.includes(taiban.memberId), false);
+  assert.equal(snap.canBeKickOutMemberIds.includes(taiban.memberId), true);
   assert.equal(snap.canBeKickOutMemberIds.includes(adminM), false);
 
   const adminMember = snap.members.find((member) => member.userId === 'admin');
@@ -1072,12 +1202,20 @@ test('台板与虚拟成员无固定 userId，旧常量不能操作，台板开�
   assert.equal(scoreOf(give.scores, taiban.memberId), 10);
   assert.equal(scoreOf(give.scores, adminM), -10);
   assert.equal(give.isShowRevokeBtn, true);
-  await assert.rejects(
-    liveManage.closeTaiBan('admin', gameId),
-    (error: unknown) => assertBizError(error, 201, '台板已有分数'),
-  );
 
-  // 退分后不再有未退 give，但“曾有事件”仍使 taiBanHadEvent/关闭限制保持为真。
+  // 关闭台板不再删除成员行，改为 state='left'；已有事件与分数完整保留。
+  const closed = await liveManage.closeTaiBan('admin', gameId);
+  assert.equal(closed.gameId, gameId);
+  const snapAfterClose = await liveQuery.getSnapshot('admin', gameId);
+  assert.equal(snapAfterClose.members.some((member) => member.memberId === taiban.memberId), false);
+  const closedRow = await pool.query<{ state: string; user_id: string | null }>(
+    'SELECT state, user_id FROM desk.session_members WHERE id = $1',
+    [taiban.memberId],
+  );
+  assert.equal(closedRow.rows[0]?.state, 'left');
+  assert.equal(closedRow.rows[0]?.user_id, TAIBAN_USER_ID);
+
+  // 关闭后仍可退分：原事件与退分流水保留，taiBanHadEvent 仍为 true。
   const refund = await liveScore.refundScore('admin', {
     gameId,
     eventId: give.event.eventId,
@@ -1085,28 +1223,20 @@ test('台板与虚拟成员无固定 userId，旧常量不能操作，台板开�
   });
   assert.equal(refund.taiBanHadEvent, true);
   assert.equal(refund.isShowRevokeBtn, false);
-  assert.equal(scoreOf(refund.scores, taiban.memberId), 0);
-  await assert.rejects(
-    liveManage.closeTaiBan('admin', gameId),
-    (error: unknown) => assertBizError(error, 201, '台板已有分数记录'),
-  );
+  assert.equal(scoreOf(refund.scores, taiban.memberId), undefined);
 
-  // 新场次：无事件的台板可以关闭，关闭后可以重新开启；重新开启得到新的 memberId。
-  const second = await liveQuery.startRoom('admin', 2);
-  const closed = await liveManage.closeTaiBan('admin', second.gameId);
-  assert.equal(closed.gameId, second.gameId);
-  const snapWithout = await liveQuery.getSnapshot('admin', second.gameId);
-  assert.equal(snapWithout.members.some((member) => member.kind === 'taiban'), false);
-  const added = await liveManage.addTaiBan('admin', second.gameId);
-  assert.equal(added.gameId, second.gameId);
-  const snapWith = await liveQuery.getSnapshot('admin', second.gameId);
-  const secondTaiban = snapWith.members.find((member) => member.kind === 'taiban');
+  // 重新开启台板得到普通 player 新成员行，旧行与旧流水仍在。
+  const added = await liveManage.addTaiBan('admin', gameId);
+  assert.equal(added.gameId, gameId);
+  const snapWith = await liveQuery.getSnapshot('admin', gameId);
+  const secondTaiban = snapWith.members.find((member) => member.isTaiBan);
   assert.ok(secondTaiban);
-  assert.equal(secondTaiban.userId, null);
+  assert.equal(secondTaiban.kind, 'player');
+  assert.equal(secondTaiban.userId, TAIBAN_USER_ID);
   assert.notEqual(secondTaiban.memberId, taiban.memberId);
   assert.notEqual(secondTaiban.memberId, '888888888888888888888888');
   await assert.rejects(
-    liveManage.addTaiBan('admin', second.gameId),
+    liveManage.addTaiBan('admin', gameId),
     (error: unknown) => assertBizError(error, 201, '台板已开启'),
   );
 });
@@ -1653,12 +1783,17 @@ test('结束对局：冻结 session、写个人 feed 与 outbox，不复制历�
     `SELECT user_id, event_type, session_id, schema_version, payload, dedupe_key, event_seq
      FROM desk.session_feed_events ORDER BY event_seq`,
   );
-  assert.equal(feed.rowCount, 3);
+  assert.equal(feed.rowCount, 4);
   assert.deepEqual(
     feed.rows.map((row) => row.user_id).sort(),
-    ['admin', 'u1', 'u2'],
+    ['admin', 'u1', 'u2', TAIBAN_USER_ID].sort(),
   );
-  const expectedScores: Record<string, number> = { admin: -25, u1: 25, u2: 0 };
+  const expectedScores: Record<string, number> = {
+    admin: -25,
+    u1: 25,
+    u2: 0,
+    [TAIBAN_USER_ID]: 0,
+  };
   for (const row of feed.rows) {
     assert.equal(row.event_type, 'game_completed');
     assert.equal(row.schema_version, 2);
@@ -1671,7 +1806,7 @@ test('结束对局：冻结 session、写个人 feed 与 outbox，不复制历�
       gameName: '大房',
       endedAt: ended.endedAt,
       finalRevision: ended.revision,
-      participantCount: 3,
+      participantCount: 4,
       eventCount: 3,
       myFinalScore: expectedScores[row.user_id],
     });
@@ -1692,10 +1827,10 @@ test('结束对局：冻结 session、写个人 feed 与 outbox，不复制历�
     `SELECT topic, recipient_user_id, session_id, completion_seq, dedupe_key, payload
      FROM desk.outbox_messages ORDER BY id`,
   );
-  assert.equal(outboxRows.rowCount, 3);
+  assert.equal(outboxRows.rowCount, 4);
   assert.deepEqual(
     outboxRows.rows.map((row) => row.recipient_user_id).sort(),
-    ['admin', 'u1', 'u2'],
+    ['admin', 'u1', 'u2', TAIBAN_USER_ID].sort(),
   );
   for (const row of outboxRows.rows) {
     assert.equal(row.topic, 'live.gameEnded');
@@ -1725,7 +1860,7 @@ test('结束对局：冻结 session、写个人 feed 与 outbox，不复制历�
        (SELECT count(*)::text FROM desk.session_members WHERE session_id = $1) AS members`,
     [gameId],
   );
-  assert.deepEqual(counts.rows[0], { feed: '3', outbox: '3', events: '3', members: '4' });
+  assert.deepEqual(counts.rows[0], { feed: '4', outbox: '4', events: '3', members: '4' });
 
   // 数据库唯一约束：重复 outbox / game_completed feed 均被拒绝，且失败插入不泄漏 eventSeq。
   await assert.rejects(
@@ -1760,7 +1895,7 @@ test('结束对局：冻结 session、写个人 feed 与 outbox，不复制历�
   assert.equal(detail.finalRevision, ended.revision);
   assert.equal(detail.completionSeq, ended.completionSeq);
   assert.equal(detail.eventCount, 3);
-  assert.equal(detail.participantCount, 3);
+  assert.equal(detail.participantCount, 4);
   assert.equal(detail.members.find((member) => member.memberId === adminM)?.score, -25);
   assert.equal(detail.members.find((member) => member.memberId === u1M)?.score, 25);
 });
@@ -1981,8 +2116,8 @@ test('并发结束只产生一条 completionSeq 与一组 feed/outbox；结束�
   );
   assert.deepEqual(endCounts.rows[0], {
     endedSessions: '1',
-    feed: '3',
-    outbox: '3',
+    feed: '4',
+    outbox: '4',
     events: '1',
   });
   const feedForFirst = await pool.query<{ payload: Record<string, unknown> }>(
@@ -2021,7 +2156,7 @@ test('并发结束只产生一条 completionSeq 与一组 feed/outbox；结束�
        WHERE session_id = $1 AND event_type = 'game_completed'`,
       [raceGameId],
     );
-    assert.equal(raceFeed.rowCount, 2);
+    assert.equal(raceFeed.rowCount, 3);
     assert.equal(giveResult.value.revision, (BigInt(endedRace.revision) - 1n).toString());
     assert.equal(detail.eventCount, 1);
     assert.equal(detail.members.find((member) => member.userId === 'admin')?.score, -15);
@@ -2039,7 +2174,7 @@ test('并发结束只产生一条 completionSeq 与一组 feed/outbox；结束�
          (SELECT count(*)::text FROM desk.outbox_messages WHERE session_id = $1) AS outbox`,
       [raceGameId],
     );
-    assert.deepEqual(raceCounts.rows[0], { feed: '2', outbox: '2' });
+    assert.deepEqual(raceCounts.rows[0], { feed: '3', outbox: '3' });
   } else {
     assert.equal(endedRace.completionSeq, null);
     assert.equal(giveResult.status, 'rejected');
@@ -2210,10 +2345,10 @@ test('无真实用户成员或无事件的活动 session 结束删除并返回 c
      WHERE session_id = $1 ORDER BY event_seq`,
     [restarted.gameId],
   );
-  assert.equal(feed.rowCount, 2);
+  assert.equal(feed.rowCount, 3);
   assert.deepEqual(
     feed.rows.map((row) => row.user_id).sort(),
-    ['admin', 'u1'],
+    ['admin', 'u1', TAIBAN_USER_ID].sort(),
   );
   for (const row of feed.rows) {
     assert.deepEqual(row.payload, {
@@ -2223,9 +2358,10 @@ test('无真实用户成员或无事件的活动 session 结束删除并返回 c
       gameName: '大房',
       endedAt: kept.endedAt,
       finalRevision: kept.revision,
-      participantCount: 2,
+      participantCount: 3,
       eventCount: 1,
-      myFinalScore: row.user_id === 'admin' ? -10 : 10,
+      myFinalScore:
+        row.user_id === 'admin' ? -10 : row.user_id === 'u1' ? 10 : 0,
     });
   }
   const outboxRows = await pool.query<{ recipient_user_id: string; session_id: string }>(
@@ -2234,6 +2370,7 @@ test('无真实用户成员或无事件的活动 session 结束删除并返回 c
   assert.deepEqual(
     outboxRows.rows.sort((left, right) => left.recipient_user_id.localeCompare(right.recipient_user_id)),
     [
+      { recipient_user_id: TAIBAN_USER_ID, session_id: restarted.gameId },
       { recipient_user_id: 'admin', session_id: restarted.gameId },
       { recipient_user_id: 'u1', session_id: restarted.gameId },
     ],
@@ -2241,7 +2378,7 @@ test('无真实用户成员或无事件的活动 session 结束删除并返回 c
 
   const detail = await historyService.getHistoryGame('admin', restarted.gameId);
   assert.deepEqual(historyDomain.validateHistoryDetail(detail), []);
-  assert.equal(detail.participantCount, 2);
+  assert.equal(detail.participantCount, 3);
   assert.equal(detail.eventCount, 1);
   assert.equal(detail.members.find((member) => member.memberId === adminM)?.score, -10);
   assert.equal(detail.members.find((member) => member.memberId === u1M)?.score, 10);
@@ -2299,7 +2436,7 @@ test('历史详情直接读取 session/member/event：schemaVersion=2、无旧�
   assert.equal(detail.finalRevision, game.revision);
   assert.equal(detail.endedAt, game.endedAt);
   assert.ok(Date.parse(detail.startedAt) <= Date.parse(detail.endedAt));
-  assert.equal(detail.participantCount, 2);
+  assert.equal(detail.participantCount, 3);
   assert.equal(detail.eventCount, 1);
   assert.deepEqual(historyDomain.validateHistoryDetail(detail), []);
 
@@ -2307,7 +2444,7 @@ test('历史详情直接读取 session/member/event：schemaVersion=2、无旧�
   assert.equal(detail.members.length, 3);
   const u1Member = detail.members.find((member) => member.userId === 'u1');
   const u2Member = detail.members.find((member) => member.userId === 'u2');
-  const taiban = detail.members.find((member) => member.kind === 'taiban');
+  const taiban = detail.members.find((member) => member.isTaiBan);
   assert.ok(u1Member && u2Member && taiban);
   assert.equal(u1Member.memberId, await memberIdOf(game.gameId, 'u1'));
   assert.equal(u2Member.memberId, await memberIdOf(game.gameId, 'u2'));
@@ -2317,9 +2454,10 @@ test('历史详情直接读取 session/member/event：schemaVersion=2、无旧�
   assert.equal(u2Member.isParticipant, true);
   assert.equal(u1Member.isActive, true);
   assert.equal(u1Member.isMaster, false); // 桌主 admin 不是参与者成员行
-  assert.equal(taiban.userId, null);
+  assert.equal(taiban.kind, 'player');
+  assert.equal(taiban.userId, TAIBAN_USER_ID);
   assert.equal(taiban.score, 0);
-  assert.equal(taiban.isParticipant, false);
+  assert.equal(taiban.isParticipant, true);
   assert.equal(taiban.isTaiBan, true);
   for (const member of detail.members) {
     for (const legacyKey of ['finalScore', 'totalScore', 'userId', 'recordId']) {
@@ -2472,7 +2610,7 @@ test('隐藏/恢复只写 session_visibility 与个人 feed 事件，不改账�
 test('历史同步：snapshotCursor 固定分页、幂等重放、reset 处理与跨用户隔离', async () => {
   await setupUsers();
   const game = await createCompletedGame(1, ['u1', 'u2'], 10);
-  // 5 次可见性切换（false/true/false/true/false）依次产生 event_seq 3..7；u1 的首个事件是 seq 1。
+  // game_completed 按台板、u1、u2 顺序产生 seq 1..3；5 次可见性切换依次产生 event_seq 4..8。
   for (const visible of [false, true, false, true, false]) {
     await historyService.setHistoryVisibility('u1', game.gameId, visible);
   }
@@ -2481,17 +2619,17 @@ test('历史同步：snapshotCursor 固定分页、幂等重放、reset 处理�
       'SELECT last_event_seq FROM desk.session_stream_state WHERE id = 1',
     )
   ).rows[0]?.last_event_seq;
-  assert.equal(head, '7');
+  assert.equal(head, '8');
 
   const first = await historyService.syncHistory('u1', { cursor: '0', limit: 2 });
   assert.equal(first.schemaVersion, 2);
-  assert.equal(first.snapshotCursor, '7');
-  assert.equal(first.nextCursor, '3');
+  assert.equal(first.snapshotCursor, '8');
+  assert.equal(first.nextCursor, '4');
   assert.equal(first.hasMore, true);
   assert.equal(first.resetRequired, false);
   assert.deepEqual(
     first.events.map((event) => event.eventSeq),
-    ['1', '3'],
+    ['2', '4'],
   );
   const completedEvent = first.events[0];
   assert.ok(completedEvent);
@@ -2516,7 +2654,7 @@ test('历史同步：snapshotCursor 固定分页、幂等重放、reset 处理�
     gameName: '大房',
     endedAt: game.endedAt,
     finalRevision: game.revision,
-    participantCount: 2,
+    participantCount: 3,
     eventCount: 1,
     myFinalScore: -10,
   });
@@ -2527,87 +2665,87 @@ test('历史同步：snapshotCursor 固定分页、幂等重放、reset 处理�
   assert.equal(hiddenEvent.gameId, game.gameId);
   assert.deepEqual(hiddenEvent.payload, { gameId: game.gameId, visible: false });
 
-  // 新事件（seq 8）在固定 snapshotCursor=7 的分页中不可见；同一页参数重放结果完全一致。
+  // 新事件（seq 9）在固定 snapshotCursor=8 的分页中不可见；同一页参数重放结果完全一致。
   const extra = await historyService.setHistoryVisibility('u1', game.gameId, true);
-  assert.equal(extra.eventSeq, '8');
-  const pageParams = { cursor: '3', snapshotCursor: '7', limit: 2 };
+  assert.equal(extra.eventSeq, '9');
+  const pageParams = { cursor: '4', snapshotCursor: '8', limit: 2 };
   const second = await historyService.syncHistory('u1', pageParams);
   const secondReplay = await historyService.syncHistory('u1', pageParams);
   assert.deepEqual(second, secondReplay);
   assert.deepEqual(
     second.events.map((event) => event.eventSeq),
-    ['4', '5'],
+    ['5', '6'],
   );
-  assert.equal(second.nextCursor, '5');
+  assert.equal(second.nextCursor, '6');
   assert.equal(second.hasMore, true);
-  assert.equal(second.snapshotCursor, '7');
+  assert.equal(second.snapshotCursor, '8');
 
   const third = await historyService.syncHistory('u1', {
     cursor: second.nextCursor,
-    snapshotCursor: '7',
+    snapshotCursor: '8',
     limit: 2,
   });
   assert.deepEqual(
     third.events.map((event) => event.eventSeq),
-    ['6', '7'],
+    ['7', '8'],
   );
-  assert.equal(third.nextCursor, '7');
+  assert.equal(third.nextCursor, '8');
   assert.equal(third.hasMore, false);
-  assert.equal(third.snapshotCursor, '7');
-  assert.equal(third.events.some((event) => event.eventSeq === '8'), false);
+  assert.equal(third.snapshotCursor, '8');
+  assert.equal(third.events.some((event) => event.eventSeq === '9'), false);
 
-  // 下一轮同步推进到最新游标 8。
-  const nextRound = await historyService.syncHistory('u1', { cursor: '7' });
-  assert.equal(nextRound.snapshotCursor, '8');
+  // 下一轮同步推进到最新游标 9。
+  const nextRound = await historyService.syncHistory('u1', { cursor: '8' });
+  assert.equal(nextRound.snapshotCursor, '9');
   assert.deepEqual(
     nextRound.events.map((event) => event.eventSeq),
-    ['8'],
+    ['9'],
   );
-  assert.equal(nextRound.nextCursor, '8');
+  assert.equal(nextRound.nextCursor, '9');
   assert.equal(nextRound.hasMore, false);
   assert.equal(nextRound.events[0]?.eventType, 'history_restored');
 
-  const noEvents = await historyService.syncHistory('u1', { cursor: '8' });
+  const noEvents = await historyService.syncHistory('u1', { cursor: '9' });
   assert.deepEqual(noEvents.events, []);
-  assert.equal(noEvents.snapshotCursor, '8');
-  assert.equal(noEvents.nextCursor, '8');
+  assert.equal(noEvents.snapshotCursor, '9');
+  assert.equal(noEvents.nextCursor, '9');
   assert.equal(noEvents.hasMore, false);
 
   // 跨用户隔离：u2 的隐藏事件推进全局游标，但不会出现在 u1 的事件列表里。
   const u2Hidden = await historyService.setHistoryVisibility('u2', game.gameId, false);
-  assert.equal(u2Hidden.eventSeq, '9');
-  const onlyOtherUser = await historyService.syncHistory('u1', { cursor: '8' });
-  assert.equal(onlyOtherUser.snapshotCursor, '9');
+  assert.equal(u2Hidden.eventSeq, '10');
+  const onlyOtherUser = await historyService.syncHistory('u1', { cursor: '9' });
+  assert.equal(onlyOtherUser.snapshotCursor, '10');
   assert.deepEqual(onlyOtherUser.events, []);
-  assert.equal(onlyOtherUser.nextCursor, '9');
+  assert.equal(onlyOtherUser.nextCursor, '10');
   assert.equal(onlyOtherUser.hasMore, false);
 
   const forU2 = await historyService.syncHistory('u2', { cursor: '0' });
-  assert.equal(forU2.snapshotCursor, '9');
+  assert.equal(forU2.snapshotCursor, '10');
   assert.deepEqual(
     forU2.events.map((event) => event.eventSeq),
-    ['2', '9'],
+    ['3', '10'],
   );
   assert.equal(forU2.events[0]?.eventType, 'game_completed');
   assert.equal(forU2.events[0]?.payload.myFinalScore, 10);
   assert.equal(forU2.events[1]?.eventType, 'history_hidden');
-  assert.equal(forU2.nextCursor, '9');
+  assert.equal(forU2.nextCursor, '10');
 
   // resetRequired：游标/快照超过 head，或 snapshotCursor 小于 cursor。
-  const ahead = await historyService.syncHistory('u1', { cursor: '10' });
+  const ahead = await historyService.syncHistory('u1', { cursor: '11' });
   assert.equal(ahead.resetRequired, true);
-  assert.equal(ahead.snapshotCursor, '9');
+  assert.equal(ahead.snapshotCursor, '10');
   assert.equal(ahead.nextCursor, '0');
   assert.deepEqual(ahead.events, []);
   assert.equal(ahead.hasMore, false);
   const snapshotAhead = await historyService.syncHistory('u1', {
     cursor: '0',
-    snapshotCursor: '10',
+    snapshotCursor: '11',
   });
   assert.equal(snapshotAhead.resetRequired, true);
   const snapshotBeforeCursor = await historyService.syncHistory('u1', {
-    cursor: '8',
-    snapshotCursor: '7',
+    cursor: '9',
+    snapshotCursor: '8',
   });
   assert.equal(snapshotBeforeCursor.resetRequired, true);
 
@@ -2739,7 +2877,7 @@ test('管理历史列表：字段完整、userId 筛选按参与者成员行求�
   assert.equal(adminDetail.completionSeq, game1.completionSeq);
   assert.equal(adminDetail.finalRevision, game1.revision);
   assert.equal(adminDetail.endedAt, game1.endedAt);
-  assert.equal(adminDetail.participantCount, 4);
+  assert.equal(adminDetail.participantCount, 5);
   assert.equal(adminDetail.eventCount, 3);
   assert.equal(adminDetail.members.length, 5);
   const participantDetail = await historyService.getHistoryGame('u1', game1.gameId);
@@ -2788,7 +2926,7 @@ test('管理历史列表：字段完整、userId 筛选按参与者成员行求�
   assert.equal(item1.startedAt.length > 0, true);
   assert.equal(item1.endedAt, game1.endedAt);
   assert.equal(item1.finalRevision, game1.revision);
-  assert.equal(item1.participantCount, 4);
+  assert.equal(item1.participantCount, 5);
   assert.equal(item1.eventCount, 3);
   assert.equal(item1.members.length, 5);
   const u1Rows = item1.members.filter((member) => member.userId === 'u1');
@@ -2803,10 +2941,11 @@ test('管理历史列表：字段完整、userId 筛选按参与者成员行求�
   assert.equal(item1.members.find((member) => member.userId === 'admin')?.score, -50);
   assert.equal(item1.members.find((member) => member.userId === 'admin')?.isAdmin, true);
   assert.equal(item1.members.find((member) => member.userId === 'admin')?.isMaster, true);
-  assert.equal(item1.members.filter((member) => member.isParticipant).length, 4);
-  const taibanRow = item1.members.find((member) => member.kind === 'taiban');
-  assert.equal(taibanRow?.userId, null);
-  assert.equal(taibanRow?.isParticipant, false);
+  assert.equal(item1.members.filter((member) => member.isParticipant).length, 5);
+  const taibanRow = item1.members.find((member) => member.isTaiBan);
+  assert.equal(taibanRow?.kind, 'player');
+  assert.equal(taibanRow?.userId, TAIBAN_USER_ID);
+  assert.equal(taibanRow?.isParticipant, true);
 
   const item2 = all.items[0];
   assert.ok(item2);
@@ -2816,7 +2955,7 @@ test('管理历史列表：字段完整、userId 筛选按参与者成员行求�
   assert.equal(item2.gameName, '小房');
   assert.equal(item2.endedAt, game2.endedAt);
   assert.equal(item2.finalRevision, game2.revision);
-  assert.equal(item2.participantCount, 3);
+  assert.equal(item2.participantCount, 4);
   assert.equal(item2.eventCount, 1);
   assert.equal(item2.members.length, 4);
   const kicked = item2.members.find((member) => member.userId === 'u3');
@@ -2996,7 +3135,7 @@ test('管理历史用户目录：totalNum 按 DISTINCT 场次、totalScore 累�
   assert.equal(users.hasMore, false);
   assert.deepEqual(
     users.items.map((user) => user.id),
-    ['outsider', 'u3', 'u2', 'u1', 'admin'],
+    ['outsider', 'u3', 'u2', 'u1', 'admin', TAIBAN_USER_ID],
   );
   const byId = new Map(users.items.map((user) => [user.id, user]));
 
@@ -3034,7 +3173,15 @@ test('管理历史用户目录：totalNum 按 DISTINCT 场次、totalScore 累�
   assert.equal(outsider.totalScore, 0);
   assert.equal(outsider.lastPlayedAt, null);
 
-  // 游标分页（created_at 为显式整毫秒值，保证确定性）：limit=2 分为 2/2/1 三页。
+  const taibanUser = byId.get(TAIBAN_USER_ID);
+  assert.ok(taibanUser);
+  assert.equal(taibanUser.nickname, '台板');
+  assert.equal(taibanUser.role, 'user');
+  assert.equal(taibanUser.totalNum, 2);
+  assert.equal(taibanUser.totalScore, 0);
+  assert.equal(taibanUser.lastPlayedAt, game2.endedAt);
+
+  // 游标分页（created_at 为显式整毫秒值，保证确定性）：6 个用户 limit=2 分为三页。
   const collected: string[] = [];
   let cursor: { beforeCreateTime?: string; beforeUserId?: string } = {};
   let pages = 0;
@@ -3052,7 +3199,7 @@ test('管理历史用户目录：totalNum 按 DISTINCT 场次、totalScore 累�
     };
     assert.ok(pages < 10, 'user directory pagination did not terminate');
   }
-  assert.deepEqual(collected, ['outsider', 'u3', 'u2', 'u1', 'admin']);
+  assert.deepEqual(collected, ['outsider', 'u3', 'u2', 'u1', 'admin', TAIBAN_USER_ID]);
   assert.equal(pages, 3);
 
   // 同一毫秒内的微秒级 created_at 不能因 JS Date 只保留毫秒而跳过行：
@@ -3131,6 +3278,7 @@ test('语音缓存：新成员表权限下生成、改名重建、空昵称清�
 
   // 后台任务不会因为测试未生成而排队；先为所有在座 player 生成。
   await voiceService.generateUserVoice('admin');
+  await voiceService.generateUserVoice(TAIBAN_USER_ID);
   const gameId = await startAndJoin(1, ['admin', 'u1', 'u2']);
   const u2M = await memberIdOf(gameId, 'u2');
   await liveManage.setOnlookers('admin', gameId, [u2M], []);
@@ -3140,7 +3288,7 @@ test('语音缓存：新成员表权限下生成、改名重建、空昵称清�
   assert.equal(voices.voiceVersion, 'edge-test');
   assert.deepEqual(
     voices.members.map((member) => member.userId).sort(),
-    ['admin', 'u1'],
+    ['admin', 'u1', TAIBAN_USER_ID].sort(),
   );
   for (const member of voices.members) {
     assert.deepEqual(Object.keys(member).sort(), ['available', 'nameHash', 'userId']);
@@ -3332,7 +3480,7 @@ test('TCP v5 RPC 与实时推送：鉴权、开桌加入、给分退分推送、
     const roomOne = roomsRes.data.rooms.find((room) => room.roomNo === 1);
     assert.ok(roomOne?.active);
     assert.equal(roomOne.active.gameId, gameId);
-    assert.equal(roomOne.active.memberCount, 3);
+    assert.equal(roomOne.active.memberCount, 4);
     assert.equal(roomOne.active.eventCount, 0);
     assert.equal(roomOne.active.revision, '4');
     assert.deepEqual(
@@ -3463,7 +3611,7 @@ test('TCP v5 RPC 与实时推送：鉴权、开桌加入、给分退分推送、
     const afterEndRooms = await rpc<LiveMyRoomsResult>(ws, '/live/getMyRooms', {});
     assert.equal(afterEndRooms.code, 200);
     assert.deepEqual(afterEndRooms.data.rooms, []);
-    assert.equal(await outbox.processOutboxOnce(), 3);
+    assert.equal(await outbox.processOutboxOnce(), 4);
     const endedFrame = await ws.next(
       (frame) => frame.type === 'live.gameEnded' && frame.gameId === gameId,
     );
@@ -3478,7 +3626,7 @@ test('TCP v5 RPC 与实时推送：鉴权、开桌加入、给分退分推送、
     assert.equal(syncRes.data.schemaVersion, 2);
     assert.equal(syncRes.data.resetRequired, false);
     assert.equal(syncRes.data.hasMore, false);
-    assert.equal(syncRes.data.snapshotCursor, '3');
+    assert.equal(syncRes.data.snapshotCursor, '4');
     const completedEvent = syncRes.data.events.find((event) => event.eventType === 'game_completed');
     assert.ok(completedEvent);
     assert.equal(completedEvent.schemaVersion, 2);
@@ -3490,7 +3638,7 @@ test('TCP v5 RPC 与实时推送：鉴权、开桌加入、给分退分推送、
       gameName: '大房',
       endedAt: endRes.data.endedAt,
       finalRevision: '8',
-      participantCount: 3,
+      participantCount: 4,
       eventCount: 3,
       myFinalScore: 7,
     });
@@ -3501,7 +3649,7 @@ test('TCP v5 RPC 与实时推送：鉴权、开桌加入、给分退分推送、
     assert.equal(detailRes.data.schemaVersion, 2);
     assert.equal(detailRes.data.gameId, gameId);
     assert.equal(detailRes.data.finalRevision, '8');
-    assert.equal(detailRes.data.participantCount, 3);
+    assert.equal(detailRes.data.participantCount, 4);
     assert.equal(detailRes.data.eventCount, 3);
     assert.equal('contentHash' in detailRes.data, false);
     assert.equal('recordCount' in detailRes.data, false);
@@ -3524,7 +3672,7 @@ test('TCP v5 RPC 与实时推送：鉴权、开桌加入、给分退分推送、
     const adminItem = adminList.data.items[0];
     assert.ok(adminItem);
     assert.equal(adminItem.gameId, gameId);
-    assert.equal(adminItem.participantCount, 3);
+    assert.equal(adminItem.participantCount, 4);
     assert.equal(adminItem.eventCount, 3);
     assert.equal(adminItem.members.length, 4);
     assert.equal(adminItem.userScore, null);
@@ -3795,7 +3943,7 @@ test('Outbox：失败退避、租约恢复与最终失败保持至少一次投�
   const firstFail = await outbox.processOutboxOnce(10, () => {
     throw new Error('network down');
   });
-  assert.equal(firstFail, 2);
+  assert.equal(firstFail, 3);
   const failedRows = await pool.query<{
     attempts: number;
     delivered_at: Date | null;
@@ -3807,7 +3955,7 @@ test('Outbox：失败退避、租约恢复与最终失败保持至少一次投�
     `SELECT attempts, delivered_at, failed_at, locked_until, last_error, available_at
      FROM desk.outbox_messages ORDER BY id`,
   );
-  assert.equal(failedRows.rowCount, 2);
+  assert.equal(failedRows.rowCount, 3);
   for (const row of failedRows.rows) {
     assert.equal(row.attempts, 1);
     assert.equal(row.delivered_at, null);
@@ -3821,8 +3969,8 @@ test('Outbox：失败退避、租约恢复与最终失败保持至少一次投�
   const deliveredCount = await outbox.processOutboxOnce(10, (message) => {
     deliveredIds.push(message.id);
   });
-  assert.equal(deliveredCount, 2);
-  assert.equal(deliveredIds.length, 2);
+  assert.equal(deliveredCount, 3);
+  assert.equal(deliveredIds.length, 3);
   const deliveredRows = await pool.query<{ attempts: number; delivered_at: Date | null }>(
     'SELECT attempts, delivered_at FROM desk.outbox_messages ORDER BY id',
   );

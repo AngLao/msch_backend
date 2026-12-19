@@ -2,7 +2,7 @@ import { mkdir, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { signToken } from '../auth.js';
 import { config } from '../config.js';
-import { pool } from '../db.js';
+import { pool, withTransaction } from '../db.js';
 import {
   detectImageType,
   MAX_AVATAR_BYTES,
@@ -46,6 +46,16 @@ function avatarFileName(url: string | null): string | null {
 async function removeAvatarFile(url: string | null): Promise<void> {
   const name = avatarFileName(url);
   if (!name) return;
+  try {
+    const refs = await pool.query(
+      'SELECT 1 FROM desk.session_members WHERE avatar_url = $1 LIMIT 1',
+      [url],
+    );
+    if ((refs.rowCount ?? 0) > 0) return;
+  } catch {
+    // 无法确认历史引用时保守保留文件，避免历史头像变成死链
+    return;
+  }
   try {
     await unlink(join(config.staticDir, 'avatars', name));
   } catch {
@@ -105,16 +115,32 @@ export async function updateUserInfo(
   input: { nickname: string },
 ): Promise<Record<string, never>> {
   const nickname = requireNickname(input.nickname);
-  const current = await requireUser(pool, userId);
-  const res = await pool.query(
-    `UPDATE desk.users
-     SET nickname = $2,
-         updated_at = now()
-     WHERE id = $1 AND deleted_at IS NULL`,
-    [userId, nickname],
-  );
-  if (res.rowCount === 0) throw new BizError(CODE_UNREGISTERED, '请先完成注册');
-  if (current.nickname !== nickname) scheduleUserVoice(userId);
+  const changed = await withTransaction(async (client) => {
+    const current = await requireUser(client, userId);
+    const res = await client.query(
+      `UPDATE desk.users
+       SET nickname = $2,
+           updated_at = now()
+       WHERE id = $1 AND deleted_at IS NULL`,
+      [userId, nickname],
+    );
+    if (res.rowCount === 0) throw new BizError(CODE_UNREGISTERED, '请先完成注册');
+    if (current.nickname !== nickname) {
+      await client.query(
+        `UPDATE desk.session_members m
+         SET name = $2
+         FROM desk.sessions s
+         WHERE m.session_id = s.id
+           AND m.user_id = $1
+           AND m.state = 'active'
+           AND s.status = 1`,
+        [userId, nickname],
+      );
+      return true;
+    }
+    return false;
+  });
+  if (changed) scheduleUserVoice(userId);
   return {};
 }
 
@@ -136,10 +162,23 @@ export async function uploadAvatar(userId: string, data: string): Promise<{ url:
   await writeFile(join(dir, fileName), buffer, { flag: 'wx' });
   const url = `${config.publicBaseUrl}/static/avatars/${fileName}`;
   try {
-    await pool.query(
-      'UPDATE desk.users SET avatar_url = $2, updated_at = now() WHERE id = $1',
-      [userId, url],
-    );
+    await withTransaction(async (client) => {
+      const res = await client.query(
+        'UPDATE desk.users SET avatar_url = $2, updated_at = now() WHERE id = $1 AND deleted_at IS NULL',
+        [userId, url],
+      );
+      if (res.rowCount === 0) throw new BizError(CODE_UNREGISTERED, '请先完成注册');
+      await client.query(
+        `UPDATE desk.session_members m
+         SET avatar_url = $2
+         FROM desk.sessions s
+         WHERE m.session_id = s.id
+           AND m.user_id = $1
+           AND m.state = 'active'
+           AND s.status = 1`,
+        [userId, url],
+      );
+    });
   } catch (error) {
     try {
       await unlink(join(dir, fileName));
@@ -153,17 +192,40 @@ export async function uploadAvatar(userId: string, data: string): Promise<{ url:
 }
 
 export async function logOff(userId: string): Promise<Record<string, never>> {
-  const user = await requireUser(pool, userId);
-  await pool.query(
-    `UPDATE desk.users
-     SET deleted_at = now(),
-         openid = $2,
-         nickname = '已注销用户',
-         avatar_url = null,
-         updated_at = now()
-     WHERE id = $1 AND deleted_at IS NULL`,
-    [userId, `deleted:${userId}`],
-  );
-  await removeAvatarFile(user.avatar_url);
+  await withTransaction(async (client) => {
+    const locked = await client.query<{ id: string }>(
+      'SELECT id FROM desk.users WHERE id = $1 AND deleted_at IS NULL FOR UPDATE',
+      [userId],
+    );
+    if (!locked.rows[0]) throw new BizError(CODE_UNREGISTERED, '请先完成注册');
+    const activeInRoom = await client.query(
+      `SELECT 1
+       FROM desk.session_members m
+       JOIN desk.sessions s ON s.id = m.session_id
+       WHERE m.user_id = $1
+         AND m.kind IN ('player', 'onlooker')
+         AND m.state = 'active'
+         AND s.status = 1
+       LIMIT 1`,
+      [userId],
+    );
+    if ((activeInRoom.rowCount ?? 0) > 0) {
+      throw new BizError(CODE_BUSINESS, '正在房间内，请先离开当前房间后再注销');
+    }
+    const activeMaster = await client.query(
+      'SELECT 1 FROM desk.sessions WHERE master_id = $1 AND status = 1 LIMIT 1',
+      [userId],
+    );
+    if ((activeMaster.rowCount ?? 0) > 0) {
+      throw new BizError(CODE_BUSINESS, '正在房间内，请先结束当前场次或转移桌主后再注销');
+    }
+    await client.query(
+      `UPDATE desk.users
+       SET deleted_at = now(),
+           updated_at = now()
+       WHERE id = $1 AND deleted_at IS NULL`,
+      [userId],
+    );
+  });
   return {};
 }

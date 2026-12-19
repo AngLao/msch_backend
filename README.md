@@ -25,7 +25,7 @@ msch_backend 仓库根
 ├─ scripts/
 │  ├─ db.ts                         # 单基线数据库初始化/重置/校验（init/reset/check）
 │  ├─ backup-db.sh                  # backup 容器每 12 小时自动备份数据库并保留最近 3 份
-│  ├─ admin.ts                      # 管理命令行：用户列表与按 openid 授权/撤销
+│  ├─ admin.ts                      # 管理命令行：用户列表与按 openid 授权/撤销管理员/老板
 │  ├─ admin-password.ts             # 管理台密码哈希生成（隐藏输入/标准输入）
 │  └─ smoke.ts                      # TCP v5 RPC 冒烟，可选管理台冒烟
 ├─ admin/                           # 管理台静态页面（无构建步骤、无外部 CDN）
@@ -36,12 +36,12 @@ msch_backend 仓库根
 - `desk.schema_meta` 单行记录 `version`（当前基线 `1`）、`checksum`（`db/schema.sql` 的 SHA-256）与 `applied_at`；`db:init`/`db:reset` 写入，`db:check` 同时比较版本与校验和。不要手工修改 `schema_meta` 绕过校验。
 - `desk.rooms`：`room_no, label, enabled, created_at`，基线初始化 `1` 大房、`2` 小房、`3` 四楼。业务按 `desk.rooms` 查询与校验（`enabled=true` 且按 `room_no` 排序），不再把 1–3 写死在业务分支；`/live/getInviteCode` 的 scene 仍为房间编号 `roomNo`。
 - `desk.sessions`：`id, room_no, status(1 进行中/2 已结束), name, master_id, revision, completion_seq, started_at, ended_at`。部分唯一索引保证同一房间同时只有一个进行中 session；结束的 session 即历史，`ended_at`/`completion_seq` 仅结束事务写入，不再复制历史快照。
-- `desk.session_members`：`id, session_id, user_id(nullable), kind(player/onlooker/taiban/virtual), state(active/left/kicked), name, avatar_url, color, joined_at, left_at`。`id` 即对外 `memberId`，是成员唯一标识；`player/onlooker` 必须关联真实用户，`taiban/virtual` 的 `user_id` 为 `NULL`。部分唯一索引保证每 session 每用户最多一个 `active` 行、最多一个 `active` 台板。同一用户离桌后重入会新建成员行，旧行保留 `state='left'` 与旧分数。
+- `desk.session_members`：`id, session_id, user_id(nullable), kind(player/onlooker/virtual), state(active/left/kicked), name, avatar_url, color, joined_at, left_at`。`id` 即对外 `memberId`，是成员唯一标识；`player/onlooker` 必须关联 `users` 行，`virtual` 的 `user_id` 为 `NULL`。`name/avatar_url/color` 是成员展示快照，历史展示不依赖当前 `users` 资料。部分唯一索引保证每 session 每用户最多一个 `active` 行。台板是预置的普通 `user` 账号（固定 ID `000000000000000000000001`，昵称「台板」），其成员行为普通 `player`，不再有 `kind='taiban'`；`isTaiBan` 与 `taiBanHadEvent` 由台板用户 ID 派生。同一用户离桌后重入会新建成员行，旧行保留 `state='left'` 与旧分数。
 - `desk.score_events`：`id bigint identity, session_id, kind(give/refund), from_member_id, to_member_id, amount, refund_of, actor_user_id, op_id, created_at`。只追加、不更新、不删除；分数由事件账本求和得到，不再存储 `total_score`、`sbs/sas/rbs/ras`、`is_refunded`；`(session_id, actor_user_id, op_id)` 唯一，`refund_of` 唯一；退分是反向事件，原 give 事件保持不变。
 - 不可变约束（`db/schema.sql` 触发器/外键）：`score_events` 拒绝 `UPDATE/DELETE/TRUNCATE`，只能追加到进行中 session，退分必须反向引用同 session 的原 give 事件；已结束 session 拒绝 `UPDATE/DELETE/TRUNCATE`，其成员拒绝插入/更新/删除，事件拒绝插入；`session_feed_events` 拒绝 `UPDATE/DELETE/TRUNCATE`；`session_visibility` 与 `session_stream_state` 可更新。没有真实用户成员（`player/onlooker` 行）或没有事件的活动 session 结束时会被删除，返回 `completionSeq: null`；只有同时存在真实用户成员与至少一条事件时才保留为历史。
 - `desk.session_feed_events`：历史同步个人事件（`event_seq, user_id, event_type, session_id, schema_version, payload, dedupe_key, created_at`），`event_seq` 由 `desk.session_stream_state` 单行锁触发器串行分配；`game_completed` 每个参与者用户一条（payload 含聚合后的 `myFinalScore`），隐藏/恢复为 `history_hidden`/`history_restored`。`desk.session_visibility` 保存按用户的隐藏/恢复状态；`desk.session_stream_state` 保存 `last_completion_seq/last_event_seq`。
 - `desk.outbox_messages`：列 `session_id` 取代旧 `game_id`；结束事务为每个参与者用户写入 `live.gameEnded` 消息。Outbox Worker 在 API 进程内以租约、退避、`FOR UPDATE SKIP LOCKED` 投递，不等待客户端 ACK。
-- 其余表：`users`（含 `openid` 唯一、`role`、软删除 `deleted_at`；删除 `province/city/is_disable_recover`）、`user_voice_clips`（昵称语音缓存元数据）、`admin_audit_log`（管理台修改审计，不记录字段值）、`schema_meta`（基线版本与校验和）。用户注销为软删除，不删除 `users` 行，保留 session/历史/事件对 `user_id` 的引用。
+- 其余表：`users`（`role` 为 `user/admin/boss`；`openid` 通过部分唯一索引 `uq_users_active_openid` 仅在 `deleted_at IS NULL` 时唯一；`deleted_at` 为注销标记；删除 `province/city/is_disable_recover`）、`user_voice_clips`（昵称语音缓存元数据）、`admin_audit_log`（管理台修改审计，不记录字段值）、`schema_meta`（基线版本与校验和）。台板普通用户随基线初始化写入。用户注销只写 `deleted_at`，不删除 `users` 行或历史、成员、流水、头像，昵称头像与 `openid` 保持；正在房间内（有进行中场次活动成员行）或担任进行中场次桌主的用户不能注销。注销后同一 `openid` 重新注册会插入新的 `users.id`（`role='user'`、昵称取本次输入、头像为 `NULL` 需重新上传），旧注销行继续保留供历史引用，新账号因 `userId` 不同看不到旧账号的成员行、分数、历史同步与管理筛选记录。
 
 ## 运行与质量门禁
 
@@ -113,7 +113,7 @@ npm run smoke
 用户对象（`/user/getUserInfo` 等返回）：
 
 ```ts
-{ _id: string; nickname: string; avatarUrl: string | null; role: 'user' | 'admin' }
+{ _id: string; nickname: string; avatarUrl: string | null; role: 'user' | 'admin' | 'boss' }
 ```
 
 `MemberDto`（Live 快照、历史详情、管理历史列表统一使用）：
@@ -121,20 +121,20 @@ npm run smoke
 ```ts
 {
   memberId: string;                 // 成员行唯一标识；给分/退分/踢人/旁观切换一律使用它
-  userId: string | null;            // 关联账号；taiban/virtual 为 null
+  userId: string | null;            // 关联账号；virtual 为 null，台板成员为台板普通用户 id
   name: string;
   avatarUrl: string | null;
   color: string | null;
-  kind: 'player' | 'onlooker' | 'taiban' | 'virtual';
+  kind: 'player' | 'onlooker' | 'virtual';
   state: 'active' | 'left' | 'kicked';
   score: number;                    // 该成员行由事件账本求和得到的总分
   isMaster: boolean;
   isAdmin: boolean;
   isOnlooker: boolean;
   isVirtual: boolean;
-  isTaiBan: boolean;
+  isTaiBan: boolean;                // userId 等于台板普通用户 id
   isActive: boolean;
-  isParticipant: boolean;           // 真实用户成员行（player/onlooker 且 userId 非空）
+  isParticipant: boolean;           // 真实用户成员行（player/onlooker 且 userId 非空，台板计入）
   joinedAt: string;
   leftAt: string | null;
 }
@@ -168,22 +168,23 @@ npm run smoke
   revision: string;
   createTime: string;
   endTime: string | null;
-  viewerRole: 'user' | 'admin';
+  viewerRole: 'user' | 'admin' | 'boss';
   isActiveMember: boolean;
   members: MemberDto[];             // 进行中仅活动成员；已结束含全部历史成员行（含 left/kicked 与重入旧行）
-  adminIds: string[];               // 在座真实管理员的用户 id
+  adminIds: string[];               // 在座真实管理员/老板的用户 id
   canBeKickOutMemberIds: string[];  // 查看者为管理员时可踢的成员 memberId
   events: ScoreEventDto[];          // 按 eventId 升序
   eventCount: number;               // score_events 总行数（give + refund）
-  taiBanHadEvent: boolean;          // 任一事件涉及 taiban 成员
-  isShowRevokeBtn: boolean;         // 查看者为管理员、session 进行中且存在尚未 refund 的 give 事件
+  taiBanHadEvent: boolean;          // 任一事件涉及台板普通用户的成员行
+  isShowRevokeBtn: boolean;         // 查看者为管理员/老板、session 进行中且存在尚未 refund 的 give 事件
 }
 ```
 
 ### User
 
 - `/user/login`（公开，`{code}` → `{jwttoken, memberId}`）、`/user/register`（公开，只接收 `{nickname, code}`）。`/user/closeRecover` 已删除。登录响应的 `memberId` 是历史字段名，值等于用户 `_id`（账号 id），不是场次成员 `MemberDto.memberId`；场次成员身份以 `/live/join` 返回或快照/历史中的 `memberId` 为准。
-- `/user/getUserInfo` 返回用户对象 `{_id, nickname, avatarUrl, role}`；`/user/updateUserInfo` 只接收 `{nickname}`，不再更新头像 URL、省份或城市；`/user/uploadAvatar`（`req.data.data` 为 base64，可带 data URL 前缀；服务端单帧上限 12 MiB）是唯一头像更新入口，返回 `{url}` 并清理旧头像。`/user/logOff` 成功响应送达后服务端关闭该用户全部已认证持久连接，WebSocket 与 TCP 均关闭；客户端清空连接认证状态并继续维护未认证连接或 HTTP 通道。
+- `/user/getUserInfo` 返回用户对象 `{_id, nickname, avatarUrl, role}`，`role` 为 `user/admin/boss`；`/user/updateUserInfo` 只接收 `{nickname}`，不再更新头像 URL、省份或城市；`/user/uploadAvatar`（`req.data.data` 为 base64，可带 data URL 前缀；服务端单帧上限 12 MiB）是唯一头像更新入口，返回 `{url}`；更新昵称/头像会同步更新该用户进行中场次的活动成员快照，旧头像文件仅在没有任何 `session_members.avatar_url` 引用时清理。`/user/logOff` 仅写 `deleted_at` 注销标记，不删除用户行、资料、历史或头像；正在房间内或为进行中场次桌主时返回业务失败；成功响应送达后服务端关闭该用户全部已认证持久连接，WebSocket 与 TCP 均关闭。
+- 注销后重新注册：`/user/register` 只按 `openid` 查找未注销用户；已注销旧行保留，因此同一微信再次注册会生成新的 `users.id`（`role='user'`、头像 `NULL`）并重新设置昵称，需要重新上传头像；旧账号历史与流水保留，管理员/老板仍可按旧 `userId` 筛选查看。
 - 昵称由服务端清洗/校验（去首尾空白、非空、最多 15 个字）；注册后异步触发昵称语音缓存生成，改名后按需重建。
 
 ### Live
@@ -192,8 +193,8 @@ npm run smoke
 
 - `/live/getSnapshot`：请求 `{gameId}`；在 `REPEATABLE READ READ ONLY` 单事务内读取 session、成员、事件与角色。普通用户进行中仅可读取自己为活动成员的场次，已结束场次可读取自己参与过（含 `left/kicked` 历史行）的场次；管理员可读取任意场次。无权限/不存在返回 `205`。
 - `/live/getMyRooms`：请求 `{}`，返回 `{rooms: LiveSnapshot[]}`；仅包含当前用户已加入（`session_members.user_id=当前用户`、`state='active'`、`kind IN ('player','onlooker')`）的 `status: 1` 场次，含在座与旁观成员，排除被踢/已离桌/已结束，按 `roomNo` 升序；全部快照在同一 `REPEATABLE READ READ ONLY` 事务内构建。
-- `/live/getRooms`（管理员）：返回 `{rooms: [{roomNo, label, active: LiveRoomSummary | null}]}`，房间来自 `desk.rooms WHERE enabled` 按 `room_no` 升序。`active` 为 `{gameId, roomNo, gameName, createTime, memberCount, eventCount, revision, members}`：`memberCount` 为活动真实成员（`player/onlooker`）数，`members` 为活动非旁观成员 `MemberDto[]`（含台板/虚拟），`eventCount` 为事件总数。
-- `/live/startRoom`（管理员）：请求 `{roomNo}`；房间必须存在于 `desk.rooms` 且 `enabled=true`；同一房间进行中时返回业务失败。成功后生成新 session，名称取房间 `label`，并创建默认活动台板成员（`kind='taiban'`），返回 `{roomNo, gameId, revision}`（`revision` 为 `'1'`）。
+- `/live/getRooms`（管理员/老板）：返回 `{rooms: [{roomNo, label, active: LiveRoomSummary | null}]}`，房间来自 `desk.rooms WHERE enabled` 按 `room_no` 升序。`active` 为 `{gameId, roomNo, gameName, createTime, memberCount, eventCount, revision, members}`：`memberCount` 为活动真实成员（`player/onlooker`）数，`members` 为活动非旁观成员 `MemberDto[]`（含台板普通用户/虚拟），`eventCount` 为事件总数。
+- `/live/startRoom`（管理员/老板）：请求 `{roomNo}`；房间必须存在于 `desk.rooms` 且 `enabled=true`；同一房间进行中时返回业务失败。成功后生成新 session，名称取房间 `label`，并创建默认活动台板成员（台板普通用户的 `kind='player'` 成员行），返回 `{roomNo, gameId, revision}`（`revision` 为 `'1'`）。
 - `/live/join`：请求 `{gameId?, roomNo?}`。仅给 `roomNo` 时解析该房间当前进行中 session，未开局/已结束返回 `205`；同时给 `roomNo` 与 `gameId` 且不一致返回业务失败。返回 `{gameId, roomNo, revision, status, memberId}`。同一用户活动成员已存在时复用原成员行与 `memberId`（不改 revision、不广播）；若此前被踢出该场（存在 `state='kicked'` 行）返回 `205`；人数达到上限（活动真实成员 50）返回 `206`；否则新建 `player` 成员行并递增 revision、广播 `live.structureChanged`。离桌后重入会新建成员行，旧行与旧分数保留。
 - `/live/giveScore`：请求 `{gameId, receiverMemberId, score, opId}`；`score` 为 1–99 整数，`opId` 必填（1–64 字符）。给分方必须是当前用户在该场的活动 `player` 成员，收分方必须是同场活动成员且非旁观者，不能给自己给分。成功追加 `give` 事件、递增 revision，返回给分响应（见下）并推送 `live.scores`。
 - `/live/refundScore`（管理员）：请求 `{gameId, eventId, opId}`；`eventId` 为原 `give` 事件 id，`opId` 必填。只能退 give 事件，追加反向 `refund` 事件（`from/to` 互换、`amount` 相同、`refundOf=eventId`），原事件不变；同一 give 只可退一次。重复退分（同 `opId` 或该 give 已存在 refund）不追加新事件，返回已存在退款事件、当前总分与 revision，`duplicate: true`。
@@ -215,12 +216,12 @@ npm run smoke
 
 - `/live/endGame`（管理员）：请求 `{gameId}`；返回 `{gameId, revision, completionSeq, endedAt, alreadyEnded}`。已结束 session 再次结束返回原 `completionSeq` 与 `alreadyEnded: true`。若 session 没有真实用户成员行（`player/onlooker`）或没有任何事件，结束会删除该 session 且不生成历史，返回 `completionSeq: null`；只有同时存在真实用户成员行与至少一条事件时，才在同一事务内分配 `completionSeq`、更新 `status=2/ended_at/revision`，为每个参与者用户（按 `user_id` 聚合其在参与者成员行上的分数）写入一条 `game_completed` 个人 feed 事件与一条 `live.gameEnded` Outbox 消息；不复制成员或流水。
 - `/live/renameGame`（管理员）：`{gameId, gameName}`，名称去首尾空白、非空、最多 20 个字；返回 `{gameId, revision}`。
-- `/live/shiftMaster`（管理员）：`{gameId, newMasterId}`；`newMasterId` 为目标用户 id，目标必须是当前场次活动真实 `player` 成员且 `role='admin'`，不能是当前桌主；返回 `{gameId, revision}`。
+- `/live/shiftMaster`（管理员/老板）：`{gameId, newMasterId}`；`newMasterId` 为目标用户 id，目标必须是当前场次活动真实 `player` 成员且 `role='admin'` 或 `'boss'`，不能是当前桌主；返回 `{gameId, revision}`。
 - `/live/setOnlookers`（管理员）：`{gameId, toOnlookerMemberIds, toPlayerMemberIds}`，数组元素为成员 `memberId`；仅可切换活动真实成员，两个数组不可重叠；返回 `{gameId, revision}`。
-- `/live/kickMembers`（管理员）：`{gameId, memberIds}`，元素为成员 `memberId`；仅可踢当前无事件、非管理员、活动真实成员（`player/onlooker`），台板/虚拟不在 `canBeKickOutMemberIds` 中。被踢成员行改为 `state='kicked', left_at=now()`；返回 `{gameId, revision}`，向被踢用户推送 `live.kicked` 并向其余活动成员广播 `live.structureChanged`。被踢用户不可再加入该场（`205`）。
-- `/live/addTaiBan` / `/live/closeTaiBan`（管理员）：请求 `{gameId}`；`addTaiBan` 在无活动台板时新增台板成员（`kind='taiban'`, `userId=null`）；`closeTaiBan` 仅在台板没有分数与事件时移除台板成员，否则业务失败。均返回 `{gameId, revision}` 并广播结构变化。
+- `/live/kickMembers`（管理员/老板）：`{gameId, memberIds}`，元素为成员 `memberId`；仅可踢当前无事件、非管理员、活动真实成员（`player/onlooker`）；台板是普通用户，按普通玩家规则参与；虚拟成员不在可踢列表。被踢成员行改为 `state='kicked', left_at=now()`；返回 `{gameId, revision}`，向被踢用户推送 `live.kicked` 并向其余活动成员广播 `live.structureChanged`。被踢用户不可再加入该场（`205`）。
+- `/live/addTaiBan` / `/live/closeTaiBan`（管理员/老板）：请求 `{gameId}`；`addTaiBan` 在台板普通用户当前无活动成员时新增普通 `player` 成员行；`closeTaiBan` 将台板当前活动成员行改为 `state='left', left_at=now()`，不删除成员行，不因已有分数/事件拒绝，历史流水完整保留；重新开启会新建成员行。均返回 `{gameId, revision}` 并广播结构变化。
 - `/live/getInviteCode`（管理员）：请求 `{roomNo}`；房间必须存在且启用；返回 PNG 的 base64。二维码 scene 使用房间编号 `roomNo`，不绑定单场 `gameId`；管理员可提前生成打印，扫码按房间编号解析当前进行中 session；官方小程序码不可用时降级标准二维码。
-- 所有 Live 写操作在事务中锁定 `desk.sessions` 行、校验管理员/成员权限、追加事件或变更成员并递增 `revision`；已结束 session 拒绝任何 Live 写操作；管理员身份每次请求从 `desk.users.role` 读取，不信任 token 内角色。
+- 所有 Live 写操作在事务中锁定 `desk.sessions` 行、校验管理员/成员权限、追加事件或变更成员并递增 `revision`；已结束 session 拒绝任何 Live 写操作；管理员/老板身份每次请求从 `desk.users.role` 读取，不信任 token 内角色。`boss` 拥有 `admin` 全部权限但不新增专属接口；管理台独立登录仍使用环境变量账号。
 
 ### History
 
@@ -251,12 +252,12 @@ npm run smoke
 
 - `/admin/history/list`：管理员；支持 `roomNo/endedFrom/endedTo/userId/minScore/maxScore/beforeCompletionSeq/limit`，使用 `completionSeq` 键集分页（降序，禁止 OFFSET），不读取个人隐藏状态。返回 `{items, hasMore, nextBeforeCompletionSeq}`；每项为 `{gameId, completionSeq, roomNo, gameName, startedAt, endedAt, finalRevision, participantCount, eventCount, userScore, members}`，`startedAt` 为原 session 开始时间，`members` 为 `MemberDto[]`（全部成员行，含重入历史行），不含 `contentHash/recordCount`。`userId/minScore/maxScore` 使用该用户在该 session 所有参与者成员行的分数之和：`userId` 需在该 session 存在参与者行；仅指定 `minScore/maxScore` 而缺少 `userId` 返回业务失败；`userScore` 在无 `userId` 时为 `null`，否则为该聚合分数。
 - `/admin/history/getGame`：管理员在线获取任意历史详情，返回 `HistoryDetail`（与 `/history/getGame` 相同结构，含 `startedAt`）。
-- `/admin/history/users`：管理员用户目录，按 `created_at/id` 键集分页（`beforeCreateTime` 与 `beforeUserId` 必须成对出现）。每项为 `{id, nickname, avatarUrl, role, totalNum, totalScore, lastPlayedAt}`；`totalNum` 为有该用户参与者行的已完成 session 数（`DISTINCT session`），`totalScore` 为该用户所有参与者成员行分数之和（重入累加），`lastPlayedAt` 为这些已完成 session 的最晚 `ended_at`；返回 `{items, hasMore, nextBeforeCreateTime, nextBeforeUserId}`。
+- `/admin/history/users`：管理员/老板用户目录（仅未注销用户），按 `created_at/id` 键集分页（`beforeCreateTime` 与 `beforeUserId` 必须成对出现）。每项为 `{id, nickname, avatarUrl, role, totalNum, totalScore, lastPlayedAt}`，`role` 为 `user/admin/boss`；`totalNum` 为有该用户参与者行的已完成 session 数（`DISTINCT session`），`totalScore` 为该用户所有参与者成员行分数之和（重入累加），`lastPlayedAt` 为这些已完成 session 的最晚 `ended_at`；返回 `{items, hasMore, nextBeforeCreateTime, nextBeforeUserId}`。台板普通用户也在目录中，可按其 `userId` 筛选全部台板参与历史。
 - 管理员角色被撤销后，下一次管理员请求立即返回业务失败；普通历史接口仍要求参与者关系。
 
 ### Voice（昵称语音缓存）
 
-- `/voice/getRoomVoices`：鉴权；请求 `{ gameId, dialect }`，按新表校验调用者可访问该场次（管理员或该场次成员），返回 `{ voiceVersion, members: [{ userId, nameHash, available }] }`，成员为当前在座可计分普通成员（活动 `player`）；台板/虚拟/旁观不生成。
+- `/voice/getRoomVoices`：鉴权；请求 `{ gameId, dialect }`，按新表校验调用者可访问该场次（管理员/老板或该场次成员），返回 `{ voiceVersion, members: [{ userId, nameHash, available }] }`，成员为当前在座可计分普通成员（活动 `player`）；台板作为普通玩家按普通规则参与，虚拟/旁观不生成。
 - `/voice/getClip`：鉴权，返回 `encoding: 'base64'` 的 MP3 base64；请求 `{ gameId, userId, dialect }`，按新表校验访问与目标用户在该场次的成员关系，仅当该用户当前注册昵称的缓存已生成（`status=ready`、哈希与版本匹配）时返回，否则错误 `res`（`code: 201`，`data: null`）由客户端回退默认无名播报。路径与返回仍按 `userId` 提供，不使用 `memberId`。
 - 用户注册与改名后异步触发：昵称清洗只保留中文、英文、数字，按 4 种音色（普通话、东北话、陕西话、粤语）用 Edge TTS 生成片段，写入 `STATIC_DIR/voice/<dialect>/<userId>.mp3` 与 `desk.user_voice_clips`；改名先删除旧文件/记录再生成，清洗后为空则只删除。失败记录为 `failed`，房间查询会再次排队生成。
 - 配置见 `.env.example` 的 `TTS_*` 与 `FFMPEG_PATH`；`TTS_MOCK=1` 仅用于测试/冒烟，生产拒绝启动。昵称片段不通过公开静态路由暴露。

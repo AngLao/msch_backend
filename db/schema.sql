@@ -5,14 +5,23 @@ CREATE SCHEMA desk;
 
 CREATE TABLE desk.users (
   id varchar(32) PRIMARY KEY,
-  openid varchar(128) NOT NULL UNIQUE,
+  openid varchar(128) NOT NULL,
   nickname varchar(32) NOT NULL,
   avatar_url text,
-  role varchar(16) NOT NULL DEFAULT 'user' CHECK (role IN ('user', 'admin')),
+  role varchar(16) NOT NULL DEFAULT 'user'
+    CHECK (role IN ('user', 'admin', 'boss')),
   deleted_at timestamptz,
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now()
 );
+
+CREATE UNIQUE INDEX uq_users_active_openid
+  ON desk.users (openid)
+  WHERE deleted_at IS NULL;
+
+-- 台板是普通用户（role='user'），使用固定内部 ID；不是特殊身份。
+INSERT INTO desk.users (id, openid, nickname, role, created_at)
+VALUES ('000000000000000000000001', 'system:taiban', '台板', 'user', '2000-01-01T00:00:00.000Z');
 
 CREATE TABLE desk.rooms (
   room_no smallint PRIMARY KEY CHECK (room_no > 0),
@@ -59,7 +68,7 @@ CREATE TABLE desk.session_members (
   session_id varchar(32) NOT NULL REFERENCES desk.sessions (id) ON DELETE RESTRICT,
   user_id varchar(32) REFERENCES desk.users (id) ON DELETE RESTRICT,
   kind varchar(16) NOT NULL
-    CHECK (kind IN ('player', 'onlooker', 'taiban', 'virtual')),
+    CHECK (kind IN ('player', 'onlooker', 'virtual')),
   state varchar(16) NOT NULL DEFAULT 'active'
     CHECK (state IN ('active', 'left', 'kicked')),
   name varchar(64) NOT NULL,
@@ -73,7 +82,7 @@ CREATE TABLE desk.session_members (
   ),
   CONSTRAINT session_members_user_kind_check CHECK (
     (kind IN ('player', 'onlooker') AND user_id IS NOT NULL)
-    OR (kind IN ('taiban', 'virtual') AND user_id IS NULL)
+    OR (kind = 'virtual' AND user_id IS NULL)
   ),
   UNIQUE (session_id, id)
 );
@@ -81,10 +90,6 @@ CREATE TABLE desk.session_members (
 CREATE UNIQUE INDEX uq_session_members_active_user
   ON desk.session_members (session_id, user_id)
   WHERE state = 'active' AND user_id IS NOT NULL;
-
-CREATE UNIQUE INDEX uq_session_members_active_taiban
-  ON desk.session_members (session_id)
-  WHERE state = 'active' AND kind = 'taiban';
 
 CREATE INDEX idx_session_members_user
   ON desk.session_members (user_id, session_id);

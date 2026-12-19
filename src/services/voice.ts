@@ -19,7 +19,7 @@ import type {
   SessionRow,
   UserVoiceClipRow,
 } from '../types.js';
-import { getUserRow, requireUser } from './common.js';
+import { getUserRow, isAdminRole, requireUser } from './common.js';
 import {
   getActiveMembershipByUser,
   getAnyMembershipByUser,
@@ -199,7 +199,7 @@ async function requireGameAccess(viewerId: string, gameId: string): Promise<Sess
   );
   const game = requireSession(gameRes.rows[0] ?? null);
   const viewer = await requireUser(pool, viewerId);
-  if (viewer.role !== 'admin') {
+  if (!isAdminRole(viewer.role)) {
     if (game.status === 1) {
       const active = await getActiveMembershipByUser(pool, gameId, viewerId);
       if (!active) throw new BizError(CODE_GONE, '你已不在该对局中');

@@ -8,10 +8,10 @@
 
 核心表：
 
-- `desk.users`：`id, openid, nickname, avatar_url, role, deleted_at, created_at, updated_at`。删除 `province/city/is_disable_recover`。
+- `desk.users`：`id, openid, nickname, avatar_url, role, deleted_at, created_at, updated_at`。`role` 为 `user/admin/boss`；`openid` 通过部分唯一索引仅在 `deleted_at IS NULL` 时唯一；`deleted_at` 表示注销标记，注销保留用户行与资料。删除 `province/city/is_disable_recover`。基线预置台板普通用户（`role='user'`，固定 ID `000000000000000000000001`）。
 - `desk.rooms`：`room_no, label, enabled, created_at`，初始化 1/2/3 号桌（大房/小房/四楼）。业务按 `rooms` 查询与校验，不再把 1–3 写死在业务分支。
 - `desk.sessions`：`id, room_no, status(1 进行中/2 已结束), name, master_id, revision, completion_seq, started_at, ended_at`。一个房间只允许一个进行中 session；结束的 session 即历史，不再复制数据。
-- `desk.session_members`：`id, session_id, user_id(nullable), kind(player/onlooker/taiban/virtual), state(active/left/kicked), name, avatar_url, color, joined_at, left_at`。同一用户离桌后重入生成新的成员行，旧行与旧分数保留。活动成员唯一性由部分唯一索引保证。
+- `desk.session_members`：`id, session_id, user_id(nullable), kind(player/onlooker/virtual), state(active/left/kicked), name, avatar_url, color, joined_at, left_at`。`name/avatar_url/color` 为展示快照；台板成员是普通 `player`，关联台板普通用户；虚拟成员 `user_id` 为 `NULL`。同一用户离桌后重入生成新的成员行，旧行与旧分数保留。活动成员唯一性由部分唯一索引保证。
 - `desk.score_events`：`id bigint identity, session_id, kind(give/refund), from_member_id, to_member_id, amount, refund_of, actor_user_id, op_id, created_at`。只追加、不更新、不删除。退分是反向事件，原给分事件不变。`(session_id, actor_user_id, op_id)` 唯一，`refund_of` 唯一。分数由事件求和得到，不再存储 `total_score`、`sbs/sas/rbs/ras`、`is_refunded`。
 - `desk.session_feed_events`：历史同步个人事件（`event_seq, user_id, event_type, session_id, schema_version, payload, dedupe_key, created_at`），由状态行触发器分配序号。
 - `desk.session_visibility`：按用户隐藏/恢复历史。
@@ -50,14 +50,14 @@
   name: string;
   avatarUrl: string | null;
   color: string | null;
-  kind: 'player' | 'onlooker' | 'taiban' | 'virtual';
+  kind: 'player' | 'onlooker' | 'virtual';
   state: 'active' | 'left' | 'kicked';
   score: number;
   isMaster: boolean;
   isAdmin: boolean;
   isOnlooker: boolean;
   isVirtual: boolean;
-  isTaiBan: boolean;
+  isTaiBan: boolean; // userId === 台板普通用户 ID
   isActive: boolean;
   isParticipant: boolean;
   joinedAt: string;

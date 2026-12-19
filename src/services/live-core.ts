@@ -1,6 +1,7 @@
 import type pg from 'pg';
 import type { Db } from '../db.js';
 import { BizError, CODE_GONE } from '../errors.js';
+import { TAIBAN_USER_ID } from '../ids.js';
 import type {
   LiveScoreEntry,
   LiveSnapshot,
@@ -11,7 +12,7 @@ import type {
   SessionMemberRow,
   SessionRow,
 } from '../types.js';
-import { colorFor, getUserRow, iso, isoRequired, rolesOf } from './common.js';
+import { colorFor, getUserRow, isAdminRole, iso, isoRequired, rolesOf } from './common.js';
 
 export interface EventStats {
   eventCount: number;
@@ -78,9 +79,9 @@ export async function listMembers(
             ), 0)::text AS total_score
      FROM desk.session_members m
      WHERE m.session_id = $1 ${activeOnly ? "AND m.state = 'active'" : ''}
-     ORDER BY CASE WHEN m.kind = 'taiban' THEN 0 ELSE 1 END,
+     ORDER BY CASE WHEN m.user_id = $2 THEN 0 ELSE 1 END,
               m.joined_at ASC, m.id ASC`,
-    [gameId],
+    [gameId, TAIBAN_USER_ID],
   );
   return res.rows;
 }
@@ -161,7 +162,7 @@ export async function eventStats(db: Db, gameId: string): Promise<EventStats> {
          JOIN desk.session_members m
            ON m.session_id = e.session_id
           AND (m.id = e.from_member_id OR m.id = e.to_member_id)
-         WHERE e.session_id = $1 AND m.kind = 'taiban'
+         WHERE e.session_id = $1 AND m.user_id = $2
        ) AS tai_ban_had_event,
        EXISTS (
          SELECT 1
@@ -172,7 +173,7 @@ export async function eventStats(db: Db, gameId: string): Promise<EventStats> {
              SELECT 1 FROM desk.score_events r WHERE r.refund_of = e.id
            )
        ) AS has_unrefunded_give`,
-    [gameId],
+    [gameId, TAIBAN_USER_ID],
   );
   const row = res.rows[0];
   return {
@@ -200,6 +201,7 @@ export function toMemberDto(
   adminIds: Set<string>,
 ): MemberDto {
   const isRealMember = row.kind === 'player' || row.kind === 'onlooker';
+  const isTaiBan = row.user_id === TAIBAN_USER_ID;
   return {
     memberId: row.id,
     userId: row.user_id,
@@ -207,7 +209,7 @@ export function toMemberDto(
     avatarUrl: row.avatar_url,
     color:
       row.color ||
-      (row.kind === 'taiban' ? '#B7791F' : colorFor(row.user_id ?? row.id)),
+      (isTaiBan ? '#B7791F' : colorFor(row.user_id ?? row.id)),
     kind: row.kind,
     state: row.state,
     score: Number(row.total_score),
@@ -215,7 +217,7 @@ export function toMemberDto(
     isAdmin: isRealMember && row.user_id !== null && adminIds.has(row.user_id),
     isOnlooker: row.kind === 'onlooker',
     isVirtual: row.kind === 'virtual',
-    isTaiBan: row.kind === 'taiban',
+    isTaiBan,
     isActive: row.state === 'active',
     isParticipant: isRealMember && row.user_id !== null,
     joinedAt: isoRequired(row.joined_at),
@@ -247,7 +249,12 @@ export async function activeAdminUserIds(db: Db, members: SessionMemberRow[]): P
     )
     .map((member) => member.user_id as string);
   const roleMap = await rolesOf(db, userIds);
-  return new Set(userIds.filter((userId) => roleMap.get(userId) === 'admin'));
+  return new Set(
+    userIds.filter((userId) => {
+      const role = roleMap.get(userId);
+      return role !== undefined && isAdminRole(role);
+    }),
+  );
 }
 
 export async function kickableMemberIds(
@@ -294,7 +301,7 @@ export async function buildLiveSnapshot(
   const viewer = await getUserRow(db, viewerId);
   if (!viewer) throw new BizError(203, '请先完成注册');
   const activeMembership = await getActiveMembershipByUser(db, gameId, viewerId);
-  if (viewer.role !== 'admin') {
+  if (!isAdminRole(viewer.role)) {
     if (!activeMembership) {
       const any = await getAnyMembershipByUser(db, gameId, viewerId);
       if (!any || session.status === 1) {
@@ -306,13 +313,13 @@ export async function buildLiveSnapshot(
   const members = await listMembers(db, gameId, session.status === 1);
   const adminIds = await activeAdminUserIds(db, members);
   const canKick =
-    viewer.role === 'admin' && session.status === 1
+    isAdminRole(viewer.role) && session.status === 1
       ? await kickableMemberIds(db, gameId, members, adminIds)
       : [];
   const eventRows = await listEvents(db, gameId);
   const events = eventRows.map(toScoreEventDto);
   const stats = await eventStats(db, gameId);
-  const viewerIsAdmin = viewer.role === 'admin';
+  const viewerIsAdmin = isAdminRole(viewer.role);
   return {
     gameId: session.id,
     roomNo: session.room_no,

@@ -11,21 +11,37 @@ interface UserSummary {
 
 type AdminCommand =
   | { command: 'list' }
-  | { command: 'grant' | 'revoke'; openid: string };
+  | { command: 'grant' | 'revoke' | 'grant-boss' | 'revoke-boss'; openid: string };
+
+const ROLE_COMMANDS = new Set(['grant', 'revoke', 'grant-boss', 'revoke-boss']);
+const ROLE_BY_COMMAND: Record<
+  'grant' | 'revoke' | 'grant-boss' | 'revoke-boss',
+  'user' | 'admin' | 'boss'
+> = {
+  grant: 'admin',
+  revoke: 'user',
+  'grant-boss': 'boss',
+  'revoke-boss': 'user',
+};
 
 class AdminCliError extends Error {}
 
 function parseCommand(argv: string[]): AdminCommand {
   const [command, rawOpenid] = argv;
   if (command === 'list') return { command };
-  if (command !== 'grant' && command !== 'revoke') {
-    throw new AdminCliError('用法：npm run admin -- <list|grant|revoke> [openid]');
+  if (!command || !ROLE_COMMANDS.has(command)) {
+    throw new AdminCliError(
+      '用法：npm run admin -- <list|grant|revoke|grant-boss|revoke-boss> [openid]',
+    );
   }
   const openid = rawOpenid?.trim() ?? '';
   if (!openid || openid.includes('<') || openid.includes('>') || /\s/.test(openid)) {
     throw new AdminCliError('请传入真实微信 openid（不要包含尖括号或空白字符）');
   }
-  return { command, openid };
+  return {
+    command: command as 'grant' | 'revoke' | 'grant-boss' | 'revoke-boss',
+    openid,
+  };
 }
 
 async function assertRoleSchema(): Promise<void> {
@@ -65,7 +81,7 @@ async function listUsers(): Promise<void> {
   }
 }
 
-async function setRole(openid: string, role: 'admin' | 'user'): Promise<void> {
+async function setRole(openid: string, role: 'admin' | 'user' | 'boss'): Promise<void> {
   const res = await pool.query<Pick<UserSummary, 'openid' | 'nickname' | 'role'>>(
     `UPDATE desk.users
      SET role = $2,
@@ -78,7 +94,12 @@ async function setRole(openid: string, role: 'admin' | 'user'): Promise<void> {
   if (!user) {
     throw new AdminCliError(`未找到已注册用户 openid=${openid}，请先用 list 查看并复制完整 openid`);
   }
-  const label = role === 'admin' ? '已授予管理员' : '已撤销管理员';
+  const label =
+    role === 'boss'
+      ? '已授予老板'
+      : role === 'admin'
+        ? '已授予管理员'
+        : '已撤销管理员/老板';
   console.log(`${label}：${user.nickname}（openid=${user.openid}，role=${user.role}）`);
 }
 
@@ -89,7 +110,7 @@ async function main(): Promise<void> {
     await listUsers();
     return;
   }
-  await setRole(parsed.openid, parsed.command === 'grant' ? 'admin' : 'user');
+  await setRole(parsed.openid, ROLE_BY_COMMAND[parsed.command]);
   console.log('角色修改立即生效，不需要重启 API；请重新进入小程序「我的」页面查看。');
 }
 

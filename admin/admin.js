@@ -897,7 +897,7 @@ const outboxStatusLabels = {
   delivered: { text: '已投递', kind: 'ok' },
   failed: { text: '失败', kind: 'error' },
 };
-const roleLabels = { user: '普通用户', admin: '管理员' };
+const roleLabels = { user: '普通用户', admin: '管理员', boss: '老板' };
 
 function td(text, className) {
   const cell = document.createElement('td');
@@ -1487,7 +1487,10 @@ function renderUsers() {
     tr.append(td(user.nickname));
     tr.append(td(user.id, 'mono'));
     tr.append(
-      tdBadge(roleLabels[user.role] || user.role, user.role === 'admin' ? 'warn' : ''),
+      tdBadge(
+        roleLabels[user.role] || user.role,
+        user.role === 'admin' || user.role === 'boss' ? 'warn' : '',
+      ),
     );
     tr.append(tdBadge(user.deletedAt ? '已注销' : '正常', user.deletedAt ? 'error' : 'ok'));
     tr.append(td(String(user.totalNum)));
@@ -1609,7 +1612,7 @@ function renderUserDetail(detail) {
   setBadge(
     'user-detail-role',
     roleLabels[user.role] || user.role,
-    user.role === 'admin' ? 'warn' : '',
+    user.role === 'admin' || user.role === 'boss' ? 'warn' : '',
   );
   $('user-detail-edit').disabled = !capabilities.dbWrites || Boolean(user.deletedAt);
   $('user-detail-edit').title = user.deletedAt

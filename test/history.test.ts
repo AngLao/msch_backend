@@ -7,6 +7,7 @@ import {
   HISTORY_SCHEMA_VERSION,
   validateHistoryDetail,
 } from '../src/domain/history.js';
+import { TAIBAN_USER_ID } from '../src/ids.js';
 import { buildHistoryDetail } from '../src/services/history-core.js';
 import type { HistoryDetail, MemberDto, ScoreEventDto } from '../src/types.js';
 
@@ -79,11 +80,11 @@ const membersInput: MemberDto[] = [
   },
   {
     memberId: 'm4',
-    userId: null,
+    userId: TAIBAN_USER_ID,
     name: '台板',
     avatarUrl: null,
     color: '#B7791F',
-    kind: 'taiban',
+    kind: 'player',
     state: 'active',
     score: 0,
     isMaster: false,
@@ -92,7 +93,7 @@ const membersInput: MemberDto[] = [
     isVirtual: false,
     isTaiBan: true,
     isActive: true,
-    isParticipant: false,
+    isParticipant: true,
     joinedAt: '2026-01-02T10:00:04.000Z',
     leftAt: null,
   },
@@ -198,7 +199,7 @@ const historyInput: Parameters<typeof buildHistoryDetail>[0] = {
 };
 
 // 合法账本：m1 -10、m2 +5、m3 +10、m4 0、m5 -5、m6 0，合计 0。
-// 参与者为 m1/m2/m3/m5（含已离桌的 onlooker m3），台板 m4 与虚拟成员 m6 不计入。
+// 参与者为 m1/m2/m3/m4/m5（含已离桌的 onlooker m3 与普通用户台板 m4），虚拟成员 m6 不计入。
 const validDetail: HistoryDetail = buildHistoryDetail(historyInput);
 
 function withMember(
@@ -280,7 +281,7 @@ test('构建合法历史详情：schemaVersion 2，含玩家/旁观者/台板/�
     ['1', '2', '3', '4', '5', '9', '10'],
   );
 
-  assert.equal(built.participantCount, 4);
+  assert.equal(built.participantCount, 5);
   assert.equal(built.eventCount, 7);
 
   const scoreOf = new Map(built.members.map((member) => [member.memberId, member.score]));
@@ -306,10 +307,10 @@ test('构建合法历史详情：schemaVersion 2，含玩家/旁观者/台板/�
   assert.equal(memberOf.get('m3')?.isActive, false);
   assert.equal(memberOf.get('m3')?.isParticipant, true);
   assert.equal(memberOf.get('m3')?.leftAt, '2026-01-02T11:30:00.000Z');
-  assert.equal(memberOf.get('m4')?.kind, 'taiban');
-  assert.equal(memberOf.get('m4')?.userId, null);
+  assert.equal(memberOf.get('m4')?.kind, 'player');
+  assert.equal(memberOf.get('m4')?.userId, TAIBAN_USER_ID);
   assert.equal(memberOf.get('m4')?.isTaiBan, true);
-  assert.equal(memberOf.get('m4')?.isParticipant, false);
+  assert.equal(memberOf.get('m4')?.isParticipant, true);
   assert.equal(memberOf.get('m5')?.state, 'active');
   assert.equal(memberOf.get('m6')?.kind, 'virtual');
   assert.equal(memberOf.get('m6')?.userId, null);
@@ -426,13 +427,13 @@ test('计数校验：eventCount 与 participantCount 必须与明细一致', () 
     ['participantCount mismatch'],
   );
 
-  // 台板/虚拟成员不计入 participantCount；离桌的真实用户成员仍计入。
-  assert.equal(validDetail.participantCount, 4);
+  // 台板作为普通用户计入 participantCount；虚拟成员不计入；离桌的真实用户成员仍计入。
+  assert.equal(validDetail.participantCount, 5);
   assert.deepEqual(
     validDetail.members
       .filter((member) => member.isParticipant)
       .map((member) => member.memberId),
-    ['m1', 'm2', 'm3', 'm5'],
+    ['m1', 'm2', 'm3', 'm4', 'm5'],
   );
 });
 
@@ -546,14 +547,14 @@ test('成员派生标志必须与 kind/state/userId 一致', () => {
   );
   expectIssue(
     withMember(validDetail, 'm1', { isTaiBan: true }),
-    'member.isTaiBan does not match kind',
+    'member.isTaiBan does not match userId',
   );
   expectIssue(
     withMember(validDetail, 'm3', { isActive: true }),
     'member.isActive does not match state',
   );
   expectIssue(
-    withMember(validDetail, 'm4', { isParticipant: true }),
+    withMember(validDetail, 'm6', { isParticipant: true }),
     'member.isParticipant does not match kind/user',
   );
   expectIssue(
@@ -561,7 +562,7 @@ test('成员派生标志必须与 kind/state/userId 一致', () => {
     'member.isParticipant does not match kind/user',
   );
   expectIssue(
-    withMember(validDetail, 'm4', { userId: 'u9' }),
+    withMember(validDetail, 'm6', { userId: 'u9' }),
     'special member must not have userId',
   );
   expectIssue(

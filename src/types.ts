@@ -1,6 +1,6 @@
-export type UserRole = 'user' | 'admin';
+export type UserRole = 'user' | 'admin' | 'boss';
 export type SessionStatus = 1 | 2;
-export type MemberKind = 'player' | 'onlooker' | 'taiban' | 'virtual';
+export type MemberKind = 'player' | 'onlooker' | 'virtual';
 export type MemberState = 'active' | 'left' | 'kicked';
 export type ScoreEventKind = 'give' | 'refund';
 

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type pg from 'pg';
 import { DomainExplorer } from '../src/admin/explorer.js';
+import { TAIBAN_USER_ID } from '../src/ids.js';
 
 interface RecordedQuery {
   sql: string;
@@ -157,11 +158,11 @@ test('管理台数据总览读取 v5 业务计数、stream 与房间进行中对
       return [
         memberRow({
           id: 'm0',
-          user_id: null,
-          kind: 'taiban',
+          user_id: TAIBAN_USER_ID,
+          kind: 'player',
           name: '台板',
           total_score: '0',
-          user_role: null,
+          user_role: 'user',
           left_at: null,
         }),
         memberRow({
@@ -207,15 +208,16 @@ test('管理台数据总览读取 v5 业务计数、stream 与房间进行中对
   assert.equal(activeRoom.active.revision, '5');
   assert.equal(activeRoom.active.eventCount, 3);
   assert.equal(activeRoom.active.memberCount, 3);
-  assert.equal(activeRoom.active.activeMemberCount, 1);
-  assert.equal(activeRoom.active.participantCount, 2);
+  assert.equal(activeRoom.active.activeMemberCount, 2);
+  assert.equal(activeRoom.active.participantCount, 3);
   const master = activeRoom.active.members.find((member) => member.memberId === 'm1');
   assert.equal(master?.isMaster, true);
   assert.equal(master?.isAdmin, true);
   assert.equal(master?.isParticipant, true);
   const taiban = activeRoom.active.members.find((member) => member.memberId === 'm0');
   assert.equal(taiban?.isTaiBan, true);
-  assert.equal(taiban?.userId, null);
+  assert.equal(taiban?.userId, TAIBAN_USER_ID);
+  assert.equal(taiban?.isParticipant, true);
   const left = activeRoom.active.members.find((member) => member.memberId === 'm2');
   assert.equal(left?.isActive, false);
   assert.equal(left?.score, -10);
@@ -241,11 +243,11 @@ test('管理台对局详情聚合成员、退分状态与 session 数据流', as
         memberRow({ id: 'm2', user_id: 'u2', name: '阿水', total_score: '10' }),
         memberRow({
           id: 'm3',
-          user_id: null,
-          kind: 'taiban',
+          user_id: TAIBAN_USER_ID,
+          kind: 'player',
           name: '台板',
           total_score: '0',
-          user_role: null,
+          user_role: 'user',
         }),
       ];
     }

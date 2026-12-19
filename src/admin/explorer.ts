@@ -1,11 +1,14 @@
 import type pg from 'pg';
 import { isCanonicalDecimal } from '../domain/canonical.js';
+import { TAIBAN_USER_ID } from '../ids.js';
+import { isAdminRole } from '../services/common.js';
 import { toMemberDto } from '../services/live-core.js';
 import type {
   MemberDto,
   ScoreEventKind,
   SessionMemberScoredRow,
   SessionStatus,
+  UserRole,
 } from '../types.js';
 import { AdminHttpError } from './errors.js';
 
@@ -186,7 +189,7 @@ export interface AdminUserItem {
   id: string;
   nickname: string;
   avatarUrl: string | null;
-  role: 'user' | 'admin';
+  role: UserRole;
   version: string;
   createdAt: string;
   updatedAt: string;
@@ -297,7 +300,7 @@ interface SessionBaseRow {
 }
 
 interface AdminMemberRow extends SessionMemberScoredRow {
-  user_role: 'user' | 'admin' | null;
+  user_role: UserRole | null;
   user_deleted_at: Date | null;
 }
 
@@ -415,7 +418,7 @@ interface UserRow {
   id: string;
   nickname: string;
   avatar_url: string | null;
-  role: 'user' | 'admin';
+  role: UserRole;
   version: string;
   created_at: Date;
   updated_at: Date;
@@ -677,13 +680,18 @@ async function loadMembersBySession(
      LEFT JOIN desk.users u ON u.id = m.user_id
      WHERE m.session_id = ANY($1::text[])
      ORDER BY m.session_id ASC,
-              CASE WHEN m.kind = 'taiban' THEN 0 ELSE 1 END,
+              CASE WHEN m.user_id = $2 THEN 0 ELSE 1 END,
               m.joined_at ASC, m.id ASC`,
-    [sessionIds],
+    [sessionIds, TAIBAN_USER_ID],
   );
   const adminIds = new Set(
     memberRes.rows
-      .filter((row) => row.user_role === 'admin' && row.user_deleted_at === null)
+      .filter(
+        (row) =>
+          row.user_role !== null &&
+          isAdminRole(row.user_role) &&
+          row.user_deleted_at === null,
+      )
       .map((row) => row.user_id)
       .filter((userId): userId is string => userId !== null),
   );
@@ -899,7 +907,7 @@ export class DomainExplorer {
           `SELECT
              (SELECT count(*)::int FROM desk.users) AS users_total,
              (SELECT count(*)::int FROM desk.users WHERE deleted_at IS NULL) AS users_active,
-             (SELECT count(*)::int FROM desk.users WHERE role = 'admin' AND deleted_at IS NULL) AS admin_users,
+             (SELECT count(*)::int FROM desk.users WHERE role IN ('admin', 'boss') AND deleted_at IS NULL) AS admin_users,
              (SELECT count(*)::int FROM desk.rooms) AS rooms_total,
              (SELECT count(*)::int FROM desk.rooms WHERE enabled) AS rooms_enabled,
              (SELECT count(*)::int FROM desk.sessions WHERE status = 1) AS sessions_active,
@@ -1148,8 +1156,8 @@ export class DomainExplorer {
         refundCount: refunds.length,
         taiBanHadEvent: events.some(
           (event) =>
-            memberById.get(event.fromMemberId)?.kind === 'taiban' ||
-            memberById.get(event.toMemberId)?.kind === 'taiban',
+            memberById.get(event.fromMemberId)?.isTaiBan === true ||
+            memberById.get(event.toMemberId)?.isTaiBan === true,
         ),
         unrefundedGiveCount: gives.filter((event) => !refundedBy.has(event.eventId)).length,
       };

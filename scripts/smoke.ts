@@ -4,6 +4,7 @@ import pg from 'pg';
 import WebSocket, { type RawData } from 'ws';
 import { config } from '../src/config.js';
 import { assertTestDatabaseUrl } from '../src/db-safety.js';
+import { TAIBAN_USER_ID } from '../src/ids.js';
 import type {
   AdminHistoryListResult,
   AdminHistoryUsersResult,
@@ -51,7 +52,7 @@ interface UserInfo {
   _id: string;
   nickname: string;
   avatarUrl: string | null;
-  role: 'user' | 'admin';
+  role: 'user' | 'admin' | 'boss';
 }
 
 interface LiveStartResult {
@@ -585,7 +586,7 @@ function assertUserShape(user: UserInfo, expectedId: string): void {
   assert.equal(user._id, expectedId);
   assert.equal(typeof user.nickname, 'string');
   assert.ok(user.avatarUrl === null || typeof user.avatarUrl === 'string');
-  assert.ok(user.role === 'user' || user.role === 'admin');
+  assert.ok(user.role === 'user' || user.role === 'admin' || user.role === 'boss');
   assert.deepEqual(Object.keys(user).sort(), ['_id', 'avatarUrl', 'nickname', 'role']);
   assertNoKeys(user, ['province', 'city', 'isDisableRecover'], 'UserInfo');
 }
@@ -598,12 +599,12 @@ function assertMemberShape(member: MemberDto): void {
     assert.equal(typeof member.userId, 'string', '真实成员必须带 userId');
     assert.notEqual(member.memberId, member.userId, 'memberId 不得等于 userId');
   } else {
-    assert.equal(member.userId, null, '台板/虚拟成员 userId 必须为 null');
+    assert.equal(member.userId, null, '虚拟成员 userId 必须为 null');
   }
   assert.equal(member.isActive, member.state === 'active');
   assert.equal(member.isParticipant, realUser && member.userId !== null);
   assert.equal(member.isOnlooker, member.kind === 'onlooker');
-  assert.equal(member.isTaiBan, member.kind === 'taiban');
+  assert.equal(member.isTaiBan, member.userId === TAIBAN_USER_ID);
   assert.equal(member.isVirtual, member.kind === 'virtual');
   assert.equal(typeof member.isMaster, 'boolean');
   assert.equal(typeof member.isAdmin, 'boolean');
@@ -1160,7 +1161,7 @@ async function main(): Promise<void> {
     assert.equal(activeRoom.gameId, gameId);
     assert.equal(activeRoom.roomNo, 1);
     assert.equal(activeRoom.gameName, roomLabel);
-    assert.equal(activeRoom.memberCount, 4);
+    assert.equal(activeRoom.memberCount, 5);
     assert.equal(activeRoom.eventCount, 0);
     assert.equal(activeRoom.revision, joinU3.revision);
     assert.equal(activeRoom.members.length, 5);
@@ -1192,10 +1193,11 @@ async function main(): Promise<void> {
     assert.equal(memberOf(myRoom.members, joinU3.memberId).userId, ids.u3);
     assert.equal(memberOf(myRoom.members, joinAdmin.memberId).isMaster, true);
     assert.equal(memberOf(myRoom.members, joinU1.memberId).isMaster, false);
-    const taibanMember = myRoom.members.find((member) => member.kind === 'taiban');
+    const taibanMember = myRoom.members.find((member) => member.isTaiBan);
     assert.ok(taibanMember, '开局应自动创建台板成员');
-    assert.equal(taibanMember.userId, null);
-    assert.equal(taibanMember.isParticipant, false);
+    assert.equal(taibanMember.kind, 'player');
+    assert.equal(taibanMember.userId, TAIBAN_USER_ID);
+    assert.equal(taibanMember.isParticipant, true);
 
     const outsiderRooms = await outsiderClient.call<LiveMyRoomsResult>('/live/getMyRooms', {});
     assert.deepEqual(outsiderRooms.rooms, []);
@@ -1207,10 +1209,10 @@ async function main(): Promise<void> {
       dialect: 'putonghua',
     });
     assert.equal(typeof roomVoices.voiceVersion, 'string');
-    assert.equal(roomVoices.members.length, 4);
+    assert.equal(roomVoices.members.length, 5);
     assert.deepEqual(
       roomVoices.members.map((member) => member.userId).sort(),
-      [ids.admin, ids.u1, ids.u2, ids.u3].sort(),
+      [ids.admin, ids.u1, ids.u2, ids.u3, TAIBAN_USER_ID].sort(),
     );
     for (const member of roomVoices.members) {
       assert.equal(typeof member.nameHash, 'string');
@@ -1410,8 +1412,9 @@ async function main(): Promise<void> {
     assert.equal(adminSnapshot.members.some((member) => member.userId === ids.u3), false);
     const adminTaiban = adminSnapshot.members.find((member) => member.isTaiBan);
     assert.ok(adminTaiban);
-    assert.equal(adminTaiban.userId, null);
-    assert.equal(adminTaiban.kind, 'taiban');
+    assert.equal(adminTaiban.userId, TAIBAN_USER_ID);
+    assert.equal(adminTaiban.kind, 'player');
+    assert.equal(adminTaiban.isParticipant, true);
     assert.equal(adminTaiban.score, 0);
 
     // 已有事件的成员不可被踢
@@ -1677,7 +1680,7 @@ async function main(): Promise<void> {
     assert.equal(completedPayload.gameName, roomLabel);
     assert.equal(completedPayload.endedAt, ended.endedAt);
     assert.equal(completedPayload.finalRevision, ended.revision);
-    assert.equal(completedPayload.participantCount, 4);
+    assert.equal(completedPayload.participantCount, 5);
     assert.equal(completedPayload.eventCount, 3);
     assert.equal(completedPayload.myFinalScore, 5);
 
@@ -1692,7 +1695,7 @@ async function main(): Promise<void> {
     assert.equal(detail.completionSeq, completionSeq);
     assert.equal(detail.finalRevision, ended.revision);
     assert.equal(detail.endedAt, ended.endedAt);
-    assert.equal(detail.participantCount, 4);
+    assert.equal(detail.participantCount, 5);
     assert.equal(detail.eventCount, 3);
     assert.equal(detail.members.length, 5);
     assert.equal(detail.events.length, 3);
@@ -1709,10 +1712,11 @@ async function main(): Promise<void> {
     assert.equal(memberOf(detail.members, joinU1.memberId).score, 5);
     assert.equal(memberOf(detail.members, joinAdmin.memberId).score, -5);
     assert.equal(memberOf(detail.members, joinU2.memberId).score, 0);
-    const historyTaiban = detail.members.find((member) => member.kind === 'taiban');
+    const historyTaiban = detail.members.find((member) => member.isTaiBan);
     assert.ok(historyTaiban);
-    assert.equal(historyTaiban.userId, null);
-    assert.equal(historyTaiban.isParticipant, false);
+    assert.equal(historyTaiban.kind, 'player');
+    assert.equal(historyTaiban.userId, TAIBAN_USER_ID);
+    assert.equal(historyTaiban.isParticipant, true);
     const detailGive1 = detail.events.find((event) => event.eventId === given1.event.eventId);
     assert.ok(detailGive1);
     assert.equal(detailGive1.kind, 'give');
@@ -1744,7 +1748,7 @@ async function main(): Promise<void> {
     assert.equal(kickedDetail.schemaVersion, 2);
     assert.equal(kickedDetail.gameId, gameId);
     assert.equal(kickedDetail.eventCount, 3);
-    assert.equal(kickedDetail.participantCount, 4);
+    assert.equal(kickedDetail.participantCount, 5);
     await outsiderClient.expectCode('/history/getGame', { gameId }, 205);
     await outsiderClient.expectCode(
       '/history/setVisibility',
@@ -1764,7 +1768,7 @@ async function main(): Promise<void> {
     assert.equal(firstItem.gameName, roomLabel);
     assert.equal(firstItem.finalRevision, ended.revision);
     assert.equal(firstItem.endedAt, ended.endedAt);
-    assert.equal(firstItem.participantCount, 4);
+    assert.equal(firstItem.participantCount, 5);
     assert.equal(firstItem.eventCount, 3);
     assert.equal(firstItem.userScore, null);
     assert.equal(firstItem.members.length, 5);
@@ -1953,9 +1957,9 @@ async function main(): Promise<void> {
       4,
       '活动成员应含 3 名玩家与 1 名台板',
     );
-    const taibanRows = memberRows.rows.filter((row) => row.kind === 'taiban');
+    const taibanRows = memberRows.rows.filter((row) => row.user_id === TAIBAN_USER_ID);
     assert.equal(taibanRows.length, 1);
-    assert.equal(taibanRows[0]?.user_id, null);
+    assert.equal(taibanRows[0]?.kind, 'player');
 
     const feedRows = await db.query<{
       event_type: string;
@@ -1990,7 +1994,7 @@ async function main(): Promise<void> {
       [gameId],
     );
     const feedCounts = new Map(feedCountRes.rows.map((row) => [row.event_type, row.count]));
-    assert.equal(feedCounts.get('game_completed'), '4');
+    assert.equal(feedCounts.get('game_completed'), '5');
     assert.equal(feedCounts.get('history_hidden'), '1');
 
     // ---- 权限实时变更：管理员角色撤销后立即生效 ----
@@ -2024,10 +2028,10 @@ async function main(): Promise<void> {
        ORDER BY id ASC`,
       [gameId],
     );
-    assert.equal(outboxRows.rows.length, 4);
+    assert.equal(outboxRows.rows.length, 5);
     assert.deepEqual(
       outboxRows.rows.map((row) => row.recipient_user_id).sort(),
-      [ids.admin, ids.u1, ids.u2, ids.u3].sort(),
+      [ids.admin, ids.u1, ids.u2, ids.u3, TAIBAN_USER_ID].sort(),
     );
     for (const row of outboxRows.rows) {
       assert.ok(row.delivered_at, `Outbox 未投递给 ${row.recipient_user_id}`);

@@ -1,7 +1,7 @@
 import { pool, withReadOnlySnapshot, withTransaction, type Db } from '../db.js';
 import { MAX_DESK_MEMBERS } from '../domain.js';
-import { BizError, CODE_BUSINESS, CODE_GONE, CODE_REJECTED } from '../errors.js';
-import { newId } from '../ids.js';
+import { BizError, CODE_BUSINESS, CODE_GONE, CODE_REJECTED, CODE_UNREGISTERED } from '../errors.js';
+import { newId, TAIBAN_USER_ID } from '../ids.js';
 import { notifyStructureChanged } from '../realtime/notify.js';
 import { buildRoomQr, roomQrScene } from '../qr.js';
 import { getUnlimitedQr } from '../wechat.js';
@@ -14,7 +14,7 @@ import type {
   RoomRow,
   SessionRow,
 } from '../types.js';
-import { colorFor, isoRequired, requireAdmin, requireUser } from './common.js';
+import { colorFor, getUserRow, isoRequired, requireAdmin, requireUser } from './common.js';
 import {
   activeAdminUserIds,
   buildLiveSnapshot,
@@ -135,10 +135,13 @@ export async function startRoom(userId: string, roomNo: number): Promise<LiveSta
        VALUES ($1, $2, 1, $3, $4, 1)`,
       [gameId, roomNo, room.label, userId],
     );
+    const taibanUser = await getUserRow(client, TAIBAN_USER_ID);
+    if (!taibanUser) throw new Error('taiban user is missing');
     await client.query(
-      `INSERT INTO desk.session_members (id, session_id, kind, name, color)
-       VALUES ($1, $2, 'taiban', '台板', '#B7791F')`,
-      [newId(), gameId],
+      `INSERT INTO desk.session_members
+         (id, session_id, user_id, kind, name, avatar_url, color)
+       VALUES ($1, $2, $3, 'player', $4, $5, '#B7791F')`,
+      [newId(), gameId, taibanUser.id, taibanUser.nickname, taibanUser.avatar_url],
     );
     return { roomNo, gameId, revision: '1' };
   });
@@ -161,6 +164,12 @@ export async function joinGame(userId: string, input: JoinInput): Promise<LiveJo
   }
   const result = await withTransaction(async (client) => {
     const user = await requireUser(client, userId);
+    // 与 /user/logOff 的用户行 FOR UPDATE 串行化，避免注销与加入房间并发穿透。
+    const activeUser = await client.query<{ id: string }>(
+      'SELECT id FROM desk.users WHERE id = $1 AND deleted_at IS NULL FOR SHARE',
+      [userId],
+    );
+    if (!activeUser.rows[0]) throw new BizError(CODE_UNREGISTERED, '请先完成注册');
     let targetId = input.gameId?.trim() ?? '';
     if (!targetId) {
       const roomRes = await client.query<RoomRow>(

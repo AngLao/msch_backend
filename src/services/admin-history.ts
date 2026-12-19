@@ -10,8 +10,9 @@ import type {
   MemberDto,
   SessionMemberScoredRow,
   SessionRow,
+  UserRole,
 } from '../types.js';
-import { iso, isoRequired, requireAdmin, rolesOf } from './common.js';
+import { isAdminRole, iso, isoRequired, requireAdmin, rolesOf } from './common.js';
 import { listMembers, toMemberDto } from './live-core.js';
 import { loadHistoryDetail } from './history-core.js';
 
@@ -139,7 +140,10 @@ export async function adminListHistory(
   }
   const roleMap = await rolesOf(pool, [...userIds]);
   const adminIds = new Set(
-    [...userIds].filter((memberUserId) => roleMap.get(memberUserId) === 'admin'),
+    [...userIds].filter((memberUserId) => {
+      const role = roleMap.get(memberUserId);
+      return role !== undefined && isAdminRole(role);
+    }),
   );
   const eventCounts = new Map<string, number>();
   if (sessionIds.length > 0) {
@@ -234,7 +238,7 @@ export async function adminListHistoryUsers(
     id: string;
     nickname: string;
     avatar_url: string | null;
-    role: 'user' | 'admin';
+    role: UserRole;
     created_at: Date;
     total_num: string;
     total_score: string;

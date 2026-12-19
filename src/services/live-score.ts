@@ -8,7 +8,7 @@ import type {
   ScoreEventRow,
   UserRow,
 } from '../types.js';
-import { requireAdmin, requireUser } from './common.js';
+import { isAdminRole, requireAdmin, requireUser } from './common.js';
 import {
   activeScores,
   eventStats,
@@ -47,7 +47,7 @@ async function resultForEvent(
     eventCount: stats.eventCount,
     taiBanHadEvent: stats.taiBanHadEvent,
     duplicate,
-    isShowRevokeBtn: viewer.role === 'admin' && stats.hasUnrefundedGive,
+    isShowRevokeBtn: isAdminRole(viewer.role) && stats.hasUnrefundedGive,
   };
 }
 

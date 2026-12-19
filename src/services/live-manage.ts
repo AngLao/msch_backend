@@ -1,10 +1,10 @@
 import { withTransaction } from '../db.js';
 import { requireDeskName } from '../domain.js';
 import { BizError, CODE_BUSINESS } from '../errors.js';
-import { newId } from '../ids.js';
+import { newId, TAIBAN_USER_ID } from '../ids.js';
 import { notifyKicked, notifyStructureChanged } from '../realtime/notify.js';
 import type { LiveActionResult } from '../types.js';
-import { getUserRow, requireAdmin } from './common.js';
+import { getUserRow, isAdminRole, requireAdmin } from './common.js';
 import {
   activeAdminUserIds,
   getActiveMembershipByUser,
@@ -60,7 +60,7 @@ export async function shiftMaster(
       throw new BizError(CODE_BUSINESS, '请选择在座成员作为新桌主');
     }
     const targetUser = await getUserRow(client, newMasterId);
-    if (!targetUser || targetUser.role !== 'admin') {
+    if (!targetUser || !isAdminRole(targetUser.role)) {
       throw new BizError(CODE_BUSINESS, '仅可转移给房间内的管理员');
     }
     await client.query('UPDATE desk.sessions SET master_id = $2 WHERE id = $1', [
@@ -173,14 +173,16 @@ export async function addTaiBan(userId: string, gameId: string): Promise<LiveAct
     await requireAdmin(client, userId);
     const session = requireRunningSession(await lockSession(client, gameId));
     const members = await listMembers(client, session.id, true);
-    if (members.some((member) => member.kind === 'taiban')) {
+    if (members.some((member) => member.user_id === TAIBAN_USER_ID)) {
       throw new BizError(CODE_BUSINESS, '台板已开启');
     }
+    const taibanUser = await getUserRow(client, TAIBAN_USER_ID);
+    if (!taibanUser) throw new Error('taiban user is missing');
     await client.query(
       `INSERT INTO desk.session_members
-         (id, session_id, kind, name, color)
-       VALUES ($1, $2, 'taiban', '台板', '#B7791F')`,
-      [newId(), session.id],
+         (id, session_id, user_id, kind, name, avatar_url, color)
+       VALUES ($1, $2, $3, 'player', $4, $5, '#B7791F')`,
+      [newId(), session.id, taibanUser.id, taibanUser.nickname, taibanUser.avatar_url],
     );
     return {
       gameId: session.id,
@@ -196,23 +198,12 @@ export async function closeTaiBan(userId: string, gameId: string): Promise<LiveA
     await requireAdmin(client, userId);
     const session = requireRunningSession(await lockSession(client, gameId));
     const members = await listMembers(client, session.id, true);
-    const taiBan = members.find((member) => member.kind === 'taiban');
+    const taiBan = members.find((member) => member.user_id === TAIBAN_USER_ID);
     if (!taiBan) throw new BizError(CODE_BUSINESS, '台板未开启');
-    if (Number(taiBan.total_score) !== 0) {
-      throw new BizError(CODE_BUSINESS, '台板已有分数，不可关闭');
-    }
-    const had = await client.query(
-      `SELECT 1 FROM desk.score_events
-       WHERE session_id = $1
-         AND (from_member_id = $2 OR to_member_id = $2)
-       LIMIT 1`,
-      [session.id, taiBan.id],
-    );
-    if (had.rowCount && had.rowCount > 0) {
-      throw new BizError(CODE_BUSINESS, '台板已有分数记录，不可关闭');
-    }
     await client.query(
-      'DELETE FROM desk.session_members WHERE session_id = $1 AND id = $2',
+      `UPDATE desk.session_members
+       SET state = 'left', left_at = now()
+       WHERE session_id = $1 AND id = $2 AND state = 'active'`,
       [session.id, taiBan.id],
     );
     return {

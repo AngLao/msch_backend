@@ -12,7 +12,7 @@ import type {
   SessionMemberScoredRow,
   SessionRow,
 } from '../types.js';
-import { isoRequired, rolesOf } from './common.js';
+import { isAdminRole, isoRequired, rolesOf } from './common.js';
 import {
   listEvents,
   listMembers,
@@ -94,7 +94,12 @@ export async function buildMemberDtos(
     ),
   ];
   const roleMap = await rolesOf(db, userIds);
-  const adminIds = new Set(userIds.filter((userId) => roleMap.get(userId) === 'admin'));
+  const adminIds = new Set(
+    userIds.filter((userId) => {
+      const role = roleMap.get(userId);
+      return role !== undefined && isAdminRole(role);
+    }),
+  );
   return memberRows.map((row) =>
     toMemberDto(row, session.master_id, adminIds),
   );

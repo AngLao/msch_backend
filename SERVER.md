@@ -215,14 +215,20 @@ docker compose exec api npm run admin -- grant '<openid>'
 
 # 按微信 openid 撤销管理员
 docker compose exec api npm run admin -- revoke '<openid>'
+
+# 按微信 openid 授予老板（拥有管理员全部权限，role=boss）
+docker compose exec api npm run admin -- grant-boss '<openid>'
+
+# 按微信 openid 撤销老板（role 回到 user）
+docker compose exec api npm run admin -- revoke-boss '<openid>'
 ```
 
-- `openid` 是小程序身份的微信唯一 ID，也是管理员的唯一标识；`desk.users.openid` 已有 `NOT NULL UNIQUE` 约束，同一个微信身份只能对应一条用户记录，不会重复生成管理员。
+- `openid` 是小程序身份的微信唯一 ID，也是管理员/老板的定位标识；`desk.users` 通过部分唯一索引 `uq_users_active_openid` 保证同一微信身份同时只有一条未注销用户记录。注销只写 `deleted_at` 并保留旧行；同一微信注销后重新注册会生成新的 `users.id`，旧历史仍保留但新账号看不到。
 - 授权使用真实 `openid`，不使用内部成员 `id`，不要把 `<openid>` 或尖括号原样传入。找不到用户时工具会明确提示，先确认该微信用户已完成注册并重新复制 `list` 中的完整 `openid`。
-- 授权成功会输出“已授予管理员”和实际 `role=admin`。角色每次请求从数据库读取，立即生效，不需要重启 API 或重新签发 token。
+- 授权成功会输出“已授予管理员”/“已授予老板”和实际 `role`。角色每次请求从数据库读取，立即生效，不需要重启 API 或重新签发 token。
 - 管理员在小程序重新进入「我的」后会看到「管理员」标识以及「房间管理」「全部历史」入口。若 `list` 已显示 `role=admin` 但小程序仍没有入口，先切到其他页面再返回「我的」或重新打开小程序；仍无效则确认可用 `api` 容器是按下文第 4 节重建的新版本，并且小程序已重新编译发布。
 - 如果提示 `missing script: admin`，说明服务器运行的 `api` 镜像还是旧版本，需按第 4 节拉取代码、重建 `api` 并重建容器；如果提示数据库缺少 `desk.users`/`role` 或结构版本不匹配，说明数据库尚未初始化为当前基线：首次部署按第 2.4 节执行 `db:init:prod`，已有旧 v4 数据则按第 4.1 节停机备份后执行 `db:reset:prod -- --yes`（会清空旧数据），随后用 `db:check:prod` 校验。不要手工改表结构。`api` 容器未运行时，可把 `exec api` 换成 `run --rm --no-deps api`。
-- `nickname`、`avatar_url` 分别是注册名称和头像地址；`role` 为 `user` 或 `admin`。`openid` 在本地 `WX_MOCK=1` 联调时为 `mock:` 开头的模拟值，生产环境是真实微信 openid；查询结果只在受控运维终端查看。
+- `nickname`、`avatar_url` 分别是注册名称和头像地址；`role` 为 `user`、`admin` 或 `boss`。`openid` 在本地 `WX_MOCK=1` 联调时为 `mock:` 开头的模拟值，生产环境是真实微信 openid；查询结果只在受控运维终端查看。基线还会预置 `nickname='台板'`、`role='user'` 的普通台板用户，供场次台板成员与历史筛选使用。
 - 应用内不提供任命或撤销管理员。需要多个管理员时，让其他管理员也先注册并执行同样的 `grant`；如该管理员当前是某个房间的桌主，可由其他管理员在小程序中转移桌主。
 - 房间列表来自 `desk.rooms` 中 `enabled=true` 的行并按 `room_no` 排序；基线初始化 `1`、`2`、`3` 号桌，默认展示名为「大房」「小房」「四楼」，业务不再写死 1–3。同一房间同时只能有一场进行中的 session；每次结束并重新开始都会生成新 session，上一场成员和分数不会带入。
 
@@ -370,7 +376,7 @@ docker compose exec caddy caddy reload --config /etc/caddy/Caddyfile
 说明：
 
 - 第 2 步的备份与离机副本必须在第 3 步之前完成并验证；`backups` 卷只保留最近 3 份，升级后新备份会滚动覆盖旧备份，不能把自动备份卷当作旧数据的唯一存档。
-- `db:reset:prod -- --yes` 没有 `--yes` 会直接拒绝，不会交互确认，也不会自动备份。它只重建 `desk` schema，不删除 `pgdata` 卷、`static` 头像卷或 Caddy 卷；新库为空，除基线房间外没有任何用户、场次或管理员。升级完成后需让管理员重新注册并用 `npm run admin -- grant '<openid>'` 授权，再重新开始场次；旧头像文件仍留在 `static` 卷但不会被新用户引用。
+- `db:reset:prod -- --yes` 没有 `--yes` 会直接拒绝，不会交互确认，也不会自动备份。它只重建 `desk` schema，不删除 `pgdata` 卷、`static` 头像卷或 Caddy 卷；新库为空，除基线房间与台板普通用户外没有任何用户、场次或管理员。升级完成后需让管理员重新注册并用 `npm run admin -- grant '<openid>'` 授权（老板用 `grant-boss`），再重新开始场次；旧头像文件仍留在 `static` 卷但不会被新用户引用。
 - 首次部署（空数据卷）不需要 `db:reset:prod`，按第 2.4 节使用 `db:init:prod` 与 `db:check:prod`。
 - 如果 `git status --short` 显示服务器上有已跟踪文件的修改，先查明来源，不要覆盖；如果 `git pull --ff-only` 被拒绝，说明服务器历史与远端分叉，停下检查，不要使用 force push 或 `git reset --hard`。
 - `.env` 被 Git 忽略，正常不会出现在 `git status` 中，`git pull` 也不会覆盖它；更新后仍要确认没有新增必填环境变量。可先用 `git diff HEAD..origin/main -- .env.example compose.yaml` 核对是否需要补配置。

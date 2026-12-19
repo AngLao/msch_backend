@@ -4,6 +4,14 @@ import type { UserRole, UserRow } from '../types.js';
 
 const PALETTE = ['#176B5B', '#367C9C', '#B7791F', '#C34F4F', '#64834B', '#7B6CA8', '#B05F86', '#5C8D89'];
 
+export function isAdminRole(role: UserRole): boolean {
+  return role === 'admin' || role === 'boss';
+}
+
+export function isBossRole(role: UserRole): boolean {
+  return role === 'boss';
+}
+
 export function iso(value: Date | string | null | undefined): string | null {
   if (value === null || value === undefined) return null;
   return value instanceof Date ? value.toISOString() : new Date(value).toISOString();
@@ -46,7 +54,7 @@ export async function requireUser(db: Db, userId: string): Promise<UserRow> {
 
 export async function requireAdmin(db: Db, userId: string): Promise<UserRow> {
   const user = await requireUser(db, userId);
-  if (user.role !== 'admin') throw new BizError(CODE_BUSINESS, '仅管理员可执行此操作');
+  if (!isAdminRole(user.role)) throw new BizError(CODE_BUSINESS, '仅管理员可执行此操作');
   return user;
 }
 

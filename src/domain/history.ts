@@ -3,6 +3,7 @@ import type {
   MemberDto,
   ScoreEventDto,
 } from '../types.js';
+import { TAIBAN_USER_ID } from '../ids.js';
 import { compareAscii, compareDecimal, isCanonicalDecimal } from './canonical.js';
 
 export const HISTORY_SCHEMA_VERSION = 2;
@@ -188,7 +189,7 @@ function validateMemberShape(member: MemberDto): string[] {
       issues.push(`member.${field} must be string or null`);
     }
   }
-  if (!['player', 'onlooker', 'taiban', 'virtual'].includes(member.kind)) {
+  if (!['player', 'onlooker', 'virtual'].includes(member.kind)) {
     issues.push('member.kind invalid');
   }
   if (!['active', 'left', 'kicked'].includes(member.state)) {
@@ -221,8 +222,8 @@ function validateMemberShape(member: MemberDto): string[] {
   if (member.isVirtual !== (member.kind === 'virtual')) {
     issues.push('member.isVirtual does not match kind');
   }
-  if (member.isTaiBan !== (member.kind === 'taiban')) {
-    issues.push('member.isTaiBan does not match kind');
+  if (member.isTaiBan !== (member.userId === TAIBAN_USER_ID)) {
+    issues.push('member.isTaiBan does not match userId');
   }
   if (member.isActive !== (member.state === 'active')) {
     issues.push('member.isActive does not match state');
