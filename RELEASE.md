@@ -2,6 +2,64 @@
 
 本仓库为独立后端仓库 `msch_backend`；服务器部署、更新、数据库初始化/重置、备份与恢复、凭据轮换和故障排查以 [SERVER.md](SERVER.md) 为准。拆分前合并仓库时期的历史发布记录已归档，不再随本仓库维护。
 
+## 2026-12-19 保留用户数据的语音 edge-2 原地结构升级
+
+本次发布提交：
+- 代码、脚本与文档：`6747fb9`（`feat(db): 增加语音 edge-2 原地结构升级脚本`），依赖前次 `34806ce` 的语音 edge-2 变更。
+- 发布记录：本文件本次提交（`docs(release): 记录语音 edge-2 原地升级脚本`）。
+
+### 内容与数据影响
+
+- 新增 `scripts/upgrade-voice-schema.ts` 与命令 `npm run upgrade:voice` / `npm run upgrade:voice:prod`：适用于**当前库已是 v5 基线、仅本次语音 edge-2 结构变化**（`user_voice_clips` 为旧结构、尚无 `voice_score_clips`）。脚本先校验 `schema_meta`、所需业务表与旧语音表字段，支持 `--dry-run`（不写库）与 `--yes`（必须显式确认后才写库），连接串默认取容器内 `DATABASE_URL`，也可传 `--database-url`。
+- 升级在单事务内只 `DROP TABLE desk.user_voice_clips` 后按新基线重建该表并 `CREATE TABLE desk.voice_score_clips`，再把 `desk.schema_meta` 的 `version/checksum/applied_at` 更新为当前 `db/schema.sql`；同时逐表核对升级前后行数。**用户、房间、场次、成员、分数流水、历史同步事件、可见性、outbox、审计与序列数据全部保留，不执行 `db:reset`**。目标库已升级时直接提示无需升级；结构不符合预期或已有漂移时拒绝执行，避免误删业务表。
+- 语音缓存属于派生数据：旧 `user_voice_clips` 记录与旧 `STATIC_DIR/voice` 文件不复用（旧文件不删除也不再读取），新服务端启动/查询时按 `female` 四种方言重新生成 `给/收到` 与 1–99 分整句；可在备份后清理旧 `voice` 目录。管理台语音缓存检查会忽略旧布局文件并按新表统计。
+- 保留数据的另一路径 `npm run migrate:data:prod`（复制旧库到按当前基线初始化的新空库）保留：旧 `edge-1` 语音缓存不迁移，其余用户/场次/历史/流水/outbox/审计按脚本校验复制，详见 SERVER.md 2.7。文档同步更新 [SERVER.md](SERVER.md)（新增 4.3 原地升级步骤并修正旧“无迁移脚本”说明）与 [README.md](README.md) 命令表。
+- 协议仍为 `protocolVersion: 5`，帧与业务码不变；前端需同步发布以使用 edge-2 语音新字段/`getClip` 新请求（旧端语音请求失败会自动回退本地固定拼接，不影响计分）。前端仓库 `docs/backend-api.md` 由前端会话更新。
+
+### 推送与服务器更新命令（维护者手动执行）
+
+```bash
+# 本地：推送（本次提交不自动推送）
+git push origin main
+
+cd /home/anglao/msch_backend
+git pull --ff-only origin main
+
+# 0. 先按 SERVER.md 第 5 节停机/备份，并把备份复制到服务器之外并校验可恢复
+docker compose build api
+
+# 1. 停止写入入口和自动备份（db 保持运行；启用管理台时同时停止 admin/sysmon）
+docker compose stop api caddy backup
+# docker compose stop admin sysmon
+
+# 2. 先 dry-run 核对结构与将保留的行数
+docker compose run --rm --no-deps api npm run upgrade:voice:prod -- --dry-run
+
+# 3. 原地升级（保留全部业务数据，只重建派生语音缓存表并更新 schema_meta）
+docker compose run --rm --no-deps api npm run upgrade:voice:prod -- --yes
+
+# 4. 校验基线与启动
+docker compose run --rm --no-deps api npm run db:check:prod
+docker compose up -d
+# 启用管理台时：
+# docker compose --profile admin build && docker compose --profile admin up -d
+curl -fsS https://anglaoworkshop.xyz:35338/healthz
+```
+
+> 若目标库不是上述旧语音结构（例如仍是 v4 或其他结构漂移），不要使用原地脚本，改用 SERVER.md 2.7 的 `migrate:data:prod` 迁入当前基线空库，或按 4.1 停机备份后 `db:reset:prod -- --yes`（会清空旧数据）。
+
+### 验证步骤与本次结果
+
+```bash
+npm run typecheck
+npm run build
+npm test          # 需要独立 PostgreSQL 17 测试库；目标库名必须 _test 结尾
+npm run smoke     # 需要独立测试环境与 WX_MOCK 配置
+```
+
+- 已验证（开发机，Node `v24.22.3`）：`tsc --noEmit`、`tsc -p tsconfig.json` 构建通过；`scripts/upgrade-voice-schema.ts --dry-run` 在缺少 `DATABASE_URL` 时按预期拒绝并输出中文错误；不依赖数据库的单元测试沿用本次提交前结果（17 个文件 74 项中 71 通过、3 项 Windows Unix Socket 跳过、0 失败）。
+- 未验证：本机无 PostgreSQL 17、Docker 与生产数据副本，原地升级脚本尚未在真实旧 v5 库上执行 `--dry-run`/`--yes` 与 `db:check:prod`；上线前必须在独立 `_test` 库或生产备份恢复出的测试库验证行数保留、`db:check` 通过、服务启动与语音重新生成，再执行生产。
+
 ## 2026-12-19 语音 edge-2 契约与 Live 契约细节补全
 
 本次发布提交：
