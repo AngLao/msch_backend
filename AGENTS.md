@@ -1,33 +1,36 @@
 # 陌上茶话 · 后端 Agent 入口（msch_backend）
 
-本仓库只保留精简入口；**完整开发规范、契约、运维与发布文档统一位于同步文档仓库 `workflow`**（本地同级目录 `../workflow/`）。
+完整开发规范、运维与契约文档统一维护在 `workflow` 仓库；本仓库只保留 `README.md` 与本入口。以下权限为长期有效，无需每次向用户申请。
 
-## 工作区边界
+## 工作区与读写权限
 
-- 默认只能查阅、修改当前 `msch_backend` 工作区；读取或写入 `../workflow/`、前端仓库 `../Score/` 或其他路径前，必须由用户在当前会话中明确授权。
-- 未经授权不得修改前端仓库；即使获授权读取/写入 `workflow`，也不得直接修改前端契约正文（由前端在 `frontend` 分支维护），需要对方配合时写提案或回执。
+- 源码：可自由修改当前 `msch_backend` 仓库。
+- 文档：可自由读写 `../workflow-backend/docs/backend/**`（位于 `backend` 分支 worktree）与 `../workflow-backend/inbox/backend/**`。
+- 共享状态：可自由只读 `../workflow/docs/sync/**`（`main` 上的状态快照与对账表）、`../workflow/docs/contracts/**`、`../workflow/docs/releases/**`，以及前端契约 `../workflow-frontend/docs/frontend/backend-api.md`（只读参考）。
+- 禁止：读写任何 `archive/` 目录（`../workflow/archive/`、各 worktree 的 `archive/`）；修改 `docs/frontend/**`、对方分支、`workflow` 的 `main` 分支或前端仓库 `../Score`（除非用户明确扩大授权）。
 
-## 必读约束（按需读取，完整内容以 `workflow` 为准）
+## 必读文档
 
-- 后端完整开发规范：`../workflow/docs/backend/development-standards.md`
-- 服务器部署、更新、数据库、备份与恢复：`../workflow/docs/backend/SERVER.md`
-- 后端发布记录与前端同步要求：`../workflow/docs/backend/RELEASE.md`
-- v5 重构内部契约背景：`../workflow/docs/backend/v5-refactor-contract.md`
-- 前端维护的接口契约：`../workflow/docs/frontend/backend-api.md`
-- 分支/合并/协同/CI-CD：`../workflow/README.md`、`../workflow/docs/workflow/branching-and-merge.md`、`../workflow/docs/workflow/ci-cd.md`
-- 契约提案、发布协同单、状态对账：`../workflow/docs/contracts/`、`../workflow/docs/releases/`、`../workflow/docs/sync/`、`../workflow/STATUS.md`
+- 完整后端规范：`../workflow-backend/docs/backend/development-standards.md`
+- 服务器部署、更新、数据库、备份恢复：`../workflow-backend/docs/backend/SERVER.md`
+- 后端发布记录：`../workflow-backend/docs/backend/RELEASE.md`
+- v5 重构内部契约背景：`../workflow-backend/docs/backend/v5-refactor-contract.md`
+- 前端维护的接口契约：`../workflow-frontend/docs/frontend/backend-api.md`
+- 协同与评审流程：`../workflow/docs/workflow/collaboration-and-ownership.md`、`../workflow/docs/workflow/branching-and-merge.md`
+- 端到端任务：使用 `../workflow/docs/contracts/` 中的 CHG；完成后写回执 `../workflow-backend/inbox/backend/<CHG-ID>.md`
 
-## 关键门禁（完整规则见上述规范）
+## 关键门禁与自动化
 
 ```bash
 npm run typecheck
 npm run build
-npm test          # 需要 PostgreSQL 17 测试库，库名必须以 _test 结尾
-npm run smoke     # 需要可用的独立测试环境与 WX_MOCK 配置
+npm test          # PostgreSQL 17 测试库，库名必须以 _test 结尾
+npm run smoke     # 独立测试环境 + WX_MOCK
 ```
 
-- 数据库结构唯一真相为 `db/schema.sql`（无顺序迁移链）；`db:reset`/`db:reset:prod` 为破坏性操作，生产必须先停机并完成可恢复离机备份，禁止把 `db:reset` 当常规检查。
-- 禁止提交 `dist/`、`node_modules/`、`.env`、密钥、日志；提交遵循 Conventional Commits；禁止 force push。
-- 文档迁移后，修改代码/接口/运维配置只更新 `workflow` 中对应文档（经授权或写回执 `inbox/backend/`），本仓库不再新增其他文档文件。
-- 提交后自动推送：首次克隆执行 `npm run setup:hooks` 启用 `.githooks/post-commit`（自动 `git push origin <当前分支>`，不 force；设置 `AUTO_PUSH=0` 可临时关闭）。推送触发 `.github/workflows/ci.yml` 运行 typecheck/build/test；服务器部署仍由维护者按 `docs/backend/SERVER.md` 手动执行。
+- 数据库唯一结构真相为 `db/schema.sql`（无迁移链）；`db:reset`/`db:reset:prod` 为破坏性操作，必须先停机并完成可恢复离机备份，禁止当常规检查。
+- 禁止提交 `dist/`、`node_modules/`、`.env`、密钥、日志；遵循 Conventional Commits；禁止 force push。
+- 首次克隆执行 `npm run setup:hooks` 启用 `.githooks/post-commit`：提交后自动 `git push origin <当前分支>` 到 GitHub（不 force；失败只警告；`AUTO_PUSH=0` 可临时关闭）。
+- 推送触发 GitHub Actions `.github/workflows/ci.yml`（Node 26 + PostgreSQL 17：typecheck/build/test）。GitHub 上只有后端源码流水线；服务器部署仍由维护者按 `SERVER.md` 手动执行。
+- 文档改动提交到 `backend` 分支（在 `../workflow-backend` 内提交），不得直接改 `main`；禁止读写 `archive/`。
 - 交付说明必须如实写明已验证与未验证项。
