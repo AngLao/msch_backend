@@ -40,7 +40,8 @@ export async function endGame(userId: string, gameId: string): Promise<LiveEndRe
         (member.kind === 'player' || member.kind === 'onlooker'),
     );
 
-    if (participantMembers.length === 0 && events.length === 0) {
+    // 无真实用户成员行或没有任何分数事件时，视为空场次：直接删除，不生成历史。
+    if (participantMembers.length === 0 || events.length === 0) {
       const endedAt = isoRequired(await currentTimestamp(client));
       await client.query('DELETE FROM desk.session_members WHERE session_id = $1', [
         session.id,

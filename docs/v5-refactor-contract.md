@@ -20,7 +20,7 @@
 - `desk.user_voice_clips`、`desk.admin_audit_log` 保留。
 - `desk.schema_meta`：单行 schema version/checksum/applied_at。
 
-不可变约束：`score_events` 拒绝 UPDATE/DELETE/TRUNCATE；已结束 session 拒绝 UPDATE/DELETE/TRUNCATE，其成员拒绝插入/更新/删除，事件拒绝插入；session/FEED 的 UPDATE/DELETE/TRUNCATE 规则按报告实现。结束操作只冻结 session、写个人 feed 事件与 outbox，不再复制成员/流水。没有真实用户成员且没有事件的活动 session 结束时可删除，返回 `completionSeq: null`。
+不可变约束：`score_events` 拒绝 UPDATE/DELETE/TRUNCATE；已结束 session 拒绝 UPDATE/DELETE/TRUNCATE，其成员拒绝插入/更新/删除，事件拒绝插入；session/FEED 的 UPDATE/DELETE/TRUNCATE 规则按报告实现。结束操作只冻结 session、写个人 feed 事件与 outbox，不再复制成员/流水。没有真实用户成员或没有任何事件的活动 session 结束时可删除，返回 `completionSeq: null`；只有同时存在真实用户成员与至少一条事件时才保留为历史。
 
 ## 2. 协议 v5
 

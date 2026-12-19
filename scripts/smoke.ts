@@ -1630,6 +1630,30 @@ async function main(): Promise<void> {
     });
     assert.equal(emptyHistory.items.some((item) => item.gameId === emptyRoom.gameId), false);
 
+    // 有真实用户成员但没有事件：结束同样删除 session 并返回 completionSeq: null
+    const noEventRoom = await adminClient.call<LiveStartResult>('/live/startRoom', { roomNo: 2 });
+    const noEventJoin = await u2Client.call<LiveJoinResult>('/live/join', {
+      gameId: noEventRoom.gameId,
+    });
+    assert.equal(noEventJoin.gameId, noEventRoom.gameId);
+    const noEventEnded = await adminClient.call<LiveEndResult>('/live/endGame', {
+      gameId: noEventRoom.gameId,
+    });
+    assert.equal(noEventEnded.alreadyEnded, false);
+    assert.equal(noEventEnded.completionSeq, null);
+    await adminClient.expectCode('/live/getSnapshot', { gameId: noEventRoom.gameId }, 205);
+    await u2Client.expectCode('/live/getSnapshot', { gameId: noEventRoom.gameId }, 205);
+    const noEventHistory = await adminClient.call<AdminHistoryListResult>(
+      '/admin/history/list',
+      { roomNo: 2 },
+    );
+    assert.equal(noEventHistory.items.length, 0);
+    const roomsAfterNoEvents = await adminClient.call<LiveRoomsResult>('/live/getRooms', {});
+    assert.equal(
+      roomsAfterNoEvents.rooms.find((room) => room.roomNo === 2)?.active,
+      null,
+    );
+
     // ---- 历史同步（schema 2）与详情（无 contentHash/recordCount/records） ----
     const synced = await u1Client.call<HistorySyncResult>('/history/sync', { cursor: '0' });
     assert.equal(synced.schemaVersion, 2);

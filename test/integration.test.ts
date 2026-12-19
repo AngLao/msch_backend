@@ -1993,7 +1993,8 @@ test('并发结束只产生一条 completionSeq 与一组 feed/outbox；结束�
   assert.equal(feedForFirst.rows[0]?.payload.finalRevision, finalRevision);
   assert.equal(feedForFirst.rows[0]?.payload.eventCount, 1);
 
-  // 结束与给分并发：两者都先锁 session 行，结果必须是“给分先成功，结束包含它”或“结束先成功，给分 205”。
+  // 结束与给分并发：两者都先锁 session 行，结果必须是“给分先成功，结束包含它”或“结束先成功，
+  // 此时没有事件，session 被删除且给分返回 205”。
   const raceGameId = await startAndJoin(2, ['admin', 'u1']);
   const u1Race = await memberIdOf(raceGameId, 'u1');
   const [giveResult, endResult] = await Promise.allSettled([
@@ -2009,18 +2010,18 @@ test('并发结束只产生一条 completionSeq 与一组 feed/outbox；结束�
   if (endResult.status !== 'fulfilled') throw new Error('end result unavailable');
   const endedRace = endResult.value;
   assert.equal(endedRace.alreadyEnded, false);
-  assert.ok(endedRace.completionSeq);
-  const detail = await historyService.getHistoryGame('admin', raceGameId);
-  assert.deepEqual(historyDomain.validateHistoryDetail(detail), []);
-  assert.equal(detail.finalRevision, endedRace.revision);
-  assert.equal(detail.completionSeq, endedRace.completionSeq);
-  const raceFeed = await pool.query<{ user_id: string; payload: Record<string, unknown> }>(
-    `SELECT user_id, payload FROM desk.session_feed_events
-     WHERE session_id = $1 AND event_type = 'game_completed'`,
-    [raceGameId],
-  );
-  assert.equal(raceFeed.rowCount, 2);
   if (giveResult.status === 'fulfilled') {
+    assert.ok(endedRace.completionSeq);
+    const detail = await historyService.getHistoryGame('admin', raceGameId);
+    assert.deepEqual(historyDomain.validateHistoryDetail(detail), []);
+    assert.equal(detail.finalRevision, endedRace.revision);
+    assert.equal(detail.completionSeq, endedRace.completionSeq);
+    const raceFeed = await pool.query<{ user_id: string; payload: Record<string, unknown> }>(
+      `SELECT user_id, payload FROM desk.session_feed_events
+       WHERE session_id = $1 AND event_type = 'game_completed'`,
+      [raceGameId],
+    );
+    assert.equal(raceFeed.rowCount, 2);
     assert.equal(giveResult.value.revision, (BigInt(endedRace.revision) - 1n).toString());
     assert.equal(detail.eventCount, 1);
     assert.equal(detail.members.find((member) => member.userId === 'admin')?.score, -15);
@@ -2030,37 +2031,47 @@ test('并发结束只产生一条 completionSeq 与一组 feed/outbox；结束�
     assert.equal(u1Feed?.payload.myFinalScore, 15);
     assert.equal(u1Feed?.payload.finalRevision, endedRace.revision);
     assert.equal(raceFeed.rows.find((row) => row.user_id === 'admin')?.payload.myFinalScore, -15);
+    assert.equal(detail.members.reduce((sum, member) => sum + member.score, 0), 0);
+    // 无论竞争结果如何，同一场次只结束一次、只生成一组 feed 与 outbox。
+    const raceCounts = await pool.query<{ feed: string; outbox: string }>(
+      `SELECT
+         (SELECT count(*)::text FROM desk.session_feed_events WHERE session_id = $1) AS feed,
+         (SELECT count(*)::text FROM desk.outbox_messages WHERE session_id = $1) AS outbox`,
+      [raceGameId],
+    );
+    assert.deepEqual(raceCounts.rows[0], { feed: '2', outbox: '2' });
   } else {
+    assert.equal(endedRace.completionSeq, null);
     assert.equal(giveResult.status, 'rejected');
     if (giveResult.status !== 'rejected') throw new Error('give result unavailable');
     assert.equal(giveResult.reason instanceof errors.BizError, true);
     assert.equal((giveResult.reason as InstanceType<typeof errors.BizError>).code, 205);
-    assert.equal(detail.eventCount, 0);
-    assert.equal(detail.members.find((member) => member.userId === 'admin')?.score, 0);
-    assert.equal(detail.members.find((member) => member.userId === 'u1')?.score, 0);
-    for (const row of raceFeed.rows) {
-      assert.equal(row.payload.eventCount, 0);
-      assert.equal(row.payload.myFinalScore, 0);
-      assert.equal(row.payload.finalRevision, endedRace.revision);
-    }
+    assert.equal(
+      (await pool.query('SELECT 1 FROM desk.sessions WHERE id = $1', [raceGameId])).rowCount,
+      0,
+    );
+    const raceCounts = await pool.query<{ feed: string; outbox: string; events: string }>(
+      `SELECT
+         (SELECT count(*)::text FROM desk.session_feed_events WHERE session_id = $1) AS feed,
+         (SELECT count(*)::text FROM desk.outbox_messages WHERE session_id = $1) AS outbox,
+         (SELECT count(*)::text FROM desk.score_events WHERE session_id = $1) AS events`,
+      [raceGameId],
+    );
+    assert.deepEqual(raceCounts.rows[0], { feed: '0', outbox: '0', events: '0' });
+    await assert.rejects(
+      historyService.getHistoryGame('admin', raceGameId),
+      (error: unknown) => assertBizError(error, 205),
+    );
   }
-  assert.equal(detail.members.reduce((sum, member) => sum + member.score, 0), 0);
-  // 无论竞争结果如何，同一场次只结束一次、只生成一组 feed 与 outbox。
-  const raceCounts = await pool.query<{ feed: string; outbox: string }>(
-    `SELECT
-       (SELECT count(*)::text FROM desk.session_feed_events WHERE session_id = $1) AS feed,
-       (SELECT count(*)::text FROM desk.outbox_messages WHERE session_id = $1) AS outbox`,
-    [raceGameId],
-  );
-  assert.deepEqual(raceCounts.rows[0], { feed: '2', outbox: '2' });
 });
 
-test('空房间结束删除 session 并返回 completionSeq null；无流水的真实用户对局仍保留历史', async () => {
+test('无真实用户成员或无事件的活动 session 结束删除并返回 completionSeq null；同时有真实用户与事件才保留历史', async () => {
   await setupUsers();
   const streamBefore = await pool.query<{ last_completion_seq: string; last_event_seq: string }>(
     'SELECT last_completion_seq, last_event_seq FROM desk.session_stream_state WHERE id = 1',
   );
 
+  // 1) 既无真实用户成员也无事件：删除。
   const empty = await liveQuery.startRoom('admin', 1);
   const endedEmpty = await liveEnd.endGame('admin', empty.gameId);
   assert.equal(endedEmpty.alreadyEnded, false);
@@ -2118,10 +2129,73 @@ test('空房间结束删除 session 并返回 completionSeq null；无流水的�
     (error: unknown) => assertBizError(error, 205),
   );
 
-  // 同一房间可以重新开局；有真实用户但无流水的对局保留为历史。
+  // 2) 有真实用户成员但没有事件：同样删除，不生成历史。
+  const noEventRoom = await liveQuery.startRoom('admin', 1);
+  assert.notEqual(noEventRoom.gameId, empty.gameId);
+  await joinAs('admin', noEventRoom.gameId);
+  const endedNoEvents = await liveEnd.endGame('admin', noEventRoom.gameId);
+  assert.equal(endedNoEvents.alreadyEnded, false);
+  assert.equal(endedNoEvents.completionSeq, null);
+  assert.equal(endedNoEvents.gameId, noEventRoom.gameId);
+  assert.match(endedNoEvents.endedAt, /^\d{4}-\d{2}-\d{2}T/);
+  assert.equal(
+    (await pool.query('SELECT 1 FROM desk.sessions WHERE id = $1', [noEventRoom.gameId])).rowCount,
+    0,
+  );
+  assert.equal(
+    (
+      await pool.query('SELECT 1 FROM desk.session_members WHERE session_id = $1', [
+        noEventRoom.gameId,
+      ])
+    ).rowCount,
+    0,
+  );
+  const afterNoEvents = await pool.query<{
+    sessions: string;
+    members: string;
+    events: string;
+    feed: string;
+    outbox: string;
+  }>(
+    `SELECT
+       (SELECT count(*)::text FROM desk.sessions) AS sessions,
+       (SELECT count(*)::text FROM desk.session_members) AS members,
+       (SELECT count(*)::text FROM desk.score_events) AS events,
+       (SELECT count(*)::text FROM desk.session_feed_events) AS feed,
+       (SELECT count(*)::text FROM desk.outbox_messages) AS outbox`,
+  );
+  assert.deepEqual(afterNoEvents.rows[0], {
+    sessions: '0',
+    members: '0',
+    events: '0',
+    feed: '0',
+    outbox: '0',
+  });
+  const streamAfterNoEvents = await pool.query<{
+    last_completion_seq: string;
+    last_event_seq: string;
+  }>('SELECT last_completion_seq, last_event_seq FROM desk.session_stream_state WHERE id = 1');
+  assert.deepEqual(streamAfterNoEvents.rows[0], streamBefore.rows[0]);
+  await assert.rejects(
+    liveQuery.getSnapshot('admin', noEventRoom.gameId),
+    (error: unknown) => assertBizError(error, 205),
+  );
+  await assert.rejects(
+    historyService.getHistoryGame('admin', noEventRoom.gameId),
+    (error: unknown) => assertBizError(error, 205),
+  );
+
+  // 3) 同时有真实用户成员与事件：保留为历史。
   const restarted = await liveQuery.startRoom('admin', 1);
-  assert.notEqual(restarted.gameId, empty.gameId);
+  assert.notEqual(restarted.gameId, noEventRoom.gameId);
   const adminM = await joinAs('admin', restarted.gameId);
+  const u1M = await joinAs('u1', restarted.gameId);
+  await liveScore.giveScore('admin', {
+    gameId: restarted.gameId,
+    receiverMemberId: u1M,
+    score: 10,
+    opId: 'kept-event',
+  });
   const kept = await liveEnd.endGame('admin', restarted.gameId);
   assert.equal(kept.alreadyEnded, false);
   assert.equal(kept.completionSeq, '1');
@@ -2132,33 +2206,45 @@ test('空房间结束删除 session 并返回 completionSeq null；无流水的�
   assert.deepEqual(keptSession.rows[0], { status: 2, completion_seq: '1' });
 
   const feed = await pool.query<{ user_id: string; payload: Record<string, unknown> }>(
-    `SELECT user_id, payload FROM desk.session_feed_events ORDER BY event_seq`,
+    `SELECT user_id, payload FROM desk.session_feed_events
+     WHERE session_id = $1 ORDER BY event_seq`,
+    [restarted.gameId],
   );
-  assert.equal(feed.rowCount, 1);
-  assert.equal(feed.rows[0]?.user_id, 'admin');
-  assert.deepEqual(feed.rows[0]?.payload, {
-    gameId: restarted.gameId,
-    completionSeq: '1',
-    roomNo: 1,
-    gameName: '大房',
-    endedAt: kept.endedAt,
-    finalRevision: kept.revision,
-    participantCount: 1,
-    eventCount: 0,
-    myFinalScore: 0,
-  });
+  assert.equal(feed.rowCount, 2);
+  assert.deepEqual(
+    feed.rows.map((row) => row.user_id).sort(),
+    ['admin', 'u1'],
+  );
+  for (const row of feed.rows) {
+    assert.deepEqual(row.payload, {
+      gameId: restarted.gameId,
+      completionSeq: '1',
+      roomNo: 1,
+      gameName: '大房',
+      endedAt: kept.endedAt,
+      finalRevision: kept.revision,
+      participantCount: 2,
+      eventCount: 1,
+      myFinalScore: row.user_id === 'admin' ? -10 : 10,
+    });
+  }
   const outboxRows = await pool.query<{ recipient_user_id: string; session_id: string }>(
     'SELECT recipient_user_id, session_id FROM desk.outbox_messages',
   );
-  assert.deepEqual(outboxRows.rows, [
-    { recipient_user_id: 'admin', session_id: restarted.gameId },
-  ]);
+  assert.deepEqual(
+    outboxRows.rows.sort((left, right) => left.recipient_user_id.localeCompare(right.recipient_user_id)),
+    [
+      { recipient_user_id: 'admin', session_id: restarted.gameId },
+      { recipient_user_id: 'u1', session_id: restarted.gameId },
+    ],
+  );
 
   const detail = await historyService.getHistoryGame('admin', restarted.gameId);
   assert.deepEqual(historyDomain.validateHistoryDetail(detail), []);
-  assert.equal(detail.participantCount, 1);
-  assert.equal(detail.eventCount, 0);
-  assert.equal(detail.members.find((member) => member.memberId === adminM)?.score, 0);
+  assert.equal(detail.participantCount, 2);
+  assert.equal(detail.eventCount, 1);
+  assert.equal(detail.members.find((member) => member.memberId === adminM)?.score, -10);
+  assert.equal(detail.members.find((member) => member.memberId === u1M)?.score, 10);
 });
 
 test('历史详情直接读取 session/member/event：schemaVersion=2、无旧字段、仅参与者可读', async () => {
