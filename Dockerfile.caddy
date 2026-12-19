@@ -1,9 +1,7 @@
 FROM caddy:2-builder AS builder
 ENV GOPROXY=https://goproxy.cn,direct
 ENV GOSUMDB=sum.golang.google.cn
-RUN xcaddy build \
-    --with github.com/caddy-dns/alidns \
-    --with github.com/mastercactapus/caddy2-proxyprotocol
+RUN xcaddy build --with github.com/caddy-dns/alidns
 
 FROM caddy:2-alpine
 COPY --from=builder /usr/bin/caddy /usr/bin/caddy

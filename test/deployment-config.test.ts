@@ -25,7 +25,8 @@ test('公网只发布 35338，管理台只绑定局域网地址且不经过公�
   assert.match(caddyfile, /reverse_proxy api:3100/);
   assert.match(caddyfile, /proxy_protocol\s*\{/);
   assert.match(caddyfile, /header_up X-Forwarded-For \{http\.request\.remote\.host\}/);
-  assert.match(caddyDockerfile, /caddy2-proxyprotocol/);
+  assert.match(caddyDockerfile, /github\.com\/caddy-dns\/alidns/);
+  assert.doesNotMatch(caddyDockerfile, /caddy2-proxyprotocol/);
 
   assert.match(envExample, /^PUBLIC_BASE_URL=https:\/\/anglaoworkshop\.xyz:35338$/m);
   assert.match(envExample, /^ADMIN_BIND_IP=192\.168\.1\.10$/m);
