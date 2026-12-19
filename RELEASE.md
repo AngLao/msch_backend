@@ -2,6 +2,49 @@
 
 本仓库为独立后端仓库 `msch_backend`；服务器部署、更新、数据库初始化/重置、备份与恢复、凭据轮换和故障排查以 [SERVER.md](SERVER.md) 为准。拆分前合并仓库时期的历史发布记录已归档，不再随本仓库维护。
 
+## 2026-12-19 台板普通用户化、老板角色与注销隔离
+
+本次发布提交：
+- 代码、测试与文档：`609d768`（`feat(role): 台板普通用户化、老板角色与注销隔离`）。
+- 发布记录：本次发布记录提交（`docs(release): 记录台板普通用户、老板角色与注销隔离`）。
+
+### 内容与数据影响
+
+- 角色：`desk.users.role` 扩展为 `user/admin/boss`；`boss` 拥有 `admin` 全部业务 RPC 权限（老板可通过现有 `/admin/history/list` 按台板 `userId` 查阅全部历史），不新增专属接口；Web 管理台仍使用独立环境变量账号密码。`scripts/admin.ts` 新增 `grant-boss`/`revoke-boss` 命令，`admin.js` 显示老板角色。
+- 台板：基线预置普通用户「台板」（固定 ID `000000000000000000000001`，`role='user'`，`openid='system:taiban'`）；`session_members.kind` 移除 `taiban`，台板成员为普通 `player`，参与人数/参与者统计、给分退分、历史与管理历史筛选；`isTaiBan`、`taiBanHadEvent` 按台板用户 ID 派生。`/live/addTaiBan` 以普通 `player` 加入；`/live/closeTaiBan` 将活动成员行改为 `state='left'` 保留成员与全部流水，不再删除或要求无事件；重新开启生成新成员行。
+- 成员展示：保留 `session_members.name/avatar_url/color` 快照；改名/换头像同步更新进行中场次活动成员快照；旧头像文件仅在没有任何 `session_members.avatar_url` 引用时清理。
+- 注销：`/user/logOff` 只写 `deleted_at` 注销标记，不删除 `users` 行、昵称、头像、历史、成员行、流水或头像文件；正在进行中场次有活动成员行或为桌主时返回 `201` 禁止注销；`/live/join` 以用户行 `FOR SHARE` 与注销串行化。注销后同一 `openid` 可重新注册：`desk.users.openid` 唯一的全局约束改为部分唯一索引 `uq_users_active_openid (openid) WHERE deleted_at IS NULL`，新注册生成新的 `users.id`（`role='user'`，昵称重新设置，头像为 `NULL` 需重新上传）；旧历史保留旧 `userId` 与成员快照，新账号因 `userId` 不同无法读取旧历史，其他用户与管理员/老板查看旧历史不受影响。
+- `db/schema.sql` 结构变更：`users.role` CHECK、`openid` 部分唯一索引、台板普通用户 seed、`session_members.kind` 去掉 `taiban` 并删除 `uq_session_members_active_taiban`；其余表结构不变。因为单基线结构变化，**生产必须先停机、完成并验证离机备份，再执行 `db:reset:prod -- --yes` 重建（会丢弃旧数据）**；测试环境从新基线重建。
+- 契约：协议仍为 `protocolVersion: 5`，无新增接口/帧；用户 `role` 新增 `boss`；`MemberDto.kind` 不再返回 `taiban`，台板成员 `kind='player'` 且 `userId` 非空，`isTaiBan` 仍保留；历史 schema 2 字段结构不变。小程序需同步识别 `role='boss'`、台板普通玩家语义与注销后重新注册的新 `userId` 行为；前端仓库 `docs/backend-api.md` 由前端自己的会话更新，需同步发布前端以展示老板身份并适配台板成员字段。
+- 已验证：`tsc --noEmit`、`tsc -p tsconfig.json` 构建通过；非集成单元测试 `71` 通过、`3` 个依赖 Unix Socket 的平台用例跳过、`0` 失败（Node 24.22.3 运行，Node 26 环境建议在服务器/CI 复跑）。
+- 未验证：本机无 PostgreSQL 17 测试库与 Docker，`test/integration.test.ts`（已同步更新台板/老板/注销隔离用例）与 `npm run smoke` 未执行；上线前必须在独立 `_test` 测试库执行 `npm test` 与 `npm run smoke`。
+
+### 推送与服务器更新命令（维护者手动执行）
+
+```bash
+# 本地：推送（本次提交不自动推送）
+git push origin main
+
+cd /home/anglao/msch_backend
+git pull --ff-only origin main
+
+# 1. 先停机并完成、校验可恢复的离机数据库备份
+# 2. 按单基线重建数据库（会清空旧用户、场次、历史与账本）
+docker compose exec api npm run db:reset:prod -- --yes
+docker compose exec api npm run db:check:prod
+
+# 3. 重建并启动 API/管理台（如启用 admin profile）
+docker compose build api
+docker compose up -d --no-deps api
+docker compose --profile admin build admin
+docker compose --profile admin up -d --no-deps admin
+
+# 4. 初始化后重新注册管理员并授权（老板用 grant-boss）
+docker compose exec api npm run admin -- grant '<openid>'
+```
+
+> 重建后基线仅含房间与台板普通用户；旧数据如需保留必须按 SERVER.md 备份恢复流程评估，不得把 `db:reset` 当常规操作。前端与后端需在升级窗口同步发布并回归台板、老板历史、注销/复注册与历史查看。
+
 ## 2026-12-19 宿主入口代理保留真实 IPv4/IPv6 地址并记录地址族
 
 本次发布提交：
