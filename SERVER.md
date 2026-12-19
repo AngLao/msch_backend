@@ -68,7 +68,7 @@ sysmon（宿主机网络命名空间、只读根文件系统、非 root、无发
 - 健康检查用于启动顺序和状态展示；容器进入 `unhealthy` 不会自动重启，需要按本文人工处理。
 - 生产镜像由 Docker 构建并按 Compose 服务名管理，没有按 Git 提交保留的镜像标签；代码回滚靠重新构建稳定提交，不能假设旧镜像仍在本地可用。
 - 管理台默认关闭（未启用 `admin` profile 时不监听/不映射管理端口）；启用后只绑定 `.env` 指定的局域网地址，仅局域网可访问，公网 35338 不提供管理台页面。管理台不是公网小程序接口的一部分，仍使用独立登录凭据、同源校验、CSRF、登录限速和会话 Cookie 保护。
-- 数据库结构只由 `db/schema.sql` 定义，不再有 `migrations/` 顺序迁移链或 `migrate` 命令；当前也没有旧 v4 数据到 v5 的搬运/导入脚本。v4→v5 或后续任何基线结构变化都只能停机、完成并验证离机备份后执行 `db:reset:prod -- --yes` 重建 `desk` schema，旧用户、进行中场次、历史与账本数据会被丢弃（如需留档只能保留旧版备份离机存放，v5 不读取旧结构）。
+- 数据库结构只由 `db/schema.sql` 定义，不再有 `migrations/` 顺序迁移链或旧 `migrate` 命令。结构变化默认需停机、完成并验证离机备份后执行 `db:reset:prod -- --yes` 重建（旧数据丢弃）；需要保留数据时：仅本次语音 edge-2 结构变化用 `npm run upgrade:voice:prod -- --yes` 原地重建派生语音缓存表（保留用户、场次、历史、流水、outbox 与审计，见 4.3），跨基线/旧库到新空库用 `npm run migrate:data:prod` 复制迁移（见 2.7）。旧结构不被新版本直接读写。
 
 ## 2. 首次部署
 
@@ -111,7 +111,7 @@ curl -fsS https://anglaoworkshop.xyz:35338/healthz
 
 确认服务与数据正常、观察一段时间后，再删除旧目录 `/home/anglao/moshang` 和临时备份 `.moshang-backend.env.bak`；旧 GitHub 仓库 `AngLao/msch` 仅作历史归档，不再用于部署。
 
-> 上述从合并仓库切换到独立后端仓库的步骤仅用于历史环境。如果服务器上仍保留 v4 的 `pgdata` 并要升级到当前 v5，克隆后不能直接 `docker compose up -d` 期待旧数据可用，必须按第 4.1 节先停机备份，再执行 `db:reset:prod -- --yes` 重建数据库并启动 v5。
+> 上述从合并仓库切换到独立后端仓库的步骤仅用于历史环境。如果服务器上仍保留 v4 的 `pgdata` 并要升级到当前 v5，克隆后不能直接 `docker compose up -d` 期待旧数据可用，必须按第 4.1 节先停机备份；如需保留旧数据按 2.7 迁移到新基线空库，否则执行 `db:reset:prod -- --yes` 重建数据库并启动 v5。
 
 ### 2.3 配置 `.env`
 
@@ -160,8 +160,8 @@ docker compose logs --tail=100 backup
 - 首次 `docker compose build` 会构建 `api` 和内置阿里云 DNS 插件的 Caddy 镜像，后者要拉取 Go 模块，可能较慢。中途失败先检查出站网络和 Docker 构建日志。
 - 生产镜像构建不复制 `test/`（`.dockerignore` 已排除测试目录），测试通过本地或 CI 的 `npm test` 执行。不要在 `Dockerfile` 中恢复 `COPY test ./test`，否则构建上下文缺少该目录时会报 `"/test": not found`。
 - 数据库结构唯一真相是 `db/schema.sql`（镜像已复制 `db/`，不再复制 `migrations/`）。`db:init:prod` 只允许空 `desk` schema，创建表、索引、触发器、初始房间与 `desk.schema_meta`（`version=1`、`checksum=db/schema.sql` 的 SHA-256、`applied_at`）；`db:check:prod` 校验 `schema_meta` 的版本与校验和；`db:reset:prod` 必须显式追加 `-- --yes`，会 `DROP SCHEMA desk CASCADE` 后按基线重建且不会自动备份。
-- 如果服务器上已有 v4 的 `pgdata` 数据卷，不要按首次部署执行 `db:init:prod`（旧 `desk` schema 非空会被拒绝）；请直接按第 4.1 节做 v5 破坏性升级：先停机并验证离机备份，再执行 `docker compose run --rm --no-deps api npm run db:reset:prod -- --yes`。该操作丢弃旧用户、进行中场次、历史与账本，且没有数据搬运脚本。
-- 不要手工修改 `desk.schema_meta` 或尝试恢复旧 `desk.schema_migrations` 表；当前版本没有 `migrate`/`migrate:prod` 命令，也不执行 `001`–`009` 迁移文件。首次启动后 `backup` 服务会立即生成第一份备份，之后每 12 小时一次。
+- 如果服务器上已有 v4 的 `pgdata` 数据卷，不要按首次部署执行 `db:init:prod`（旧 `desk` schema 非空会被拒绝）；按第 4.1 节先停机并验证离机备份，再迁移数据或执行 `db:reset:prod -- --yes`（重置会丢弃旧用户、进行中场次、历史与账本；保留旧数据见 2.7 的 `migrate:data:prod` 到按当前基线初始化的空库）。
+- 不要手工修改 `desk.schema_meta` 或尝试恢复旧 `desk.schema_migrations` 表；当前没有旧 `migrate`/`migrate:prod` 迁移链，也不执行 `001`–`009` 迁移文件。保留数据的迁移使用 `migrate:data:prod`（新空库复制）或本次语音结构专用的 `upgrade:voice:prod`（原地升级，见 4.3）。首次启动后 `backup` 服务会立即生成第一份备份，之后每 12 小时一次。
 - 公网 `35338` 由 host-network 的 `edge` 直接监听；`api` 只把容器入口发布到宿主机回环 `127.0.0.1:35339:35338` 供 `edge` 转发，不发布公网端口；`caddy`、`db` 不发布宿主机端口。启用 `admin` profile 时，`admin` 额外把容器 3200 发布到 `.env` 的局域网地址 `ADMIN_BIND_IP:ADMIN_LOCAL_PORT`（仅局域网可访问，默认回环兜底 `127.0.0.1:9443`）。
 - Caddy 首次申请证书需要一段时间，失败时看 `docker compose logs caddy`，确认 DNS、RAM 权限、AccessKey 和出站网络。
 
@@ -227,7 +227,7 @@ docker compose exec api npm run admin -- revoke-boss '<openid>'
 - 授权使用真实 `openid`，不使用内部成员 `id`，不要把 `<openid>` 或尖括号原样传入。找不到用户时工具会明确提示，先确认该微信用户已完成注册并重新复制 `list` 中的完整 `openid`。
 - 授权成功会输出“已授予管理员”/“已授予老板”和实际 `role`。角色每次请求从数据库读取，立即生效，不需要重启 API 或重新签发 token。
 - 管理员在小程序重新进入「我的」后会看到「管理员」标识以及「房间管理」「全部历史」入口。若 `list` 已显示 `role=admin` 但小程序仍没有入口，先切到其他页面再返回「我的」或重新打开小程序；仍无效则确认可用 `api` 容器是按下文第 4 节重建的新版本，并且小程序已重新编译发布。
-- 如果提示 `missing script: admin`，说明服务器运行的 `api` 镜像还是旧版本，需按第 4 节拉取代码、重建 `api` 并重建容器；如果提示数据库缺少 `desk.users`/`role` 或结构版本不匹配，说明数据库尚未初始化为当前基线：首次部署按第 2.4 节执行 `db:init:prod`，已有旧 v4 数据则按第 4.1 节停机备份后执行 `db:reset:prod -- --yes`（会清空旧数据），随后用 `db:check:prod` 校验。不要手工改表结构。`api` 容器未运行时，可把 `exec api` 换成 `run --rm --no-deps api`。
+- 如果提示 `missing script: admin`，说明服务器运行的 `api` 镜像还是旧版本，需按第 4 节拉取代码、重建 `api` 并重建容器；如果提示数据库缺少 `desk.users`/`role` 或结构版本不匹配，说明数据库尚未更新为当前基线：首次部署按第 2.4 节执行 `db:init:prod`；已有旧 v4 数据按第 4.1 节停机备份后选择 `migrate:data:prod` 迁入新基线空库或 `db:reset:prod -- --yes`（会清空旧数据）；仅本次语音 edge-2 结构变化按 4.3 执行 `upgrade:voice:prod -- --yes` 原地升级。随后用 `db:check:prod` 校验。不要手工改表结构。`api` 容器未运行时，可把 `exec api` 换成 `run --rm --no-deps api`。
 - `nickname`、`avatar_url` 分别是注册名称和头像地址；`role` 为 `user`、`admin` 或 `boss`。`openid` 在本地 `WX_MOCK=1` 联调时为 `mock:` 开头的模拟值，生产环境是真实微信 openid；查询结果只在受控运维终端查看。基线还会预置 `nickname='台板'`、`role='user'` 的普通台板用户，供场次台板成员与历史筛选使用。
 - 应用内不提供任命或撤销管理员。需要多个管理员时，让其他管理员也先注册并执行同样的 `grant`；如该管理员当前是某个房间的桌主，可由其他管理员在小程序中转移桌主。
 - 房间列表来自 `desk.rooms` 中 `enabled=true` 的行并按 `room_no` 排序；基线初始化 `1`、`2`、`3` 号桌，默认展示名为「大房」「小房」「四楼」，业务不再写死 1–3。同一房间同时只能有一场进行中的 session；每次结束并重新开始都会生成新 session，上一场成员和分数不会带入。
@@ -349,11 +349,11 @@ ss -ltn | grep -E ':(35338|9443|443)\b' || true
 
 ## 4. 更新发布
 
-更新前先按第 5 节做一次数据库备份；涉及新版本的业务验证时，优先在本地/测试环境跑通。发布过程会有短暂的 API 重建窗口，客户端会自动重连并重新拉取数据。自 v5 起数据库结构只由 `db/schema.sql` 定义，不再有 `migrations/` 顺序迁移文件、`desk.schema_migrations` 或 `migrate:prod` 命令；旧迁移链（`001`–`009`）只保留在历史发布记录中供追溯，**不用于当前部署**。
+更新前先按第 5 节做一次数据库备份；涉及新版本的业务验证时，优先在本地/测试环境跑通。发布过程会有短暂的 API 重建窗口，客户端会自动重连并重新拉取数据。自 v5 起数据库结构只由 `db/schema.sql` 定义，不再有 `migrations/` 顺序迁移文件、`desk.schema_migrations` 或旧 `migrate` 命令；旧迁移链（`001`–`009`）只保留在历史发布记录中供追溯，**不用于当前部署**。保留数据的升级使用 `migrate:data:prod`（复制到新基线空库，见 2.7）或本次语音结构专用的 `upgrade:voice:prod`（原地升级，见 4.3）。
 
 ### 4.1 v5 破坏性升级（旧 v4 服务器 → 当前版本）
 
-本次升级是破坏性数据模型与协议升级：`desk` schema 改为 `sessions/session_members/score_events` 事件账本，协议升级为 `protocolVersion: 5`，且**不提供旧用户、进行中场次、历史或流水的搬运/导入脚本**。执行 `db:reset:prod -- --yes` 会 `DROP SCHEMA desk CASCADE` 并按 `db/schema.sql` 重建为空的 v5 基线：旧用户、进行中场次、历史、成员、流水与可见性记录全部丢弃；v5 也不读取旧 v4 表结构。旧数据如需留档，只能在升级前把备份文件复制到服务器之外作为离线存档（v5 不能直接使用该备份；回退见 4.3）。
+本次升级是破坏性数据模型与协议升级：`desk` schema 改为 `sessions/session_members/score_events` 事件账本，协议升级为 `protocolVersion: 5`。如需保留旧 v4 用户、场次、历史与流水，可按 2.7 把旧库复制迁移到按当前基线初始化的空目标库（`npm run migrate:data:prod`，旧 `taiban` 成员行映射为预置台板普通用户的 `player` 行）；否则执行 `db:reset:prod -- --yes` 会 `DROP SCHEMA desk CASCADE` 并按 `db/schema.sql` 重建为空的 v5 基线，旧用户、进行中场次、历史、成员、流水与可见性记录全部丢弃。v5 不直接读取旧 v4 表结构；如需留档，可在升级前把备份文件复制到服务器之外（回退见 4.4）。
 
 升级窗口内旧 v4 小程序无法使用（会收到 `close 4402`），必须与前端 v5 同窗口切换。步骤：
 
@@ -440,9 +440,48 @@ docker compose run --rm --no-deps api npm run db:check:prod   # 只读校验，�
 curl -fsS https://anglaoworkshop.xyz:35338/healthz
 ```
 
-若本次 `db/schema.sql` 有变化，单基线模式下没有增量迁移可执行，必须按 4.1 的“停机、离机备份、`db:reset:prod -- --yes`、重建”处理；这会丢弃旧数据。任何情况下都不要执行旧 `migrate` 命令或手工修改 `desk.schema_meta`。
+若本次 `db/schema.sql` 有变化，根据变更范围选择：仅本次语音 edge-2 结构变化（`user_voice_clips` 加 `voice_variant/kind`、新增 `voice_score_clips`）按 4.3 执行 `upgrade:voice:prod -- --yes` 原地保留数据；其他/跨基线变化按 2.7 使用 `migrate:data:prod` 复制到当前基线空库，或按 4.1 停机备份后 `db:reset:prod -- --yes`（会丢弃旧数据）。任何情况下都不要执行旧 `migrate` 命令或手工修改 `desk.schema_meta`。
 
-### 4.3 回退上一版应用
+### 4.3 语音 edge-2 结构升级（原地保留现有数据）
+
+适用于当前数据库已是 v5 基线、仅本次将 `user_voice_clips` 升级为带 `voice_variant/kind` 的新结构并新增 `voice_score_clips` 的情况。脚本在单事务内重建这两张**派生语音缓存表**并更新 `schema_meta`，保留全部用户、场次、成员、分数流水、历史同步事件、可见性、outbox、审计与序列数据。旧 `STATIC_DIR/voice` 文件不会被新布局读取，服务端会在启动/查询时按 `female` 四种方言重新生成 `给/收到` 与 1–99 分整句；可在备份后清理旧文件。
+
+```bash
+cd /home/anglao/msch_backend
+git pull --ff-only origin main
+# 0. 先按第 5 节备份，并把备份复制到服务器之外并验证可恢复
+docker compose build api
+
+# 1. 停止写入入口和自动备份（db 保持运行）
+docker compose stop api caddy backup
+# 启用管理台时同时停止：docker compose stop admin sysmon
+
+# 2. 先 dry-run 核对目标库为旧语音结构并查看将保留的行数（不写库）
+docker compose run --rm --no-deps api npm run upgrade:voice:prod -- --dry-run
+
+# 3. 正式原地升级（未传 --yes 会拒绝写库；只重建语音缓存表并更新 schema_meta）
+docker compose run --rm --no-deps api npm run upgrade:voice:prod -- --yes
+
+# 4. 校验结构版本与校验和
+docker compose run --rm --no-deps api npm run db:check:prod
+
+# 5. 启动服务（启用管理台时再执行 admin 两行）
+docker compose up -d
+# docker compose --profile admin build
+# docker compose --profile admin up -d
+
+curl -fsS https://anglaoworkshop.xyz:35338/healthz
+docker compose logs --tail=100 api
+```
+
+说明：
+
+- 脚本默认使用容器内注入的 `DATABASE_URL`（即 `moshang`），连接串不会打印；也可传 `--database-url`。目标库已升级时脚本会直接提示无需升级；结构不符合预期时拒绝执行，不会自动回退或删除业务表。
+- 若源库不是上述旧语音结构（例如仍是 v4 或存在其他结构漂移），不要使用本脚本，改用 2.7 的 `migrate:data:prod` 复制到当前基线空库，或按 4.1 重建。
+- 旧 `edge-1` 语音缓存记录与文件均不保留；它们只是可重新生成的派生数据，不影响用户、分数、历史与配置。升级后首次播放语音会由后台逐步生成，前端在片段未就绪时回退本地固定拼接。
+- 升级后确认 `db:check:prod` 通过、服务健康、旧数据数量与备份前一致；旧前端历史同步缓存建议刷新（协议仍为 `protocolVersion: 5`，前端需同步发布以使用 edge-2 语音字段）。
+
+### 4.4 回退上一版应用
 
 没有迁移回退脚本，也不应假设数据库结构可以逆向执行。v5 与 v4 的数据模型、协议均不兼容：如果已经执行过 v5 的 `db:reset:prod -- --yes`，旧 v4 数据只存在于升级前备份中；回退到 v4 必须同时恢复那份升级前备份并部署旧 v4 代码，恢复后写入的新 v5 数据会丢失。只回退应用而不恢复旧备份时，v4 代码无法读取 v5 结构。
 
@@ -531,7 +570,7 @@ docker compose cp api:/data/static "/home/anglao/msch-backups/static-$(date +%F-
 
 恢复会覆盖当前数据库。先确认目标备份文件、停止写入，并在当前数据库仍可访问时另存一份恢复前快照，避免误操作后连现状也无法保留。建议先在独立测试环境做一次恢复演练，确认备份可用后再操作生产。目标备份在 `backups` 卷中时，先按 5.1 节复制到宿主机 `/home/anglao/msch-backups/`。
 
-恢复前先确认备份所属结构版本：当前 v5 镜像的备份可以直接恢复，然后执行 `db:check:prod` 校验；旧 v4 备份只用于回退到旧版 v4 应用（见 4.3），不能用 v5 镜像执行 `db:check:prod` 或 `db:reset:prod`，否则校验失败或清空旧数据。
+恢复前先确认备份所属结构版本：当前 v5 镜像的备份可以直接恢复，然后执行 `db:check:prod` 校验；旧 v4 备份只用于回退到旧版 v4 应用（见 4.4），不能用 v5 镜像执行 `db:check:prod` 或 `db:reset:prod`，否则校验失败或清空旧数据。
 
 ```bash
 cd /home/anglao/msch_backend
@@ -560,7 +599,7 @@ docker compose exec -T db pg_restore -U moshang -d moshang \
   < /home/anglao/msch-backups/<目标备份>.dump
 
 # 5. 校验 schema_meta 版本与校验和（当前 v5 不执行任何迁移），再恢复服务
-#    仅适用于 v5 备份；回退到 v4 时不要执行本行，应按 4.3 启动旧版镜像
+#    仅适用于 v5 备份；回退到 v4 时不要执行本行，应按 4.4 启动旧版镜像
 docker compose run --rm --no-deps api npm run db:check:prod
 docker compose up -d
 docker compose ps
@@ -598,8 +637,8 @@ curl -fsS https://anglaoworkshop.xyz:35338/healthz
 | 请求返回 502 | `docker compose ps` 中 `api` 是否健康、`docker compose logs api` | API 未启动或反复退出时先看日志。常见原因是 `.env` 缺必填值、`JWT_SECRET` 少于 32 字符、缺少微信凭据或容器构建失败；修复后用 `docker compose up -d api` 重建 |
 | `/healthz` 返回 503 | `db` 状态和日志、磁盘空间、是否刚修改过数据库密码 | 数据库未就绪或 API 连不上数据库。不要在未确认前删除 `pgdata`；密码改动必须同时更新角色密码与 `POSTGRES_PASSWORD` 并重建 API |
 | `docker compose` 报缺少变量或 API 启动即退出 | 是否在 `/home/anglao/msch_backend` 执行；Compose 必填的 `POSTGRES_PASSWORD`、`JWT_SECRET`、`DOMAIN`、阿里云 AccessKey 是否齐全；生产 API 还需要 `WX_APPID`、`WX_SECRET` | 按 `.env.example` 补齐 `.env`。`PUBLIC_BASE_URL` 虽有默认值，仍应设为当前对外地址。生产 API 强制 `WX_MOCK=0`，不要改回 mock |
-| 数据库初始化/重置失败或新版本启动失败 | `db:init:prod`/`db:reset:prod -- --yes` 命令输出、镜像是否包含 `db/`、`docker compose logs api`、发布前离机备份是否可用 | 不要继续启动不兼容版本，也不要手工修改 `desk.schema_meta` 或恢复旧 `desk.schema_migrations`。确认是否误对非空旧库执行 `db:init:prod`（应改用 4.1 的停机备份后 `db:reset:prod -- --yes`）；若已清空而需恢复数据，按 5.3 恢复备份，v4 旧备份必须配合旧版 v4 应用（见 4.3），不能由 v5 镜像直接读取 |
-| `db:check:prod` 报结构版本或校验和不一致 | 当前镜像的 `db/schema.sql`、目标数据库是否仍为旧 v4 结构、镜像是否按最新代码重建 | 不要手工改 `desk.schema_meta` 绕过校验。首次部署用 `db:init:prod`；旧 v4 库须按 4.1 停机备份后执行 `db:reset:prod -- --yes`；随后重新执行 `db:check:prod` 应通过，并重建 `api` 确保使用新镜像 |
+| 数据库初始化/重置失败或新版本启动失败 | `db:init:prod`/`db:reset:prod -- --yes` 命令输出、镜像是否包含 `db/`、`docker compose logs api`、发布前离机备份是否可用 | 不要继续启动不兼容版本，也不要手工修改 `desk.schema_meta` 或恢复旧 `desk.schema_migrations`。确认是否误对非空旧库执行 `db:init:prod`（应改用 4.1 的停机备份后 `migrate:data:prod` 或 `db:reset:prod -- --yes`）；若已清空而需恢复数据，按 5.3 恢复备份，v4 旧备份必须配合旧版 v4 应用（见 4.4），不能由 v5 镜像直接读取 |
+| `db:check:prod` 报结构版本或校验和不一致 | 当前镜像的 `db/schema.sql`、目标数据库是否仍为旧 v4/旧语音结构、镜像是否按最新代码重建 | 不要手工改 `desk.schema_meta` 绕过校验。首次部署用 `db:init:prod`；旧 v4 库按 4.1 停机备份后用 `migrate:data:prod` 迁入新基线空库或 `db:reset:prod -- --yes`；仅旧语音结构按 4.3 执行 `upgrade:voice:prod -- --yes`；随后重新执行 `db:check:prod` 应通过，并重建 `api` 确保使用新镜像 |
 | 旧版小程序登录后立即断开/反复重连、连接日志出现 `4402` | 连接日志中的协议版本不匹配记录、微信后台当前发布的小程序版本、`docker compose logs api` | v5 后端会以 `close 4402` 拒绝旧 v4 帧，这是预期的不兼容保护；立即发布并验证 v5 小程序。不要为兼容旧版而降低服务端 `protocolVersion` |
 | 小程序能打开但业务请求/推送失败、WebSocket 无法连接或 TCP 不更新/不重连 | 前端仓库 `msch_frontend` 的 `miniprogram/config/env.ts`、微信后台服务器域名（wss/request 为带 `:35338` 的 HTTPS/WSS 地址，TCP 为 `anglaoworkshop.xyz` 不填端口且前端固定端口 35338）、`docker compose logs api`、`docker compose logs caddy`、`ss -ltn` 是否只发布 35338、容器内 3100/3101 | 确认前端使用 `protocolVersion: 5` 的三通道配置（WS_URL、TCP_HOST/TCP_PORT、HTTP_BASE_URL 均指向 35338；静态地址与 `PUBLIC_BASE_URL` 一致），Caddy 将 `/ws` 与 `/api/v1` 反代到 `api:3100`，入口分流正常、IPv6 套接字可用；`/api/v1/events/poll` 需 Bearer 鉴权且客户端约每 2 秒轮询；协议不匹配（含旧 v4）会收到 `close` 帧 `4402`，token 无效收到 `4401` 后重登；`/healthz` 正常不代表持久连接或轮询链路正常 |
 | 头像无法加载或上传后丢了 | `PUBLIC_BASE_URL`（应为 `https://anglaoworkshop.xyz:35338`）、域名/端口是否和前端一致、`static` 卷是否仍存在 | 修正对外地址并重建 API；v5 头像只通过 `/user/uploadAvatar` 更新并由服务端返回 `{url}` 入库（`/user/updateUserInfo` 不再接受头像字段，注册也不再接受头像），确认前端已按此改造、并保留旧头像清理逻辑；确认没有误删 `static` 卷。恢复备份前先确认文件在卷内，而不是只在宿主机临时目录 |

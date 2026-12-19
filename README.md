@@ -27,6 +27,7 @@ msch_backend 仓库根
 │  ├─ backup-db.sh                  # backup 容器每 12 小时自动备份数据库并保留最近 3 份
 │  ├─ admin.ts                      # 管理命令行：用户列表与按 openid 授权/撤销管理员/老板
 │  ├─ migrate-data.ts               # 旧基线/旧库数据按需迁移到当前基线空库（含 taiban→普通用户映射）
+│  ├─ upgrade-voice-schema.ts       # 语音 edge-2 原地结构升级（仅重建派生语音缓存表，保留业务数据）
 │  ├─ admin-password.ts             # 管理台密码哈希生成（隐藏输入/标准输入）
 │  └─ smoke.ts                      # TCP v5 RPC 冒烟，可选管理台冒烟
 ├─ admin/                           # 管理台静态页面（无构建步骤、无外部 CDN）
@@ -58,7 +59,7 @@ npm run smoke        # 需要另行启动 API，且目标是独立测试库
 
 - **测试保护**：集成测试与测试辅助代码启动前会校验目标数据库名必须以 `_test` 结尾（默认 `moshang_test`），不满足时直接拒绝运行，禁止把 `TEST_DATABASE_URL` 指向生产库；测试每次先用 `DROP SCHEMA desk CASCADE`，再用 `db/schema.sql` 重建 `desk` schema，不执行迁移链。请只把 `TEST_DATABASE_URL` 指向一次性测试库。可用 `docker compose -f compose.dev.yaml up -d` 或本机 PostgreSQL 17，端口不同时设置 `TEST_DATABASE_URL`。管理台相关单元测试不依赖数据库。
 - 本地/测试库首次初始化用 `npm run db:init`（空 `desk` schema）或按需 `npm run db:reset -- --yes`（重建并清空 `desk` schema）；`db:reset` 没有 `--yes` 会直接拒绝。`npm run db:check` 校验 `schema_meta` 版本与校验和。生产环境使用 `:prod` 变体，见 [SERVER.md](SERVER.md)。
-- 保留旧库数据升级时，先在目标数据库按当前基线初始化空库，再执行 `npm run migrate:data:prod -- --source-url <旧库> --target-url <新库> --yes`（可先 `--dry-run`）；脚本校验源/目标结构、目标必须为空、保留 ID 与流水并在最后核对行数。支持 `--skip-voice-clips`、`--skip-outbox`、`--skip-audit-log` 按需跳过附属数据；旧 `edge-1` 昵称语音缓存与 edge-2 结构不兼容，始终不迁移，迁移后由新服务端重新生成（头像静态文件需另行同步），详见 [SERVER.md](SERVER.md)。迁移会保留旧用户行、旧历史快照和旧流水，旧 `taiban` 成员行映射为预置台板普通用户的 `player` 成员行，新注册仍按当前规则生成新用户 ID。
+- 保留旧库数据升级时，先在目标数据库按当前基线初始化空库，再执行 `npm run migrate:data:prod -- --source-url <旧库> --target-url <新库> --yes`（可先 `--dry-run`）；脚本校验源/目标结构、目标必须为空、保留 ID 与流水并在最后核对行数。支持 `--skip-voice-clips`、`--skip-outbox`、`--skip-audit-log` 按需跳过附属数据；旧 `edge-1` 昵称语音缓存与 edge-2 结构不兼容，始终不迁移，迁移后由新服务端重新生成（头像静态文件需另行同步），详见 [SERVER.md](SERVER.md)。迁移会保留旧用户行、旧历史快照和旧流水，旧 `taiban` 成员行映射为预置台板普通用户的 `player` 成员行，新注册仍按当前规则生成新用户 ID。若当前库已是 v5 基线、仅本次语音 edge-2 结构变化，可改用原地升级 `npm run upgrade:voice:prod -- --yes`（先 `--dry-run`；只重建派生语音缓存表并更新 `schema_meta`，保留用户、场次、历史、流水、outbox 与审计数据，详见 [SERVER.md](SERVER.md) 4.3）。
 
 本地启动 API（`WX_MOCK=1` 仅用于测试）：
 
@@ -299,6 +300,9 @@ npm run smoke
   | `npm run db:reset:prod` | `node dist/scripts/db.js reset` | 生产重置；只有在停机、完成并验证可恢复离机备份后才可执行 `-- --yes` |
   | `npm run db:check` | `tsx scripts/db.ts check` | 校验 `desk.schema_meta` 的 `version` 与 `checksum` 是否与 `db/schema.sql` 一致 |
   | `npm run db:check:prod` | `node dist/scripts/db.js check` | 镜像内的只读校验 |
+  | `npm run upgrade:voice` | `tsx scripts/upgrade-voice-schema.ts` | 仅语音 edge-2 结构原地升级：单事务重建 `user_voice_clips`/`voice_score_clips` 并更新 `schema_meta`，保留业务数据；须显式 `--yes`（可先 `--dry-run`） |
+  | `npm run upgrade:voice:prod` | `node dist/scripts/upgrade-voice-schema.js` | 生产原地语音结构升级，使用容器内 `DATABASE_URL`；先停机并按第 5 节完成离机备份 |
+  | `npm run migrate:data` / `migrate:data:prod` | `tsx` / `node dist/scripts/migrate-data.js` | 旧库数据复制到当前基线空库（保留用户/场次/历史/流水；旧语音缓存不迁移），见 SERVER.md 2.7 |
 
 - `db:init` 不删除已有对象；目标库已存在 `desk` 表时会被拒绝，需要清空重建只能使用 `db:reset -- --yes`（会丢失当前 `desk` schema 全部数据）。`db:reset`/`db:reset:prod` 不会自动备份，也不会交互确认；生产执行前必须按 [SERVER.md](SERVER.md) 第 5 节完成停机备份与可恢复性验证，否则可能丢失全部用户、场次、历史与账本数据。
 - 数据库命名：生产库固定 `moshang`，测试库使用独立 `moshang_test`（`TEST_DATABASE_URL`），禁止把测试指向生产库；集成测试/测试辅助代码强制校验目标库名以 `_test` 结尾。对象统一位于 `desk` schema；会话中心为 `sessions/session_*`，其余为 `users/rooms/score_events/outbox_messages/user_voice_clips/voice_score_clips/admin_audit_log/schema_meta`；索引 `idx_<表名>_<用途>`、唯一索引 `uq_<表名>_<用途>`。
