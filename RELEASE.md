@@ -2,6 +2,55 @@
 
 本仓库为独立后端仓库 `msch_backend`；服务器部署、更新、数据库初始化/重置、备份与恢复、凭据轮换和故障排查以 [SERVER.md](SERVER.md) 为准。拆分前合并仓库时期的历史发布记录已归档，不再随本仓库维护。
 
+## 2026-12-19 语音 edge-2 契约与 Live 契约细节补全
+
+本次发布提交：
+- 代码、测试与文档：`34806ce`（`feat(voice): 升级语音 edge-2 契约并补全 Live 契约细节`）。
+- 发布记录：本文件本次提交（`docs(release): 记录语音 edge-2 与 Live 契约补全`）。
+
+### 内容与数据影响
+
+- 语音升级到 `edge-2`（`VOICE_VERSION`/`TTS_VOICE_VERSION` 默认 `edge-2`，`config.ts`、`.env.example`、`compose.yaml`、管理台配置默认值同步）：新增 `voiceVariant` 维度，当前仅支持 `female`；四种方言统一女声（普通话 `zh-CN-XiaoxiaoNeural`、东北话 `zh-CN-liaoning-XiaobeiNeural`、陕西话 `zh-CN-shaanxi-XiaoniNeural`、粤语 `zh-HK-HiuGaaiNeural`）。
+- `/voice/getRoomVoices` 改为请求 `{gameId, dialect, voiceVariant}`（方言默认 `putonghua`、音色方案默认 `female`；停用/未知方言返回 `201`「方言参数无效」，未知音色方案返回 `201`「音色方案无效」），返回 `{voiceVersion, voiceVariant, scores, members:[{userId, nameHash, giveAvailable, receiveAvailable}]}`；`scores` 为已就绪的 1–99 分整句分值列表，`members` 仅包含当前活动 `player` 且 `userId !== null` 的真实成员（含台板、不含旁观与 `virtual`）。
+- `/voice/getClip` 改为按 `kind` 区分：`{kind:'score', dialect, voiceVariant, score}` 返回全局 `{score}分` 整句；`{kind:'give'|'receive', dialect, voiceVariant, gameId, userId, nameHash}` 返回 `给{昵称}`/`收到{昵称}` 整句，校验场次访问权、目标用户成员关系与当前昵称哈希（按账号 `userId`，不使用 `memberId`）；未就绪返回 `201` 错误 `res`（无 `encoding`）并后台重建。成功仍为 `code:200, encoding:'base64'` MP3。注册/改名生成四种方言 × `female` 的 `给/收到` 片段；服务启动与房间查询后台生成并缓存四种方言 `female` 1–99 分整句。
+- `db/schema.sql` 基线变更：`desk.user_voice_clips` 增加 `voice_variant`、`kind` 并改主键为 `(user_id, dialect, voice_variant, kind)`；新增 `desk.voice_score_clips (dialect, voice_variant, score, voice_version, status, path, bytes, updated_at)` 存储分值整句缓存。**生产必须按 SERVER.md 先停机并完成可恢复离机备份再重建基线（`db:reset:prod -- --yes` 会丢失当前数据）；需保留数据时按迁移脚本迁入新基线空库（目标库为空），旧 `edge-1`/旧昵称语音缓存与 edge-2 不兼容，迁移脚本不再复制 `user_voice_clips`，新服务端会重新生成**；旧 `STATIC_DIR/voice` 文件不再被新布局引用，可在备份后清理（管理台会显示为孤儿文件）。测试/本地按新 `db/schema.sql` 重建。
+- 语音缓存路径改为 `STATIC_DIR/voice/<voiceVariant>/<dialect>/<give|receive|score>/...`；管理台语音缓存检查同时统计 `user_voice_clips` 与 `voice_score_clips`，用户详情增加音色方案/片段类型列。
+- Live 契约细节补全：`/live/join` 指定不存在或已停用房间（含按 `gameId` 加入停用房间）返回 `205`；`/live/getRooms` 的 `active.members` 按加入时间排序；`/live/giveScore`、`/live/refundScore` 的响应与 `live.scores` 推送中 `scores` 除全部当前活动成员行外，还包含本次事件涉及的已离桌/被踢历史成员行分数，保证退分作用于历史行时前端可合并。
+- 前端需同步发布以使用 edge-2 语音新字段与 `getClip` 新请求结构（旧端请求缺 `kind` 会得到 `201` 并自动回退本地固定拼接，不影响计分；`protocolVersion` 仍为 5）。后端 `README.md`、`AGENTS.md`、`SERVER.md`、`docs/v5-refactor-contract.md` 已同步；前端仓库 `docs/backend-api.md` 由前端会话更新。
+
+### 推送与服务器更新命令（维护者手动执行）
+
+```bash
+# 本地：推送（本次提交不自动推送）
+git push origin main
+
+cd /home/anglao/msch_backend
+git pull --ff-only origin main
+
+# 1. 停机并完成、校验可恢复的离机备份
+# 2. 二选一：保留数据时按 SERVER.md 2.7 迁移到新基线空库；否则重建基线（会清空当前数据）
+docker compose exec api npm run db:reset:prod -- --yes
+docker compose exec api npm run db:check:prod
+# 3. 备份后清理旧语音缓存目录（新布局为 voice/<variant>/<dialect>/...）
+# 4. 重建并启动
+docker compose build api
+docker compose up -d --no-deps api
+docker compose --profile admin build admin
+docker compose --profile admin up -d --no-deps admin
+```
+
+### 验证步骤与本次结果
+
+```bash
+npm run typecheck
+npm run build
+npm test          # 需要独立 PostgreSQL 17 测试库；目标库名必须 _test 结尾
+npm run smoke     # 需要独立测试环境与 WX_MOCK 配置
+```
+
+- 已验证（开发机，使用环境自带 Node `v24.22.3` 执行等价命令）：`tsc --noEmit`、`tsc -p tsconfig.json` 通过；不依赖数据库的 17 个测试文件共 74 项中 71 项通过、3 项 Windows Unix Socket 用例跳过、0 失败，包含语音缓存路径/哈希、管理台语音缓存检查、`edge`/协议/入口与既有单元测试。
+- 未验证（开发机没有 PostgreSQL 17 测试库、Docker 与真实微信/TTS）：`test/integration.test.ts`（已同步更新用于 edge-2 语音与 Live 契约细节的用例）、`npm run smoke`、数据库重建/迁移脚本实际演练、真实 Edge TTS 语音生成与小程序真机语音播报；上线前必须在独立 `_test` 测试库执行 `npm test`，并在测试服务器/发布窗口执行 `npm run smoke`、基线与迁移演练。
+
 ## 2026-12-19 新增旧库数据迁移到新基线的脚本
 
 本次发布提交：
