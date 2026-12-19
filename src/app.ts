@@ -7,6 +7,8 @@ import type { ConnectionLog } from './realtime/connection-log.js';
 import { MAX_FRAME_BYTES } from './realtime/framing.js';
 import { registerRealtime } from './realtime/ws.js';
 import { registerStatic } from './static.js';
+import { voiceStream } from './voice-stream/manager.js';
+import { registerVoiceStreamRoute } from './voice-stream/route.js';
 
 export async function buildApp(
   options: { connectionLog?: ConnectionLog } = {},
@@ -55,6 +57,10 @@ export async function buildApp(
 
   registerStatic(app);
   registerHttpApi(app, { connectionLog: options.connectionLog });
+  registerVoiceStreamRoute(app);
   await registerRealtime(app, { connectionLog: options.connectionLog });
+  app.addHook('onClose', async () => {
+    voiceStream.closeAll();
+  });
   return app;
 }

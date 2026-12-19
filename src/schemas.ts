@@ -88,6 +88,24 @@ export const voiceClipSchema = z.object({
   nameHash: z.string().trim().min(1, '缺少昵称哈希').max(128, '参数过长').optional(),
 });
 
+const voiceStreamModeSchema = z
+  .string()
+  .trim()
+  .min(1, '模式参数无效')
+  .max(16, '模式参数无效')
+  .refine((value) => value === 'broadcast' || value === 'preview', '模式参数无效');
+
+export const voiceStreamStartSchema = z.object({
+  dialect: z.string().trim().min(1, '方言参数无效').max(16, '方言参数过长'),
+  voiceVariant: voiceVariantSchema,
+  mode: voiceStreamModeSchema,
+  preview: z.boolean().optional(),
+}).strict();
+
+export const voiceStreamStopSchema = z.object({
+  streamId: z.string().trim().min(1, '缺少流标识').max(64, '参数过长'),
+}).strict();
+
 export const updateGameNameSchema = z.object({
   gameId: idSchema,
   gameName: z.string().max(100, '名称过长'),

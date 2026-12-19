@@ -20,11 +20,24 @@ https://{$DOMAIN} {
       access_key_secret {env.ALIYUN_ACCESS_KEY_SECRET}
     }
   }
-  encode zstd gzip
+  # 后台语音连续流：显式关闭压缩/缓冲并立即 flush，长流不设短超时；
+  # 仍保留 X-Forwarded-For 覆盖，避免客户端伪造。
+  handle /voice/stream/* {
+    reverse_proxy api:3100 {
+      flush_interval -1
+      transport http {
+        compression off
+      }
+      header_up X-Forwarded-For {http.request.remote.host}
+    }
+  }
   # 公网只开放 TCP 35338：TLS 由 api 入口按首字节转发到 caddy:443。
   # 管理台不经过公网 Caddy，只绑定服务器局域网地址供内网访问。
-  reverse_proxy api:3100 {
-    # 显式用 PROXY protocol 解析出的客户端地址覆盖 X-Forwarded-For，防止客户端伪造。
-    header_up X-Forwarded-For {http.request.remote.host}
+  handle {
+    encode zstd gzip
+    reverse_proxy api:3100 {
+      # 显式用 PROXY protocol 解析出的客户端地址覆盖 X-Forwarded-For，防止客户端伪造。
+      header_up X-Forwarded-For {http.request.remote.host}
+    }
   }
 }

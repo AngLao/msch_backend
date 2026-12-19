@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { config } from '../config.js';
+import { isVoiceClipBufferValid } from '../voice-stream/mp3.js';
 
 const execFileAsync = promisify(execFile);
 const OUTPUT_FORMAT = 'audio-24khz-48kbitrate-mono-mp3';
@@ -39,7 +40,7 @@ export function mockMp3(): Buffer {
   return buffer;
 }
 
-async function requestEdge(text: string, voice: string): Promise<Buffer> {
+export async function requestEdgeAudio(text: string, voice: string): Promise<Buffer> {
   let lastError: unknown;
   for (let attempt = 1; attempt <= 2; attempt += 1) {
     try {
@@ -66,7 +67,7 @@ async function requestEdge(text: string, voice: string): Promise<Buffer> {
   throw lastError instanceof Error ? lastError : new Error('语音合成失败');
 }
 
-async function trimMp3(buffer: Buffer): Promise<Buffer | null> {
+export async function trimMp3ToVoiceClip(buffer: Buffer): Promise<Buffer | null> {
   const dir = await mkdtemp(join(tmpdir(), 'moshang-voice-'));
   const input = join(dir, 'in.mp3');
   const output = join(dir, 'out.mp3');
@@ -91,7 +92,11 @@ async function trimMp3(buffer: Buffer): Promise<Buffer | null> {
         'libmp3lame',
         '-b:a',
         '48k',
+        '-reservoir',
+        '0',
         '-write_xing',
+        '0',
+        '-write_id3v1',
         '0',
         '-id3v2_version',
         '0',
@@ -100,7 +105,7 @@ async function trimMp3(buffer: Buffer): Promise<Buffer | null> {
       { timeout: 30_000, maxBuffer: 1024 * 1024 },
     );
     const trimmed = await readFile(output);
-    return looksLikeMp3(trimmed) ? trimmed : null;
+    return isVoiceClipBufferValid(trimmed) ? trimmed : null;
   } catch {
     return null;
   } finally {
@@ -109,8 +114,14 @@ async function trimMp3(buffer: Buffer): Promise<Buffer | null> {
 }
 
 export async function synthesizeClip(text: string, voice: string): Promise<Buffer> {
-  if (config.tts.mock) return mockMp3();
-  const raw = await requestEdge(text, voice);
-  const trimmed = await trimMp3(raw);
-  return trimmed ?? raw;
+  if (config.tts.mock) {
+    const mock = mockMp3();
+    if (!isVoiceClipBufferValid(mock)) throw new Error('语音片段格式校验失败');
+    return mock;
+  }
+  const raw = await requestEdgeAudio(text, voice);
+  const trimmed = await trimMp3ToVoiceClip(raw);
+  if (trimmed) return trimmed;
+  if (isVoiceClipBufferValid(raw)) return raw;
+  throw new Error('语音片段格式校验失败');
 }

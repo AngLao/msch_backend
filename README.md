@@ -10,6 +10,7 @@ Node 26 + TypeScript（strict）+ Fastify 5 + PostgreSQL 17 + WebSocket（`@fast
 msch_backend 仓库根
 ├─ db/
 │  └─ schema.sql                    # 唯一 DDL 基线：desk schema、表、索引、不可变触发器与初始房间/台板/流状态
+├─ assets/voice-stream/             # 后台语音连续流离线固定资产与 manifest（按 voiceVersion/female/<dialect>）
 ├─ src/
 │  ├─ admin/                        # 独立管理进程：认证、v5 业务数据浏览（对局/用户/数据流）、数据库浏览器、指标与缓存检查
 │  ├─ monitor/                      # 主机指标解析、只读 Unix Socket 客户端与 API 指标
@@ -17,6 +18,7 @@ msch_backend 仓库根
 │  ├─ domain/                       # 共享领域规则与校验（含历史 schema 2 的成员/事件账本校验）
 │  ├─ services/                     # live-* / history-* / admin-history / outbox / voice / user
 │  ├─ tts/                          # Edge TTS 请求、音色表、静音裁剪与规范化
+│  ├─ voice-stream/                 # 严格 MP3 帧校验/缓存、离线资产加载、ticket 流管理与 GET /voice/stream/:ticket
 │  ├─ realtime/                     # Hub、WebSocket/TCP v5 连接、共享会话协议、事件轮询缓冲、连接日志
 │  ├─ http-api.ts                   # HTTP 回退 POST /api/v1<path> 与事件轮询 /api/v1/events/poll
 │  ├─ ingress.ts                    # 公网 35338 同端口 TLS/原始 TCP 首字节分流
@@ -27,6 +29,7 @@ msch_backend 仓库根
 │  ├─ backup-db.sh                  # backup 容器每 12 小时自动备份数据库并保留最近 3 份
 │  ├─ admin.ts                      # 管理命令行：用户列表与按 openid 授权/撤销管理员/老板
 │  ├─ admin-password.ts             # 管理台密码哈希生成（隐藏输入/标准输入）
+│  ├─ generate-voice-assets.ts      # 离线生成 voice-stream 固定回退/试听资产与 manifest（不参与运行时）
 │  └─ smoke.ts                      # TCP v5 RPC 冒烟，可选管理台冒烟
 ├─ admin/                           # 管理台静态页面（无构建步骤、无外部 CDN）
 └─ test/                            # 最小自动化测试：db-safety / domain / deployment-config
@@ -265,12 +268,25 @@ npm run smoke
 - 语音协议版本为 `edge-2`（`config.tts.voiceVersion` 默认，可经 `TTS_VOICE_VERSION` 覆盖）；`voiceVariant` 当前仅支持 `female`（女声），四种方言统一女声模型：普通话 `zh-CN-XiaoxiaoNeural`、东北话 `zh-CN-liaoning-XiaobeiNeural`、陕西话 `zh-CN-shaanxi-XiaoniNeural`、粤语 `zh-HK-HiuGaaiNeural`。
 - `/voice/getRoomVoices`：鉴权；请求 `{ gameId, dialect, voiceVariant }`（`dialect` 默认 `putonghua`，`voiceVariant` 默认 `female`），按新表校验调用者可访问该场次（管理员/老板或该场次成员），返回 `{ voiceVersion, voiceVariant, scores, members: [{ userId, nameHash, giveAvailable, receiveAvailable }] }`。`dialect` 仅支持 `putonghua/dongbei/shaanxi/cantonese`（已停用的 `taiwan/sichuan` 与其他值返回 `201`「方言参数无效」），未知 `voiceVariant` 返回 `201`「音色方案无效」。`scores` 为已就绪的 `{n}分`（1–99）分值列表；`members` 仅包含当前活动 `player` 且 `userId !== null` 的真实成员（不含旁观与 `virtual`；台板作为普通 `player` 参与），未就绪片段由服务端后台生成。
 - `/voice/getClip`：鉴权，返回 `encoding: 'base64'` 的 MP3 base64；请求按 `kind` 区分：`{ kind: 'score', dialect, voiceVariant, score }` 返回全局 `{score}分` 整句（`score` 为 1–99 整数）；`{ kind: 'give' | 'receive', dialect, voiceVariant, gameId, userId, nameHash }` 返回 `给{昵称}` / `收到{昵称}` 整句，校验调用者 `gameId` 访问权、目标 `userId` 在该场次的成员关系与 `nameHash` 等于当前昵称哈希（`userId` 为账号 ID，不使用 `memberId`；台板按 `userId` 参与，`virtual` 无 `userId` 不请求）。片段未就绪（`status=failed`、哈希/版本/路径不匹配或文件缺失）时返回错误 `res`（`code: 201`，`data: null`，无 `encoding`）并触发后台重建，由客户端回退本地固定拼接；成功响应为 `code: 200`、`encoding: 'base64'`。
+- 严格片段校验：新旧片段在读取/生成时均按 MPEG-2 Layer III / 24000Hz / mono / 48kbps、完整帧到 EOF、无 ID3/Xing/Info/LAME 头、首帧 `main_data_begin=0` 校验（静音帧为 8kbps 且全部 `main_data_begin=0`）；解析结果按字节上限 LRU 缓存。`trimMp3` 统一使用 `-reservoir 0`，`synthesizeClip` 不再把未通过严格校验的原始音频当作成功，校验失败走 `failed` 并触发按需重建；不强制全量重建旧缓存，旧合法 `edge-2` 缓存继续可用。
+- 后台语音连续流（`BackgroundAudioManager`）：新增鉴权 RPC 与流路由（详见下节），由 `VOICE_STREAM_ENABLED` 控制，**代码与 `.env.example` 默认关闭**；关闭或离线资产/manifest 不合法时仅禁用语音流并记录错误/指标，不影响计分 API 启动与旧 `/voice/getRoomVoices`、`/voice/getClip`。`GET /voice/stream/:ticket` 是对“除回退/轮询外不得新增业务 HTTP 路由”的显式例外：ticket 放在 URL 路径中属于对“token 不得进 URL/日志”规则的受控例外（256-bit 随机不透明短期能力凭证，仅绑定单个用户流，可撤销；内存只存 SHA-256 哈希，不记录完整 URL/ticket/token/openid/昵称）。
 - 用户注册/改名后异步触发：昵称清洗只保留中文、英文、数字（最多 15 字），按 4 种方言 × `female` 音色方案用 Edge TTS 生成 `给{昵称}` 与 `收到{昵称}` 整句片段，写入 `STATIC_DIR/voice/<voiceVariant>/<dialect>/<kind>/<userId>.mp3` 与 `desk.user_voice_clips`（主键 `user_id, dialect, voice_variant, kind`）；改名先删除旧文件/记录再生成，清洗后为空则只删除。分值整句写入 `STATIC_DIR/voice/<voiceVariant>/<dialect>/score/<score>.mp3` 与 `desk.voice_score_clips`（主键 `dialect, voice_variant, score`），服务启动及房间查询/片段请求时后台补齐 1–99 分全部缓存。失败记录为 `failed`，后续查询会再次排队生成；当前只使用 `edge-2` 缓存与路径，旧 `edge-1` 缓存与旧路径不读取、不迁移、不复用，由服务端按当前版本重新生成。
 - 配置见 `.env.example` 的 `TTS_*` 与 `FFMPEG_PATH`；`TTS_MOCK=1` 仅用于测试/冒烟，生产拒绝启动。昵称片段不通过公开静态路由暴露。
 
+### 后台语音连续流（/voice/startStream、/voice/stopStream、GET /voice/stream/:ticket）
+
+- `/voice/startStream`：鉴权，严格字段 `{ dialect, voiceVariant?, mode: 'broadcast' | 'preview', preview?: boolean }`；`voiceVariant` 仅 `female`（默认），`dialect` 为现有四种方言。`mode='broadcast'` 要求当前用户至少有一个 `status=1` 场次中的活动 `player` 成员关系，否则返回业务错误 `201`；`mode='preview'` 不要求房间/语音开关。`preview: true` 仅 broadcast 可用（新广播流首句前插入一次固定试听句，同一 ticket 重连不重播）；向 preview 模式传 `preview: true` 返回 `201`。成功返回 `{ streamId, url, expiresAt, mode }`，`url = PUBLIC_BASE_URL + '/voice/stream/<ticket>'`。功能关闭/资产不合法/资格不足返回 `201`，限流/设备数或全局容量上限返回 `206`。
+- `/voice/stopStream`：鉴权，严格字段 `{ streamId }`；仅本人可停（非本人/未知按幂等成功处理且不影响他人流），撤销并关闭该流所有连接，返回 `{}`。
+- 流路由 `GET /voice/stream/:ticket`：不要求 `Authorization`、不经过 `/api/v1` 信封；未知/已撤销返回 `404`，过期返回 `410`，未知 ticket 按 IP 限速（超限 `429`），全局连接上限 `503`，均带 `Cache-Control: no-store`。成功响应 `200`、`Content-Type: audio/mpeg`、`Cache-Control: no-store`、无 `Content-Length`（chunked）、不压缩、忽略 `Range` 始终返回 `200` 全流、`X-Content-Type-Options: nosniff`、`Accept-Ranges: none`；`HEAD` 返回同样的 200 头后立即结束，不建立长流。无压缩与立即 flush 由 Caddy 的 `/voice/stream/*` 独立 `handle`（`flush_interval -1`、`transport http { compression off }`）保证；流路由在 Fastify 路由级关闭请求日志（`logLevel: silent`），管理台连接日志不记录该路由。
+- 流与 ticket 生命周期：ticket 为 256-bit 随机值，内存仅存哈希；同一 ticket 重连可用且新连接替换旧连接（旧连接与已开始句丢弃，未开始队列保留）；每流同时最多一个连接。每账号默认最多 3 条 broadcast 流（超限优先淘汰无连接空流，仍超限返回 `206`），preview 每用户默认 1 条。无连接空闲 60s、最长 12h、预览最长 30s；`/user/logOff` 成功撤销该用户全部流；被踢/转旁观/关闭台板/结束场次清理该场次待播句子并异步对账，无活跃 `player` 房间时撤销 broadcast 流；另有 45s 周期批量对账兜底（短查询、单条批量 SQL）。API 停机在 `app.close()` 前调用 `voiceStream.closeAll()`，停止后旧 ticket 全部失效，前端需在前台重新 `startStream`；重启/多副本不在状态保持范围（单进程内存态）。
+- 播报语义：仅在 `giveScore` 新 `give` 事务内用已加载的 sender/receiver、事件行与递增后的 `revision` 构造内部播报源（不进入公共响应、不新增事务内查询）；事务提交返回后同步无 `await` 入队，再执行原 `notifyLiveScores`。仅事件双方（给分者播“给{对方}{分值}分”、收分者播“收到{对方}{分值}分”），`duplicate`/`refund` 不播；按 `eventId` 去重并按 session `revision` 防御排序。昵称片段按事件快照清洗名/哈希与缓存行（`sanitized_name/name_hash/voice_version/path/bytes`）及文件严格匹配，不匹配回退固定词（台板优先“给台板/收到台板”，否则“给/收到”）再接分值片段；分值片段缺失/非法整句跳过并计数，绝不播半句、不等实时 TTS；所有解析设短 deadline（默认 40ms，可配置）并复用 `scheduleUserVoice`/`scheduleScoreVoiceClips` 限流触发后台重建。
+- 调度与背压：单全局 scheduler（默认 50ms tick）；`lead=300ms`、`chunk=8` 帧（192ms）可配置；空闲发送 8kbps 静音帧（约 1KB/s），事件到达插入 48kbps 语音整帧；每流待播上限 8 句、最长年龄 20s，超限/过期只丢未开始整句并计数；慢客户端/暂停时按整帧跳过静音追赶墙钟，`res.write` 返回 false 停止写入等 `drain`，慢连接超时断开；每流累计字节/帧数、连接数、流数有限额。
+- 离线资产：`assets/voice-stream/<voiceVersion>/female/<dialect>/` 下 `fallback-give.mp3`、`fallback-receive.mp3`、`fallback-give-taiban.mp3`、`fallback-receive-taiban.mp3`、`preview-receive-5.mp3` 与 `manifest.json`（含 `voiceVersion`、`variant`、`dialect`、`bytes`、`sha256`、帧数/时长）；另有 `silence-8kbps.mp3`。资产由 `npm run voice:assets`（`scripts/generate-voice-assets.ts`）用同音色 Edge TTS 离线生成并严格校验；Dockerfile 复制 `assets`，`.dockerignore` 不排除。运行时不依赖 TTS/ffmpeg 生成这些资产；manifest/资产不合法或与 `voiceVersion` 不一致时仅禁用语音流并记录错误/指标，不影响计分 API 启动。
+- 配置见 `.env.example` 的 `VOICE_STREAM_*`（`VOICE_STREAM_ENABLED=0` 默认关闭；`VOICE_STREAM_LEAD_MS`、`VOICE_STREAM_CHUNK_FRAMES`、队列/流/连接/字节/帧上限、LRU 缓存、解析超时、对账间隔、限流与慢连接超时等均可配置）。
+
 ### 持久连接（WebSocket / TCP，protocolVersion: 5）
 
-- 生产地址：服务器公网仅开放 TCP 35338，业务协议复用该端口。宿主机 `edge` 服务使用 `network_mode: host` 直接监听公网 `35338`（IPv4/IPv6 双栈），在每个连接前写入 PROXY protocol v1 头并通过 `127.0.0.1:35339` 转发到 `api` 容器内的入口；Docker `internal` 网络保持默认 IPv4，不要求容器启用 IPv6。WebSocket `wss://anglaoworkshop.xyz:35338/ws`、HTTP `https://anglaoworkshop.xyz:35338`（`/api/v1`、`/api/v1/events/poll`、`/healthz`、`/static/avatars/*`）与原始 TCP `anglaoworkshop.xyz:35338` 均由 `api` 入口解析 PROXY protocol 后按首字节分流：TLS（`0x16`）转发到容器内 Caddy `caddy:443` 并继续携带 PROXY protocol（Caddy 内网只反代 `api:3100`，不代理管理台），其余流量进入原始 TCP 业务服务并记录真实客户端 IP。公网入口不提供 `/admin/`；启用 `admin` profile 时管理台只绑定 `.env` 的局域网地址 `ADMIN_BIND_IP:ADMIN_LOCAL_PORT`，不经过 Caddy。`caddy`、`db` 不发布宿主机端口；容器内 `PORT=3100`、`TCP_PORT=3101`（业务 TCP，IPv6 双栈 `::`）、`INGRESS_PORT=35338`、`INGRESS_TLS_TARGET=caddy:443`；本地开发可设 `INGRESS_PORT=0` 关闭入口，直接连接 `TCP_PORT`。
+- 生产地址：服务器公网仅开放 TCP 35338，业务协议复用该端口。宿主机 `edge` 服务使用 `network_mode: host` 直接监听公网 `35338`（IPv4/IPv6 双栈），在每个连接前写入 PROXY protocol v1 头并通过 `127.0.0.1:35339` 转发到 `api` 容器内的入口；Docker `internal` 网络保持默认 IPv4，不要求容器启用 IPv6。WebSocket `wss://anglaoworkshop.xyz:35338/ws`、HTTP `https://anglaoworkshop.xyz:35338`（`/api/v1`、`/api/v1/events/poll`、`/voice/stream/*`、`/healthz`、`/static/avatars/*`）与原始 TCP `anglaoworkshop.xyz:35338` 均由 `api` 入口解析 PROXY protocol 后按首字节分流：TLS（`0x16`）转发到容器内 Caddy `caddy:443` 并继续携带 PROXY protocol（Caddy 内网只反代 `api:3100`，不代理管理台），其余流量进入原始 TCP 业务服务并记录真实客户端 IP。公网入口不提供 `/admin/`；启用 `admin` profile 时管理台只绑定 `.env` 的局域网地址 `ADMIN_BIND_IP:ADMIN_LOCAL_PORT`，不经过 Caddy。`caddy`、`db` 不发布宿主机端口；容器内 `PORT=3100`、`TCP_PORT=3101`（业务 TCP，IPv6 双栈 `::`）、`INGRESS_PORT=35338`、`INGRESS_TLS_TARGET=caddy:443`；本地开发可设 `INGRESS_PORT=0` 关闭入口，直接连接 `TCP_PORT`。
 - WebSocket 每条文本消息承载一帧 JSON（不要求 `\n`，服务端兼容换行分隔的消息）；TCP 为 UTF-8 JSON 行协议，每帧一行 JSON + `\n`，按字节流处理任意分片/粘包、忽略空行并兼容 `\r\n`。两者单帧上限均不小于 12 MiB（`MAX_FRAME_BYTES = 12 MiB`）。
 - `session.ts` 统一两通道的帧处理：所有客户端与服务端帧均携带 `protocolVersion: 5`；版本不匹配（包括旧 v4 帧）时先下发 JSON `close` 帧（`code: 4402`）再关闭连接；token 无效/过期时先下发 `close` 帧（`code: 4401`）再关闭连接并清除认证状态；未知帧忽略。WebSocket 关闭码不承载业务语义，业务码在 JSON `close` 帧中。
 - 连接建立后保持常驻（不因未认证或未发送 `auth` 关闭）；有 token 时发送 `{type:'auth', protocolVersion:5, token}`，`auth` 可在任意时刻再次发送以绑定或刷新连接身份，成功返回 `authOk`（并重置该用户事件轮询缓冲）；公开方法（仅 `/user/login`、`/user/register`）可在未认证连接调用，受保护方法返回 `code: 202` 且不关闭连接。

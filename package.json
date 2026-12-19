@@ -24,6 +24,7 @@
     "admin:password:prod": "node dist/scripts/admin-password.js",
     "setup:hooks": "git config core.hooksPath .githooks",
     "smoke": "tsx scripts/smoke.ts",
+    "voice:assets": "tsx scripts/generate-voice-assets.ts",
     "test": "tsx --test test/*.test.ts"
   },
   "dependencies": {

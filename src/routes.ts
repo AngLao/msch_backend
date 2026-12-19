@@ -21,6 +21,8 @@ import {
   updateUserSchema,
   uploadAvatarSchema,
   voiceClipSchema,
+  voiceStreamStartSchema,
+  voiceStreamStopSchema,
 } from './schemas.js';
 import * as adminHistoryService from './services/admin-history.js';
 import * as historyService from './services/history.js';
@@ -30,6 +32,7 @@ import * as liveQueryService from './services/live-query.js';
 import * as liveScoreService from './services/live-score.js';
 import * as userService from './services/user.js';
 import * as voiceService from './services/voice.js';
+import { voiceStream } from './voice-stream/manager.js';
 
 export interface RpcResponse {
   code: number;
@@ -41,7 +44,11 @@ export interface RpcResponse {
 interface RpcMethod {
   auth: boolean;
   binary: boolean;
-  execute: (userId: string, data: Record<string, unknown>) => Promise<unknown>;
+  execute: (
+    userId: string,
+    data: Record<string, unknown>,
+    clientIp: string | null,
+  ) => Promise<unknown>;
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -50,14 +57,14 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 
 function defineMethod<TBody>(
   options: { auth?: boolean; binary?: boolean; schema: ZodType<TBody> },
-  handler: (context: { userId: string; data: TBody }) => Promise<unknown>,
+  handler: (context: { userId: string; data: TBody; clientIp: string | null }) => Promise<unknown>,
 ): RpcMethod {
   return {
     auth: options.auth ?? true,
     binary: options.binary ?? false,
-    execute: async (userId, data) => {
+    execute: async (userId, data, clientIp) => {
       const parsed = options.schema.parse(data) as TBody;
-      return handler({ userId, data: parsed });
+      return handler({ userId, data: parsed, clientIp });
     },
   };
 }
@@ -67,7 +74,7 @@ const methods = new Map<string, RpcMethod>();
 function register<TBody>(
   path: string,
   options: { auth?: boolean; binary?: boolean; schema: ZodType<TBody> },
-  handler: (context: { userId: string; data: TBody }) => Promise<unknown>,
+  handler: (context: { userId: string; data: TBody; clientIp: string | null }) => Promise<unknown>,
 ): void {
   methods.set(path, defineMethod(options, handler));
 }
@@ -150,6 +157,12 @@ register(
   { binary: true, schema: voiceClipSchema },
   ({ userId, data }) => voiceService.getClip(userId, data),
 );
+register('/voice/startStream', { schema: voiceStreamStartSchema }, ({ userId, data, clientIp }) =>
+  voiceStream.startStream(userId, data, clientIp),
+);
+register('/voice/stopStream', { schema: voiceStreamStopSchema }, async ({ userId, data }) =>
+  voiceStream.stopStream(userId, data.streamId),
+);
 
 register('/history/sync', { schema: historySyncSchema }, ({ userId, data }) =>
   historyService.syncHistory(userId, data),
@@ -180,6 +193,7 @@ export async function dispatchRpc(input: {
   path: string;
   data: unknown;
   userId: string | null;
+  clientIp?: string | null;
 }): Promise<RpcResponse> {
   const method = methods.get(input.path);
   if (!method) return { code: CODE_BUSINESS, msg: '接口不存在', data: null };
@@ -189,7 +203,7 @@ export async function dispatchRpc(input: {
   const data = input.data === undefined ? {} : input.data;
   if (!isPlainObject(data)) return { code: CODE_BUSINESS, msg: '参数错误', data: null };
   try {
-    const result = await method.execute(input.userId ?? '', data);
+    const result = await method.execute(input.userId ?? '', data, input.clientIp ?? null);
     if (method.binary) {
       const buffer = Buffer.isBuffer(result)
         ? result

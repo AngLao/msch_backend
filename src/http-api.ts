@@ -107,9 +107,10 @@ export function registerHttpApi(
         });
       }
 
-      const response = await dispatchRpc({ path, data: body, userId });
+      const clientIp = forwardedClientIp(request);
+      const response = await dispatchRpc({ path, data: body, userId, clientIp });
       if (connectionLog) {
-        const ip = forwardedClientIp(request);
+        const ip = clientIp;
         connectionLog.append({
           connectionId: 0,
           ip,

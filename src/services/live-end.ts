@@ -2,6 +2,7 @@ import { withTransaction } from '../db.js';
 import { HISTORY_FEED_SCHEMA_VERSION } from '../domain/history.js';
 import { PROTOCOL_VERSION } from '../realtime/protocol.js';
 import type { LiveEndResult } from '../types.js';
+import { voiceStream } from '../voice-stream/manager.js';
 import { isoRequired, requireAdmin } from './common.js';
 import {
   currentTimestamp,
@@ -16,7 +17,8 @@ import {
  * sessions/session_members/score_events，不再复制第二套存储。
  */
 export async function endGame(userId: string, gameId: string): Promise<LiveEndResult> {
-  return withTransaction(async (client) => {
+  let endedUserIds: string[] | null = null;
+  const result = await withTransaction(async (client) => {
     await requireAdmin(client, userId);
     const session = requireSession(await lockSession(client, gameId));
     if (session.status === 2) {
@@ -47,6 +49,7 @@ export async function endGame(userId: string, gameId: string): Promise<LiveEndRe
         session.id,
       ]);
       await client.query('DELETE FROM desk.sessions WHERE id = $1', [session.id]);
+      endedUserIds = participantMembers.map((member) => member.user_id as string);
       return {
         gameId: session.id,
         revision: (BigInt(session.revision) + 1n).toString(),
@@ -102,6 +105,7 @@ export async function endGame(userId: string, gameId: string): Promise<LiveEndRe
       },
       dedupe_key: `game_completed:${session.id}:${memberUserId}`,
     }));
+    endedUserIds = [...participantScores.keys()];
     if (participantEvents.length > 0) {
       await client.query(
         `INSERT INTO desk.session_feed_events
@@ -145,4 +149,8 @@ export async function endGame(userId: string, gameId: string): Promise<LiveEndRe
       alreadyEnded: false,
     };
   });
+  if (endedUserIds !== null) {
+    voiceStream.onSessionEnded(result.gameId, endedUserIds);
+  }
+  return result;
 }

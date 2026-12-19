@@ -202,6 +202,7 @@ export async function registerRealtime(
         connections.delete(socket);
       },
       logPrefix: 'ws',
+      clientIp,
     });
     state.session = session;
     connections.set(socket, state);

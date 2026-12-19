@@ -6,8 +6,14 @@ import { notifyLiveScores } from '../realtime/notify.js';
 import type {
   LiveScoreResult,
   ScoreEventRow,
+  SessionMemberScoredRow,
   UserRow,
 } from '../types.js';
+import {
+  voiceStream,
+  type VoiceAnnouncementMember,
+  type VoiceAnnouncementSource,
+} from '../voice-stream/manager.js';
 import { isAdminRole, requireAdmin, requireUser } from './common.js';
 import {
   activeScores,
@@ -109,7 +115,7 @@ export async function giveScore(userId: string, input: GiveScoreInput): Promise<
   if (!receiverMemberId) throw new BizError(CODE_BUSINESS, '请选择收分人');
   if (!opId) throw new BizError(CODE_BUSINESS, '缺少幂等键');
 
-  const outcome = await withTransaction(async (client) => {
+  const outcome = await withTransaction<GiveScoreOutcome>(async (client) => {
     const viewer = await requireUser(client, userId);
     const session = requireRunningSession(await lockSession(client, input.gameId));
 
@@ -165,17 +171,43 @@ export async function giveScore(userId: string, input: GiveScoreInput): Promise<
       opId,
     });
     const revision = await incrementSessionRevision(client, session.id);
+    const voice: VoiceAnnouncementSource = {
+      gameId: session.id,
+      revision,
+      eventId: eventRow.id,
+      amount: score,
+      from: voiceMemberSnapshot(sender),
+      to: voiceMemberSnapshot(receiver),
+    };
     return {
       result: await resultForEvent(client, session.id, revision, eventRow, 'give', viewer, false),
       notify: true,
+      voice,
     };
   });
+  if (outcome.voice) voiceStream.onGive(outcome.voice);
   if (outcome.notify) {
     await notifyLiveScores(scoreNotification(outcome.result)).catch((error: unknown) => {
       console.error('[notify] live scores failed', error);
     });
   }
   return outcome.result;
+}
+
+interface GiveScoreOutcome {
+  result: LiveScoreResult;
+  notify: boolean;
+  voice?: VoiceAnnouncementSource;
+}
+
+function voiceMemberSnapshot(row: SessionMemberScoredRow): VoiceAnnouncementMember {
+  return {
+    memberId: row.id,
+    userId: row.user_id,
+    name: row.name,
+    kind: row.kind,
+    state: row.state,
+  };
 }
 
 export interface RefundScoreInput {

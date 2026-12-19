@@ -4,6 +4,7 @@ import { BizError, CODE_BUSINESS } from '../errors.js';
 import { newId, TAIBAN_USER_ID } from '../ids.js';
 import { notifyKicked, notifyStructureChanged } from '../realtime/notify.js';
 import type { LiveActionResult } from '../types.js';
+import { voiceStream } from '../voice-stream/manager.js';
 import { getUserRow, isAdminRole, requireAdmin } from './common.js';
 import {
   activeAdminUserIds,
@@ -87,6 +88,7 @@ export async function setOnlookers(
   const overlap = onIds.find((id) => playerIds.includes(id));
   if (overlap) throw new BizError(CODE_BUSINESS, '成员旁观设置冲突，请刷新后重试');
 
+  let onlookerUserIds: string[] = [];
   const result = await withTransaction(async (client) => {
     await requireAdmin(client, userId);
     const session = requireRunningSession(await lockSession(client, gameId));
@@ -98,6 +100,9 @@ export async function setOnlookers(
         throw new BizError(CODE_BUSINESS, '成员不存在或不可设置旁观');
       }
     }
+    onlookerUserIds = members
+      .filter((member) => onIds.includes(member.id) && member.user_id !== null)
+      .map((member) => member.user_id as string);
     if (onIds.length > 0) {
       await client.query(
         `UPDATE desk.session_members SET kind = 'onlooker'
@@ -117,6 +122,9 @@ export async function setOnlookers(
       revision: await incrementSessionRevision(client, session.id),
     };
   });
+  if (onlookerUserIds.length > 0) {
+    voiceStream.onSessionMembershipChanged(result.gameId, onlookerUserIds);
+  }
   await notifyStructure(result.gameId, result.revision);
   return result;
 }
@@ -159,6 +167,7 @@ export async function kickMembers(
       kickedUserIds,
     };
   });
+  voiceStream.onSessionMembershipChanged(result.gameId, result.kickedUserIds);
   await notifyKicked(result.gameId, result.kickedUserIds, result.revision).catch(
     (error: unknown) => {
       console.error('[notify] kicked failed', error);
@@ -194,12 +203,14 @@ export async function addTaiBan(userId: string, gameId: string): Promise<LiveAct
 }
 
 export async function closeTaiBan(userId: string, gameId: string): Promise<LiveActionResult> {
+  let removedUserIds: string[] = [];
   const result = await withTransaction(async (client) => {
     await requireAdmin(client, userId);
     const session = requireRunningSession(await lockSession(client, gameId));
     const members = await listMembers(client, session.id, true);
     const taiBan = members.find((member) => member.user_id === TAIBAN_USER_ID);
     if (!taiBan) throw new BizError(CODE_BUSINESS, '台板未开启');
+    removedUserIds = taiBan.user_id ? [taiBan.user_id] : [];
     await client.query(
       `UPDATE desk.session_members
        SET state = 'left', left_at = now()
@@ -211,6 +222,9 @@ export async function closeTaiBan(userId: string, gameId: string): Promise<LiveA
       revision: await incrementSessionRevision(client, session.id),
     };
   });
+  if (removedUserIds.length > 0) {
+    voiceStream.onSessionMembershipChanged(result.gameId, removedUserIds);
+  }
   await notifyStructure(result.gameId, result.revision);
   return result;
 }

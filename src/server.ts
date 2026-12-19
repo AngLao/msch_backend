@@ -10,6 +10,7 @@ import type { RealtimeTrafficSnapshot } from './realtime/tcp.js';
 import { realtimeWsServerOf } from './realtime/ws.js';
 import { startOutboxWorker, type OutboxWorkerHandle } from './services/outbox.js';
 import { scheduleScoreVoiceClips } from './services/voice.js';
+import { voiceStream } from './voice-stream/manager.js';
 
 function countTcpConnections(app: FastifyInstance): Promise<number | null> {
   return new Promise((resolve) => {
@@ -68,6 +69,7 @@ async function main(): Promise<void> {
     app.log.info({ signal }, 'shutting down');
     try {
       await outboxWorker.stop();
+      voiceStream.closeAll();
       if (ingressServer) await ingressServer.close();
       await realtimeServer.close();
       if (metricsServer) await metricsServer.close();
@@ -86,6 +88,7 @@ async function main(): Promise<void> {
   try {
     await app.listen({ port: config.port, host: '::' });
     await realtimeServer.listen(config.tcpPort);
+    await voiceStream.init();
     // 启动后后台预热四种方言的女声 1–99 分整句缓存；失败不影响服务。
     scheduleScoreVoiceClips();
     if (config.ingressPort > 0) {

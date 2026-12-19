@@ -20,6 +20,7 @@ RUN npm ci --omit=dev && npm cache clean --force
 COPY --from=build /app/dist ./dist
 COPY admin ./admin
 COPY db ./db
+COPY assets ./assets
 RUN mkdir -p /data/static/avatars /data/monitor && chown -R node:node /data /app
 USER node
 EXPOSE 3100 3101 35338

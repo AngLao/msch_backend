@@ -150,6 +150,7 @@ export function createRealtimeServer(options: {
         sessions.delete(socket);
       },
       logPrefix: 'tcp',
+      clientIp,
     });
     sessions.set(socket, session);
     const framer = new LineFramer(maxFrameBytes);

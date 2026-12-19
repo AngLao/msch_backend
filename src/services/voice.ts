@@ -1,11 +1,11 @@
-import { existsSync } from 'node:fs';
-import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
+import { mkdir, rename, stat, unlink, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { config } from '../config.js';
 import { pool } from '../db.js';
 import { sanitizeVoiceNickname } from '../domain.js';
 import { BizError, CODE_BUSINESS, CODE_GONE } from '../errors.js';
 import { synthesizeClip } from '../tts/edge.js';
+import { invalidateClipCache, loadValidatedVoiceClip } from '../voice-stream/mp3.js';
 import {
   voiceClipPath,
   voiceNameHash,
@@ -118,6 +118,7 @@ function scoreText(score: number): string {
 }
 
 async function removeFileIfExists(path: string): Promise<void> {
+  invalidateClipCache(path);
   try {
     await unlink(path);
   } catch {
@@ -131,6 +132,7 @@ async function writeAtomic(path: string, buffer: Buffer): Promise<void> {
   try {
     await writeFile(temp, buffer);
     await rename(temp, path);
+    invalidateClipCache(path);
   } catch (error) {
     await removeFileIfExists(temp);
     throw error;
@@ -217,7 +219,7 @@ async function deleteUserVoice(userId: string): Promise<void> {
   await pool.query('DELETE FROM desk.user_voice_clips WHERE user_id = $1', [userId]);
 }
 
-function userClipRowHealthy(
+async function userClipRowHealthy(
   row: UserVoiceClipRow | undefined,
   input: {
     userId: string;
@@ -227,7 +229,7 @@ function userClipRowHealthy(
     sanitized: string;
     nameHash: string;
   },
-): boolean {
+): Promise<boolean> {
   if (!row || row.status !== 'ready') return false;
   if (row.voice_version !== config.tts.voiceVersion) return false;
   if (row.sanitized_name !== input.sanitized) return false;
@@ -239,7 +241,32 @@ function userClipRowHealthy(
     input.kind,
   );
   if (row.path !== expectedPath) return false;
-  return row.bytes > 0 && existsSync(expectedPath);
+  if (row.bytes <= 0) return false;
+  try {
+    const info = await stat(expectedPath);
+    if (!info.isFile() || info.size !== row.bytes) return false;
+    const clip = await loadValidatedVoiceClip(expectedPath);
+    return clip.bytes === row.bytes;
+  } catch {
+    return false;
+  }
+}
+
+async function scoreClipRowHealthy(
+  row: VoiceScoreClipRow | undefined,
+  expectedPath: string,
+): Promise<boolean> {
+  if (!row || row.status !== 'ready') return false;
+  if (row.voice_version !== config.tts.voiceVersion) return false;
+  if (row.path !== expectedPath || row.bytes <= 0) return false;
+  try {
+    const info = await stat(expectedPath);
+    if (!info.isFile() || info.size !== row.bytes) return false;
+    const clip = await loadValidatedVoiceClip(expectedPath);
+    return clip.bytes === row.bytes;
+  } catch {
+    return false;
+  }
 }
 
 export async function generateUserVoice(userId: string): Promise<void> {
@@ -271,7 +298,7 @@ export async function generateUserVoice(userId: string): Promise<void> {
         const path = clipPath(userId, dialect, voiceVariant, kind);
         const row = existing.get(`${dialect}:${voiceVariant}:${kind}`);
         if (
-          userClipRowHealthy(row, {
+          await userClipRowHealthy(row, {
             userId,
             dialect,
             voiceVariant,
@@ -352,14 +379,7 @@ async function ensureScoreClip(
   existing: VoiceScoreClipRow | undefined,
 ): Promise<void> {
   const path = scorePath(dialect, voiceVariant, score);
-  if (
-    existing &&
-    existing.status === 'ready' &&
-    existing.voice_version === config.tts.voiceVersion &&
-    existing.path === path &&
-    existing.bytes > 0 &&
-    existsSync(path)
-  ) {
+  if (await scoreClipRowHealthy(existing, path)) {
     return;
   }
   if (existing && existing.path !== path) await removeFileIfExists(existing.path);
@@ -486,7 +506,7 @@ async function readyScores(
     if (row.voice_version !== config.tts.voiceVersion) continue;
     const expectedPath = scorePath(dialect, voiceVariant, score);
     if (row.path !== expectedPath || row.bytes <= 0) continue;
-    if (!existsSync(expectedPath)) continue;
+    if (!(await scoreClipRowHealthy(row, expectedPath))) continue;
     scores.push(score);
   }
   return scores;
@@ -533,7 +553,7 @@ export async function getRoomVoices(
     const sanitized = sanitizeVoiceNickname(nickname);
     if (!sanitized) continue;
     const nameHash = nameHashOf(dialect, voiceVariant, sanitized);
-    const giveAvailable = userClipRowHealthy(clips.get(`${memberUserId}:give`), {
+    const giveAvailable = await userClipRowHealthy(clips.get(`${memberUserId}:give`), {
       userId: memberUserId,
       dialect,
       voiceVariant,
@@ -541,7 +561,7 @@ export async function getRoomVoices(
       sanitized,
       nameHash,
     });
-    const receiveAvailable = userClipRowHealthy(
+    const receiveAvailable = await userClipRowHealthy(
       clips.get(`${memberUserId}:receive`),
       {
         userId: memberUserId,
@@ -568,9 +588,9 @@ export async function getRoomVoices(
 
 async function readClipBuffer(path: string): Promise<Buffer> {
   try {
-    const buffer = await readFile(path);
-    if (buffer.length === 0) throw new Error('empty voice clip');
-    return buffer;
+    const clip = await loadValidatedVoiceClip(path);
+    if (clip.frames.length === 0) throw new Error('empty voice clip');
+    return Buffer.concat(clip.frames);
   } catch {
     throw new BizError(CODE_BUSINESS, '语音缓存不可用');
   }
@@ -588,18 +608,16 @@ async function getScoreClip(
     [dialect, voiceVariant, score],
   );
   const row = res.rows[0];
-  if (
-    !row ||
-    row.status !== 'ready' ||
-    row.voice_version !== config.tts.voiceVersion ||
-    row.path !== expectedPath ||
-    row.bytes <= 0 ||
-    !existsSync(expectedPath)
-  ) {
+  if (!(await scoreClipRowHealthy(row, expectedPath))) {
     scheduleScoreVoiceClips();
     throw new BizError(CODE_BUSINESS, '语音缓存不可用');
   }
-  return { buffer: await readClipBuffer(expectedPath), contentType: 'audio/mpeg' };
+  try {
+    return { buffer: await readClipBuffer(expectedPath), contentType: 'audio/mpeg' };
+  } catch (error) {
+    scheduleScoreVoiceClips();
+    throw error;
+  }
 }
 
 async function getUserVoiceClip(
@@ -630,20 +648,25 @@ async function getUserVoiceClip(
   );
   const row = res.rows[0];
   if (
-    !userClipRowHealthy(row, {
+    !(await userClipRowHealthy(row, {
       userId: targetUserId,
       dialect,
       voiceVariant,
       kind,
       sanitized,
       nameHash: expectedHash,
-    })
+    }))
   ) {
     scheduleUserVoice(targetUserId);
     throw new BizError(CODE_BUSINESS, '语音缓存不可用');
   }
   const expectedPath = clipPath(targetUserId, dialect, voiceVariant, kind);
-  return { buffer: await readClipBuffer(expectedPath), contentType: 'audio/mpeg' };
+  try {
+    return { buffer: await readClipBuffer(expectedPath), contentType: 'audio/mpeg' };
+  } catch (error) {
+    scheduleUserVoice(targetUserId);
+    throw error;
+  }
 }
 
 export async function getClip(

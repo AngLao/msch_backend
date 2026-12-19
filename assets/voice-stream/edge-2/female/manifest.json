@@ -1,0 +1,203 @@
+{
+  "voiceVersion": "edge-2",
+  "variant": "female",
+  "provider": "edge-tts",
+  "outputFormat": "audio-24khz-48kbitrate-mono-mp3",
+  "texts": {
+    "give": "给",
+    "receive": "收到",
+    "giveTaiban": "给台板",
+    "receiveTaiban": "收到台板",
+    "previewReceive5": "收到5分"
+  },
+  "silence": {
+    "dialect": "all",
+    "file": "silence-8kbps.mp3",
+    "bytes": 1056,
+    "sha256": "e982f29f71ecf2441f258c6e6ae14f8f7d6339858b35edcdb16ebdb76c436836",
+    "frames": 44,
+    "durationMs": 1056
+  },
+  "dialects": {
+    "putonghua": {
+      "dialect": "putonghua",
+      "files": {
+        "fallback-give.mp3": {
+          "dialect": "putonghua",
+          "file": "fallback-give.mp3",
+          "bytes": 2304,
+          "sha256": "7e43dfc5e31f996aa9092c21c2df7fd3575a72373f099b1cae0deca8be438061",
+          "frames": 16,
+          "durationMs": 384
+        },
+        "fallback-receive.mp3": {
+          "dialect": "putonghua",
+          "file": "fallback-receive.mp3",
+          "bytes": 3456,
+          "sha256": "537de7649fe4c382e988cceb890f8463100e3a08df156216e2d16ea7fb04d9d6",
+          "frames": 24,
+          "durationMs": 576
+        },
+        "fallback-give-taiban.mp3": {
+          "dialect": "putonghua",
+          "file": "fallback-give-taiban.mp3",
+          "bytes": 4464,
+          "sha256": "1b4572534c4f6b90fc11b5a139a572fe1caa35fe82bdf1721688dac4db613315",
+          "frames": 31,
+          "durationMs": 744
+        },
+        "fallback-receive-taiban.mp3": {
+          "dialect": "putonghua",
+          "file": "fallback-receive-taiban.mp3",
+          "bytes": 5760,
+          "sha256": "b6978a2efe61352855d55fc278ff17a7408ac13175770259f2e2289af00f3e54",
+          "frames": 40,
+          "durationMs": 960
+        },
+        "preview-receive-5.mp3": {
+          "dialect": "putonghua",
+          "file": "preview-receive-5.mp3",
+          "bytes": 5616,
+          "sha256": "5510822e2c1297279eecbc8ec3b511f90f3c17db1106b0d353793ebbcbfcb71d",
+          "frames": 39,
+          "durationMs": 936
+        }
+      }
+    },
+    "dongbei": {
+      "dialect": "dongbei",
+      "files": {
+        "fallback-give.mp3": {
+          "dialect": "dongbei",
+          "file": "fallback-give.mp3",
+          "bytes": 1728,
+          "sha256": "beab9c1fd4b7bf6b57f799e2a185f630422325c0a75b5c52b956fcbc72257654",
+          "frames": 12,
+          "durationMs": 288
+        },
+        "fallback-receive.mp3": {
+          "dialect": "dongbei",
+          "file": "fallback-receive.mp3",
+          "bytes": 3168,
+          "sha256": "41cb39f11e96683b55065dab97a6f4ba21b562c09b628f5e370d9e90d0348ce8",
+          "frames": 22,
+          "durationMs": 528
+        },
+        "fallback-give-taiban.mp3": {
+          "dialect": "dongbei",
+          "file": "fallback-give-taiban.mp3",
+          "bytes": 3888,
+          "sha256": "f5c7ba142cf6ef915523cd3ad25015049f003222f7206a67c322ddbfd96a667b",
+          "frames": 27,
+          "durationMs": 648
+        },
+        "fallback-receive-taiban.mp3": {
+          "dialect": "dongbei",
+          "file": "fallback-receive-taiban.mp3",
+          "bytes": 5760,
+          "sha256": "9160122b1fa13f2aecbd9d52a34fdae998e72ab143ed896d11409ff2e08dec63",
+          "frames": 40,
+          "durationMs": 960
+        },
+        "preview-receive-5.mp3": {
+          "dialect": "dongbei",
+          "file": "preview-receive-5.mp3",
+          "bytes": 6624,
+          "sha256": "6fda44984c8f32fd9db3333b8ea60a4dd7fb4db78fd4442cbc60ab9acdbe1598",
+          "frames": 46,
+          "durationMs": 1104
+        }
+      }
+    },
+    "shaanxi": {
+      "dialect": "shaanxi",
+      "files": {
+        "fallback-give.mp3": {
+          "dialect": "shaanxi",
+          "file": "fallback-give.mp3",
+          "bytes": 2016,
+          "sha256": "d10df7175886c5cc6ba4d705968dea42f6778af10daedd34ba69c771d58d4d79",
+          "frames": 14,
+          "durationMs": 336
+        },
+        "fallback-receive.mp3": {
+          "dialect": "shaanxi",
+          "file": "fallback-receive.mp3",
+          "bytes": 4320,
+          "sha256": "917fedcd540c588ce34b0bc103ec1b79d25d411018b0c3360822ea23bfa93330",
+          "frames": 30,
+          "durationMs": 720
+        },
+        "fallback-give-taiban.mp3": {
+          "dialect": "shaanxi",
+          "file": "fallback-give-taiban.mp3",
+          "bytes": 4608,
+          "sha256": "99dbb26e9557ae4e4279aa866c959958512230c9258c75cbc09ff4899954166d",
+          "frames": 32,
+          "durationMs": 768
+        },
+        "fallback-receive-taiban.mp3": {
+          "dialect": "shaanxi",
+          "file": "fallback-receive-taiban.mp3",
+          "bytes": 6192,
+          "sha256": "627e39b688245f7c79f9b5e505b8d6fc517c63998b1a1d1130c15e642e2e267d",
+          "frames": 43,
+          "durationMs": 1032
+        },
+        "preview-receive-5.mp3": {
+          "dialect": "shaanxi",
+          "file": "preview-receive-5.mp3",
+          "bytes": 6048,
+          "sha256": "f2bde24a6a55f7c7109e156d81fa75679f2703dad82ade836e622068027a3513",
+          "frames": 42,
+          "durationMs": 1008
+        }
+      }
+    },
+    "cantonese": {
+      "dialect": "cantonese",
+      "files": {
+        "fallback-give.mp3": {
+          "dialect": "cantonese",
+          "file": "fallback-give.mp3",
+          "bytes": 1584,
+          "sha256": "649b47011be204535ccf0b9db097c8ab331125a897715dadd4bf74174778eae7",
+          "frames": 11,
+          "durationMs": 264
+        },
+        "fallback-receive.mp3": {
+          "dialect": "cantonese",
+          "file": "fallback-receive.mp3",
+          "bytes": 4608,
+          "sha256": "e0e4c4bc6efb7bfa7ffd0fcddef9f243b51d3103eb44a286e7677c02334b9b0a",
+          "frames": 32,
+          "durationMs": 768
+        },
+        "fallback-give-taiban.mp3": {
+          "dialect": "cantonese",
+          "file": "fallback-give-taiban.mp3",
+          "bytes": 5760,
+          "sha256": "8405b9e8aacd110b685b7a230ea14ad69a0383601fb9d5597fef4fa083844ac3",
+          "frames": 40,
+          "durationMs": 960
+        },
+        "fallback-receive-taiban.mp3": {
+          "dialect": "cantonese",
+          "file": "fallback-receive-taiban.mp3",
+          "bytes": 7776,
+          "sha256": "f9cddd378146317ece59be14e76e8133f4c2350523d51b5fb981db1b4e944d0c",
+          "frames": 54,
+          "durationMs": 1296
+        },
+        "preview-receive-5.mp3": {
+          "dialect": "cantonese",
+          "file": "preview-receive-5.mp3",
+          "bytes": 8064,
+          "sha256": "5525b5a79bff92215f89967014460a93100cf66b43b9903d270fe3adf5dd137e",
+          "frames": 56,
+          "durationMs": 1344
+        }
+      }
+    }
+  }
+}

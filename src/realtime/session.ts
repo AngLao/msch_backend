@@ -34,6 +34,7 @@ export interface PersistentSessionOptions {
   onAuthCleared?: () => void;
   onCleanup?: (finalUserId: string | null) => void;
   logPrefix?: string;
+  clientIp?: string | null;
 }
 
 export interface PersistentSession {
@@ -227,7 +228,12 @@ export function createPersistentSession(
         const boundUserId = userId;
         let response: RpcResponse;
         try {
-          response = await dispatchRpc({ path, data, userId: boundUserId });
+          response = await dispatchRpc({
+            path,
+            data,
+            userId: boundUserId,
+            clientIp: options.clientIp ?? null,
+          });
         } catch (error) {
           console.error(`[${logPrefix}] rpc task failed`, path, error);
           response = { code: 201, msg: '服务暂时不可用，请稍后重试', data: null };

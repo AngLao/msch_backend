@@ -14,6 +14,7 @@ import type { UserRole, UserRow } from '../types.js';
 import { isUniqueViolation, requireUser } from './common.js';
 import { scheduleUserVoice } from './voice.js';
 import { code2Openid } from '../wechat.js';
+import { voiceStream } from '../voice-stream/manager.js';
 
 export interface PublicUser {
   _id: string;
@@ -227,5 +228,6 @@ export async function logOff(userId: string): Promise<Record<string, never>> {
       [userId],
     );
   });
+  voiceStream.closeUser(userId);
   return {};
 }

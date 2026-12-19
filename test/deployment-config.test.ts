@@ -38,3 +38,26 @@ test('公网只发布 35338，管理台只绑定局域网地址且不经过公�
   assert.match(envExample, /^ADMIN_LOCAL_PORT=9443$/m);
   assert.doesNotMatch(envExample, /^ADMIN_BIND_IP=0\.0\.0\.0$/m);
 });
+
+test('后台语音流路由不压缩不缓冲，离线资产随镜像复制且默认关闭', () => {
+  const compose = readFileSync(resolve('compose.yaml'), 'utf8');
+  const caddyfile = readFileSync(resolve('Caddyfile'), 'utf8');
+  const envExample = readFileSync(resolve('.env.example'), 'utf8');
+  const dockerfile = readFileSync(resolve('Dockerfile'), 'utf8');
+  const dockerignore = readFileSync(resolve('.dockerignore'), 'utf8');
+
+  assert.match(caddyfile, /handle \/voice\/stream\/\*/);
+  assert.match(caddyfile, /flush_interval -1/);
+  assert.match(caddyfile, /compression off/);
+  assert.match(caddyfile, /handle \{/);
+  assert.match(caddyfile, /encode zstd gzip/);
+
+  assert.match(dockerfile, /^COPY assets \.\/assets$/m);
+  assert.doesNotMatch(dockerignore, /^\s*assets\/?\s*$/m);
+
+  assert.match(envExample, /^VOICE_STREAM_ENABLED=0$/m);
+  assert.match(envExample, /^VOICE_STREAM_LEAD_MS=300$/m);
+  assert.match(envExample, /^VOICE_STREAM_CHUNK_FRAMES=8$/m);
+  assert.match(compose, /VOICE_STREAM_ENABLED: \$\{VOICE_STREAM_ENABLED:-0\}/);
+  assert.match(compose, /VOICE_STREAM_ASSETS_DIR: \/app\/assets\/voice-stream/);
+});
