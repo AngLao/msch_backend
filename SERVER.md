@@ -232,6 +232,36 @@ docker compose exec api npm run admin -- revoke-boss '<openid>'
 - 应用内不提供任命或撤销管理员。需要多个管理员时，让其他管理员也先注册并执行同样的 `grant`；如该管理员当前是某个房间的桌主，可由其他管理员在小程序中转移桌主。
 - 房间列表来自 `desk.rooms` 中 `enabled=true` 的行并按 `room_no` 排序；基线初始化 `1`、`2`、`3` 号桌，默认展示名为「大房」「小房」「四楼」，业务不再写死 1–3。同一房间同时只能有一场进行中的 session；每次结束并重新开始都会生成新 session，上一场成员和分数不会带入。
 
+### 2.7 旧库数据迁移到新基线（保留数据时）
+
+单基线结构升级默认会 `db:reset` 清空旧数据；如果必须保留现有用户、场次、成员、分数流水、历史同步事件与可见性，按以下方式把旧库数据迁移到一个**按当前 `db/schema.sql` 新建的空目标库**：
+
+1. 在目标数据库执行当前基线的 `db:init:prod` 或 `db:reset:prod -- --yes`（目标库只允许含基线房间、台板普通用户、空的流状态与 `schema_meta`）；先备份源库与目标库。
+2. 在 `api` 容器或新版本代码目录执行迁移脚本（先 dry-run 核对源库与目标库校验）：
+
+```bash
+# dry-run：只校验源库结构、目标库基线与空库状态，不写入
+docker compose run --rm --no-deps api npm run migrate:data:prod -- \
+  --source-url 'postgresql://.../moshang' \
+  --target-url 'postgresql://.../moshang_new' \
+  --dry-run
+
+# 实际迁移（目标库必须为空基线）
+docker compose run --rm --no-deps api npm run migrate:data:prod -- \
+  --source-url 'postgresql://.../moshang' \
+  --target-url 'postgresql://.../moshang_new' \
+  --yes
+```
+
+   也可以用环境变量 `SOURCE_DATABASE_URL`、`TARGET_DATABASE_URL` 代替参数；连接串不会打印到日志。
+   - 必迁数据：`rooms`、`users`、`sessions`、`session_members`、`score_events`、`session_feed_events`、`session_visibility`、`session_stream_state`。
+   - 可选附属数据默认迁移，可分别用 `--skip-voice-clips`、`--skip-outbox`、`--skip-audit-log` 跳过（`user_voice_clips`、`outbox_messages`、`admin_audit_log`）。
+   - `taiban` 成员行映射为预置台板普通用户的 `player` 成员行，保留原 `memberId`、名称/头像快照、状态、分数流水；旧用户行（含 `deleted_at` 注销标记）原样保留到目标库，`role` 支持 `user/admin/boss`。
+   - 结束后核对各表行数与身份序列（`score_events.id`、`outbox_messages.id`、`admin_audit_log.id`），任意失败整事务回滚。
+3. 静态文件不在数据库脚本内：如果新环境使用独立 `STATIC_DIR`，需按源环境路径同步 `STATIC_DIR/avatars` 与 `STATIC_DIR/voice`（脚本中保存的 URL/路径为原值；同目录或卷挂载时无需改动）。
+4. 迁移完成后执行 `db:check:prod` 校验目标库 `schema_meta` 版本与校验和，再把新库配置为 API 的 `DATABASE_URL` 并启动服务；旧前端历史游标等缓存应重新同步/刷新。旧库保持只读备份，确认无误前不要丢弃。
+5. 该脚本只负责把旧库数据复制到新基线空库，不做源库删除或在线双写；来回切换前必须停机或确保旧库不再写入，避免迁移期间数据不一致。
+
 ## 3. 日常巡检与常用操作
 
 ```bash

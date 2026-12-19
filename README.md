@@ -26,6 +26,7 @@ msch_backend 仓库根
 │  ├─ db.ts                         # 单基线数据库初始化/重置/校验（init/reset/check）
 │  ├─ backup-db.sh                  # backup 容器每 12 小时自动备份数据库并保留最近 3 份
 │  ├─ admin.ts                      # 管理命令行：用户列表与按 openid 授权/撤销管理员/老板
+│  ├─ migrate-data.ts               # 旧基线/旧库数据按需迁移到当前基线空库（含 taiban→普通用户映射）
 │  ├─ admin-password.ts             # 管理台密码哈希生成（隐藏输入/标准输入）
 │  └─ smoke.ts                      # TCP v5 RPC 冒烟，可选管理台冒烟
 ├─ admin/                           # 管理台静态页面（无构建步骤、无外部 CDN）
@@ -57,6 +58,7 @@ npm run smoke        # 需要另行启动 API，且目标是独立测试库
 
 - **测试保护**：集成测试与测试辅助代码启动前会校验目标数据库名必须以 `_test` 结尾（默认 `moshang_test`），不满足时直接拒绝运行，禁止把 `TEST_DATABASE_URL` 指向生产库；测试每次先用 `DROP SCHEMA desk CASCADE`，再用 `db/schema.sql` 重建 `desk` schema，不执行迁移链。请只把 `TEST_DATABASE_URL` 指向一次性测试库。可用 `docker compose -f compose.dev.yaml up -d` 或本机 PostgreSQL 17，端口不同时设置 `TEST_DATABASE_URL`。管理台相关单元测试不依赖数据库。
 - 本地/测试库首次初始化用 `npm run db:init`（空 `desk` schema）或按需 `npm run db:reset -- --yes`（重建并清空 `desk` schema）；`db:reset` 没有 `--yes` 会直接拒绝。`npm run db:check` 校验 `schema_meta` 版本与校验和。生产环境使用 `:prod` 变体，见 [SERVER.md](SERVER.md)。
+- 保留旧库数据升级时，先在目标数据库按当前基线初始化空库，再执行 `npm run migrate:data:prod -- --source-url <旧库> --target-url <新库> --yes`（可先 `--dry-run`）；脚本校验源/目标结构、目标必须为空、保留 ID 与流水并在最后核对行数。支持 `--skip-voice-clips`、`--skip-outbox`、`--skip-audit-log` 按需跳过附属数据；头像/语音静态文件需另行同步，详见 [SERVER.md](SERVER.md)。迁移会保留旧用户行、旧历史快照和旧流水，旧 `taiban` 成员行映射为预置台板普通用户的 `player` 成员行，新注册仍按当前规则生成新用户 ID。
 
 本地启动 API（`WX_MOCK=1` 仅用于测试）：
 

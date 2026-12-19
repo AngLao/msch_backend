@@ -17,6 +17,8 @@
     "db:reset:prod": "node dist/scripts/db.js reset",
     "db:check": "tsx scripts/db.ts check",
     "db:check:prod": "node dist/scripts/db.js check",
+    "migrate:data": "tsx scripts/migrate-data.ts",
+    "migrate:data:prod": "node dist/scripts/migrate-data.js",
     "admin": "node dist/scripts/admin.js",
     "admin:web": "node dist/src/admin/main.js",
     "admin:web:dev": "tsx src/admin/main.ts",
