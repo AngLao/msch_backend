@@ -95,7 +95,7 @@ export const config = Object.freeze({
     enabled: ttsEnabled,
     mock: ttsMock,
     baseUrl: (process.env.TTS_BASE_URL ?? 'https://edge-tts.dayax.net').replace(/\/+$/, ''),
-    voiceVersion: process.env.TTS_VOICE_VERSION ?? 'edge-1',
+    voiceVersion: process.env.TTS_VOICE_VERSION ?? 'edge-2',
     timeoutMs: ttsTimeoutMs,
     ffmpegPath: process.env.FFMPEG_PATH ?? 'ffmpeg',
   }),

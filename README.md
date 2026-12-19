@@ -42,7 +42,7 @@ msch_backend 仓库根
 - 不可变约束（`db/schema.sql` 触发器/外键）：`score_events` 拒绝 `UPDATE/DELETE/TRUNCATE`，只能追加到进行中 session，退分必须反向引用同 session 的原 give 事件；已结束 session 拒绝 `UPDATE/DELETE/TRUNCATE`，其成员拒绝插入/更新/删除，事件拒绝插入；`session_feed_events` 拒绝 `UPDATE/DELETE/TRUNCATE`；`session_visibility` 与 `session_stream_state` 可更新。没有真实用户成员（`player/onlooker` 行）或没有事件的活动 session 结束时会被删除，返回 `completionSeq: null`；只有同时存在真实用户成员与至少一条事件时才保留为历史。
 - `desk.session_feed_events`：历史同步个人事件（`event_seq, user_id, event_type, session_id, schema_version, payload, dedupe_key, created_at`），`event_seq` 由 `desk.session_stream_state` 单行锁触发器串行分配；`game_completed` 每个参与者用户一条（payload 含聚合后的 `myFinalScore`），隐藏/恢复为 `history_hidden`/`history_restored`。`desk.session_visibility` 保存按用户的隐藏/恢复状态；`desk.session_stream_state` 保存 `last_completion_seq/last_event_seq`。
 - `desk.outbox_messages`：列 `session_id` 取代旧 `game_id`；结束事务为每个参与者用户写入 `live.gameEnded` 消息。Outbox Worker 在 API 进程内以租约、退避、`FOR UPDATE SKIP LOCKED` 投递，不等待客户端 ACK。
-- 其余表：`users`（`role` 为 `user/admin/boss`；`openid` 通过部分唯一索引 `uq_users_active_openid` 仅在 `deleted_at IS NULL` 时唯一；`deleted_at` 为注销标记；删除 `province/city/is_disable_recover`）、`user_voice_clips`（昵称语音缓存元数据）、`admin_audit_log`（管理台修改审计，不记录字段值）、`schema_meta`（基线版本与校验和）。台板普通用户随基线初始化写入。用户注销只写 `deleted_at`，不删除 `users` 行或历史、成员、流水、头像，昵称头像与 `openid` 保持；正在房间内（有进行中场次活动成员行）或担任进行中场次桌主的用户不能注销。注销后同一 `openid` 重新注册会插入新的 `users.id`（`role='user'`、昵称取本次输入、头像为 `NULL` 需重新上传），旧注销行继续保留供历史引用，新账号因 `userId` 不同看不到旧账号的成员行、分数、历史同步与管理筛选记录。
+- 其余表：`users`（`role` 为 `user/admin/boss`；`openid` 通过部分唯一索引 `uq_users_active_openid` 仅在 `deleted_at IS NULL` 时唯一；`deleted_at` 为注销标记；删除 `province/city/is_disable_recover`）、`user_voice_clips`（昵称「给{昵称}」「收到{昵称}」片段缓存元数据，按方言/音色方案/片段类型分行）、`voice_score_clips`（四种方言女声 1–99 分整句缓存元数据）、`admin_audit_log`（管理台修改审计，不记录字段值）、`schema_meta`（基线版本与校验和）。台板普通用户随基线初始化写入。用户注销只写 `deleted_at`，不删除 `users` 行或历史、成员、流水、头像，昵称头像与 `openid` 保持；正在房间内（有进行中场次活动成员行）或担任进行中场次桌主的用户不能注销。注销后同一 `openid` 重新注册会插入新的 `users.id`（`role='user'`、昵称取本次输入、头像为 `NULL` 需重新上传），旧注销行继续保留供历史引用，新账号因 `userId` 不同看不到旧账号的成员行、分数、历史同步与管理筛选记录。
 
 ## 运行与质量门禁
 
@@ -58,7 +58,7 @@ npm run smoke        # 需要另行启动 API，且目标是独立测试库
 
 - **测试保护**：集成测试与测试辅助代码启动前会校验目标数据库名必须以 `_test` 结尾（默认 `moshang_test`），不满足时直接拒绝运行，禁止把 `TEST_DATABASE_URL` 指向生产库；测试每次先用 `DROP SCHEMA desk CASCADE`，再用 `db/schema.sql` 重建 `desk` schema，不执行迁移链。请只把 `TEST_DATABASE_URL` 指向一次性测试库。可用 `docker compose -f compose.dev.yaml up -d` 或本机 PostgreSQL 17，端口不同时设置 `TEST_DATABASE_URL`。管理台相关单元测试不依赖数据库。
 - 本地/测试库首次初始化用 `npm run db:init`（空 `desk` schema）或按需 `npm run db:reset -- --yes`（重建并清空 `desk` schema）；`db:reset` 没有 `--yes` 会直接拒绝。`npm run db:check` 校验 `schema_meta` 版本与校验和。生产环境使用 `:prod` 变体，见 [SERVER.md](SERVER.md)。
-- 保留旧库数据升级时，先在目标数据库按当前基线初始化空库，再执行 `npm run migrate:data:prod -- --source-url <旧库> --target-url <新库> --yes`（可先 `--dry-run`）；脚本校验源/目标结构、目标必须为空、保留 ID 与流水并在最后核对行数。支持 `--skip-voice-clips`、`--skip-outbox`、`--skip-audit-log` 按需跳过附属数据；头像/语音静态文件需另行同步，详见 [SERVER.md](SERVER.md)。迁移会保留旧用户行、旧历史快照和旧流水，旧 `taiban` 成员行映射为预置台板普通用户的 `player` 成员行，新注册仍按当前规则生成新用户 ID。
+- 保留旧库数据升级时，先在目标数据库按当前基线初始化空库，再执行 `npm run migrate:data:prod -- --source-url <旧库> --target-url <新库> --yes`（可先 `--dry-run`）；脚本校验源/目标结构、目标必须为空、保留 ID 与流水并在最后核对行数。支持 `--skip-voice-clips`、`--skip-outbox`、`--skip-audit-log` 按需跳过附属数据；旧 `edge-1` 昵称语音缓存与 edge-2 结构不兼容，始终不迁移，迁移后由新服务端重新生成（头像静态文件需另行同步），详见 [SERVER.md](SERVER.md)。迁移会保留旧用户行、旧历史快照和旧流水，旧 `taiban` 成员行映射为预置台板普通用户的 `player` 成员行，新注册仍按当前规则生成新用户 ID。
 
 本地启动 API（`WX_MOCK=1` 仅用于测试）：
 
@@ -73,7 +73,7 @@ STATIC_DIR=./data/static
 # 本地测试可用假音频，不访问外部 TTS
 TTS_ENABLED=1
 TTS_MOCK=1
-TTS_VOICE_VERSION=edge-1
+TTS_VOICE_VERSION=edge-2
 ```
 
 ```bash
@@ -259,9 +259,10 @@ npm run smoke
 
 ### Voice（昵称语音缓存）
 
-- `/voice/getRoomVoices`：鉴权；请求 `{ gameId, dialect }`，按新表校验调用者可访问该场次（管理员/老板或该场次成员），返回 `{ voiceVersion, members: [{ userId, nameHash, available }] }`，成员为当前在座可计分普通成员（活动 `player`）；台板作为普通玩家按普通规则参与，虚拟/旁观不生成。
-- `/voice/getClip`：鉴权，返回 `encoding: 'base64'` 的 MP3 base64；请求 `{ gameId, userId, dialect }`，按新表校验访问与目标用户在该场次的成员关系，仅当该用户当前注册昵称的缓存已生成（`status=ready`、哈希与版本匹配）时返回，否则错误 `res`（`code: 201`，`data: null`）由客户端回退默认无名播报。路径与返回仍按 `userId` 提供，不使用 `memberId`。
-- 用户注册与改名后异步触发：昵称清洗只保留中文、英文、数字，按 4 种音色（普通话、东北话、陕西话、粤语）用 Edge TTS 生成片段，写入 `STATIC_DIR/voice/<dialect>/<userId>.mp3` 与 `desk.user_voice_clips`；改名先删除旧文件/记录再生成，清洗后为空则只删除。失败记录为 `failed`，房间查询会再次排队生成。
+- 语音协议版本为 `edge-2`（`config.tts.voiceVersion` 默认，可经 `TTS_VOICE_VERSION` 覆盖）；`voiceVariant` 当前仅支持 `female`（女声），四种方言统一女声模型：普通话 `zh-CN-XiaoxiaoNeural`、东北话 `zh-CN-liaoning-XiaobeiNeural`、陕西话 `zh-CN-shaanxi-XiaoniNeural`、粤语 `zh-HK-HiuGaaiNeural`。
+- `/voice/getRoomVoices`：鉴权；请求 `{ gameId, dialect, voiceVariant }`（`dialect` 默认 `putonghua`，`voiceVariant` 默认 `female`），按新表校验调用者可访问该场次（管理员/老板或该场次成员），返回 `{ voiceVersion, voiceVariant, scores, members: [{ userId, nameHash, giveAvailable, receiveAvailable }] }`。`dialect` 仅支持 `putonghua/dongbei/shaanxi/cantonese`（已停用的 `taiwan/sichuan` 与其他值返回 `201`「方言参数无效」），未知 `voiceVariant` 返回 `201`「音色方案无效」。`scores` 为已就绪的 `{n}分`（1–99）分值列表；`members` 仅包含当前活动 `player` 且 `userId !== null` 的真实成员（不含旁观与 `virtual`；台板作为普通 `player` 参与），未就绪片段由服务端后台生成。
+- `/voice/getClip`：鉴权，返回 `encoding: 'base64'` 的 MP3 base64；请求按 `kind` 区分：`{ kind: 'score', dialect, voiceVariant, score }` 返回全局 `{score}分` 整句（`score` 为 1–99 整数）；`{ kind: 'give' | 'receive', dialect, voiceVariant, gameId, userId, nameHash }` 返回 `给{昵称}` / `收到{昵称}` 整句，校验调用者 `gameId` 访问权、目标 `userId` 在该场次的成员关系与 `nameHash` 等于当前昵称哈希（`userId` 为账号 ID，不使用 `memberId`；台板按 `userId` 参与，`virtual` 无 `userId` 不请求）。片段未就绪（`status=failed`、哈希/版本/路径不匹配或文件缺失）时返回错误 `res`（`code: 201`，`data: null`，无 `encoding`）并触发后台重建，由客户端回退本地固定拼接；成功响应为 `code: 200`、`encoding: 'base64'`。
+- 用户注册/改名后异步触发：昵称清洗只保留中文、英文、数字（最多 15 字），按 4 种方言 × `female` 音色方案用 Edge TTS 生成 `给{昵称}` 与 `收到{昵称}` 整句片段，写入 `STATIC_DIR/voice/<voiceVariant>/<dialect>/<kind>/<userId>.mp3` 与 `desk.user_voice_clips`（主键 `user_id, dialect, voice_variant, kind`）；改名先删除旧文件/记录再生成，清洗后为空则只删除。分值整句写入 `STATIC_DIR/voice/<voiceVariant>/<dialect>/score/<score>.mp3` 与 `desk.voice_score_clips`（主键 `dialect, voice_variant, score`），服务启动及房间查询/片段请求时后台补齐 1–99 分全部缓存。失败记录为 `failed`，后续查询会再次排队生成；旧 `edge-1` 缓存与旧路径不复用，重建数据库后由新服务端重新生成。
 - 配置见 `.env.example` 的 `TTS_*` 与 `FFMPEG_PATH`；`TTS_MOCK=1` 仅用于测试/冒烟，生产拒绝启动。昵称片段不通过公开静态路由暴露。
 
 ### 持久连接（WebSocket / TCP，protocolVersion: 5）
@@ -300,7 +301,7 @@ npm run smoke
   | `npm run db:check:prod` | `node dist/scripts/db.js check` | 镜像内的只读校验 |
 
 - `db:init` 不删除已有对象；目标库已存在 `desk` 表时会被拒绝，需要清空重建只能使用 `db:reset -- --yes`（会丢失当前 `desk` schema 全部数据）。`db:reset`/`db:reset:prod` 不会自动备份，也不会交互确认；生产执行前必须按 [SERVER.md](SERVER.md) 第 5 节完成停机备份与可恢复性验证，否则可能丢失全部用户、场次、历史与账本数据。
-- 数据库命名：生产库固定 `moshang`，测试库使用独立 `moshang_test`（`TEST_DATABASE_URL`），禁止把测试指向生产库；集成测试/测试辅助代码强制校验目标库名以 `_test` 结尾。对象统一位于 `desk` schema；会话中心为 `sessions/session_*`，其余为 `users/rooms/score_events/outbox_messages/user_voice_clips/admin_audit_log/schema_meta`；索引 `idx_<表名>_<用途>`、唯一索引 `uq_<表名>_<用途>`。
+- 数据库命名：生产库固定 `moshang`，测试库使用独立 `moshang_test`（`TEST_DATABASE_URL`），禁止把测试指向生产库；集成测试/测试辅助代码强制校验目标库名以 `_test` 结尾。对象统一位于 `desk` schema；会话中心为 `sessions/session_*`，其余为 `users/rooms/score_events/outbox_messages/user_voice_clips/voice_score_clips/admin_audit_log/schema_meta`；索引 `idx_<表名>_<用途>`、唯一索引 `uq_<表名>_<用途>`。
 - 自动备份：`compose.yaml` 的 `backup` 服务使用 PostgreSQL 17 客户端每 12 小时（`BACKUP_INTERVAL_SECONDS=43200`）执行一次 `pg_dump -Fc`，校验通过后写入命名卷 `backups`；文件名为 `moshang-YYYYMMDDTHHMMSSZ.dump`（UTC），只保留最近 3 份（`BACKUP_KEEP=3`），失败时保留已有备份并在日志中记录。自动备份只覆盖本机卷；v5 转换或 `db:reset:prod` 前必须另行复制到离机位置并验证可恢复。
 - 备份卷与恢复步骤、生产重建和回退流程见 [SERVER.md](SERVER.md) 第 5 节与第 4 节。
 

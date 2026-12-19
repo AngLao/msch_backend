@@ -1207,8 +1207,15 @@ async function main(): Promise<void> {
     const roomVoices = await u1Client.call<RoomVoicesResult>('/voice/getRoomVoices', {
       gameId,
       dialect: 'putonghua',
+      voiceVariant: 'female',
     });
     assert.equal(typeof roomVoices.voiceVersion, 'string');
+    assert.equal(roomVoices.voiceVariant, 'female');
+    assert.ok(Array.isArray(roomVoices.scores));
+    for (const score of roomVoices.scores) {
+      assert.equal(Number.isInteger(score), true);
+      assert.ok(score >= 1 && score <= 99);
+    }
     assert.equal(roomVoices.members.length, 5);
     assert.deepEqual(
       roomVoices.members.map((member) => member.userId).sort(),
@@ -1216,19 +1223,51 @@ async function main(): Promise<void> {
     );
     for (const member of roomVoices.members) {
       assert.equal(typeof member.nameHash, 'string');
-      assert.equal(typeof member.available, 'boolean');
+      assert.equal(typeof member.giveAvailable, 'boolean');
+      assert.equal(typeof member.receiveAvailable, 'boolean');
     }
     await outsiderClient.expectCode(
       '/voice/getRoomVoices',
-      { gameId, dialect: 'putonghua' },
+      { gameId, dialect: 'putonghua', voiceVariant: 'female' },
       205,
     );
-    await u1Client.expectCode('/voice/getRoomVoices', { gameId, dialect: 'unknown' }, 201);
+    await u1Client.expectCode(
+      '/voice/getRoomVoices',
+      { gameId, dialect: 'unknown', voiceVariant: 'female' },
+      201,
+    );
+    await u1Client.expectCode(
+      '/voice/getRoomVoices',
+      { gameId, dialect: 'putonghua', voiceVariant: 'male' },
+      201,
+    );
     await outsiderClient.expectCode(
       '/voice/getClip',
-      { gameId, userId: ids.u1, dialect: 'putonghua' },
+      {
+        kind: 'give',
+        gameId,
+        userId: ids.u1,
+        dialect: 'putonghua',
+        voiceVariant: 'female',
+        nameHash: 'stale',
+      },
       205,
     );
+    await u1Client.expectCode(
+      '/voice/getClip',
+      { kind: 'score', dialect: 'putonghua', voiceVariant: 'female', score: 100 },
+      201,
+    );
+    if (roomVoices.scores.includes(10)) {
+      const scoreClip = await u1Client.call<string>('/voice/getClip', {
+        kind: 'score',
+        dialect: 'putonghua',
+        voiceVariant: 'female',
+        score: 10,
+      });
+      assert.equal(typeof scoreClip, 'string');
+      assert.ok(Buffer.from(scoreClip, 'base64').length > 0);
+    }
 
     // ---- 邀请二维码（二进制方法） ----
     const invite = await adminClient.call<string>('/live/getInviteCode', { roomNo: 1 });

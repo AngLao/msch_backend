@@ -143,13 +143,12 @@ register(
 );
 
 register('/voice/getRoomVoices', { schema: roomVoicesSchema }, ({ userId, data }) =>
-  voiceService.getRoomVoices(userId, data.gameId, data.dialect),
+  voiceService.getRoomVoices(userId, data.gameId, data.dialect, data.voiceVariant),
 );
 register(
   '/voice/getClip',
   { binary: true, schema: voiceClipSchema },
-  ({ userId, data }) =>
-    voiceService.getUserVoiceClip(userId, data.gameId, data.userId, data.dialect),
+  ({ userId, data }) => voiceService.getClip(userId, data),
 );
 
 register('/history/sync', { schema: historySyncSchema }, ({ userId, data }) =>

@@ -233,6 +233,8 @@ export interface AdminUserSessionRow {
 
 export interface AdminVoiceClipView {
   dialect: string;
+  voice_variant: string;
+  kind: string;
   sanitized_name: string;
   name_hash: string;
   voice_version: string;
@@ -453,6 +455,8 @@ interface UserSessionRow {
 
 interface VoiceClipRow {
   dialect: string;
+  voice_variant: string;
+  kind: string;
   sanitized_name: string;
   name_hash: string;
   voice_version: string;
@@ -1250,10 +1254,11 @@ export class DomainExplorer {
           [userId],
         ),
         client.query<VoiceClipRow>(
-          `SELECT dialect, sanitized_name, name_hash, voice_version, status, path, bytes, updated_at
+          `SELECT dialect, voice_variant, kind, sanitized_name, name_hash,
+                  voice_version, status, path, bytes, updated_at
            FROM desk.user_voice_clips
            WHERE user_id = $1
-           ORDER BY dialect ASC`,
+           ORDER BY dialect ASC, voice_variant ASC, kind ASC`,
           [userId],
         ),
         loadFeedEvents(client, 'WHERE f.user_id = $1', [userId], 50),
@@ -1278,6 +1283,8 @@ export class DomainExplorer {
       }));
       const voiceClips: AdminVoiceClipView[] = voiceRes.rows.map((row) => ({
         dialect: row.dialect,
+        voice_variant: row.voice_variant,
+        kind: row.kind,
         sanitized_name: row.sanitized_name,
         name_hash: row.name_hash,
         voice_version: row.voice_version,

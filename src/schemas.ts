@@ -59,15 +59,33 @@ export const refundScoreSchema = z.object({
   opId: z.string().trim().min(1, '缺少幂等键').max(64, '参数过长'),
 }).strict();
 
+const voiceDialectSchema = z
+  .string()
+  .trim()
+  .min(1, '方言参数无效')
+  .max(16, '方言参数过长')
+  .optional();
+const voiceVariantSchema = z
+  .string()
+  .trim()
+  .min(1, '音色方案无效')
+  .max(16, '音色方案过长')
+  .optional();
+
 export const roomVoicesSchema = z.object({
   gameId: idSchema,
-  dialect: z.string().trim().min(1, '缺少方言参数').max(16, '方言参数过长'),
+  dialect: voiceDialectSchema,
+  voiceVariant: voiceVariantSchema,
 });
 
 export const voiceClipSchema = z.object({
-  gameId: idSchema,
-  userId: z.string().trim().min(1, '缺少用户参数').max(64, '参数过长'),
-  dialect: z.string().trim().min(1, '缺少方言参数').max(16, '方言参数过长'),
+  dialect: voiceDialectSchema,
+  voiceVariant: voiceVariantSchema,
+  kind: z.string().trim().min(1, '缺少片段类型').max(16, '片段类型无效'),
+  score: z.number().int('分值参数无效').optional(),
+  gameId: idSchema.optional(),
+  userId: z.string().trim().min(1, '缺少用户参数').max(64, '参数过长').optional(),
+  nameHash: z.string().trim().min(1, '缺少昵称哈希').max(128, '参数过长').optional(),
 });
 
 export const updateGameNameSchema = z.object({

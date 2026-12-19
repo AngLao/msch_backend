@@ -199,6 +199,8 @@ CREATE INDEX idx_outbox_session
 CREATE TABLE desk.user_voice_clips (
   user_id varchar(32) NOT NULL,
   dialect varchar(16) NOT NULL,
+  voice_variant varchar(16) NOT NULL,
+  kind varchar(16) NOT NULL CHECK (kind IN ('give', 'receive')),
   sanitized_name varchar(32) NOT NULL,
   name_hash varchar(64) NOT NULL,
   voice_version varchar(32) NOT NULL,
@@ -206,7 +208,20 @@ CREATE TABLE desk.user_voice_clips (
   path text NOT NULL,
   bytes integer NOT NULL DEFAULT 0,
   updated_at timestamptz NOT NULL DEFAULT now(),
-  PRIMARY KEY (user_id, dialect)
+  PRIMARY KEY (user_id, dialect, voice_variant, kind)
+);
+
+-- 全局分值片段：每个方言/音色方案缓存 1–99 分整句（如「12分」）。
+CREATE TABLE desk.voice_score_clips (
+  dialect varchar(16) NOT NULL,
+  voice_variant varchar(16) NOT NULL,
+  score smallint NOT NULL CHECK (score BETWEEN 1 AND 99),
+  voice_version varchar(32) NOT NULL,
+  status varchar(16) NOT NULL CHECK (status IN ('ready', 'failed')),
+  path text NOT NULL,
+  bytes integer NOT NULL DEFAULT 0,
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (dialect, voice_variant, score)
 );
 
 CREATE TABLE desk.admin_audit_log (

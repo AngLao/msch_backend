@@ -17,7 +17,7 @@
 - `desk.session_visibility`：按用户隐藏/恢复历史。
 - `desk.session_stream_state`：单行 `last_completion_seq/last_event_seq`。
 - `desk.outbox_messages`：列 `session_id` 取代 `game_id`。
-- `desk.user_voice_clips`、`desk.admin_audit_log` 保留。
+- `desk.user_voice_clips` 按 `(user_id, dialect, voice_variant, kind)` 存储昵称 `给/收到` 片段；新增 `desk.voice_score_clips` 存储 `(dialect, voice_variant, score)` 的 1–99 分整句；`desk.admin_audit_log` 保留。
 - `desk.schema_meta`：单行 schema version/checksum/applied_at。
 
 不可变约束：`score_events` 拒绝 UPDATE/DELETE/TRUNCATE；已结束 session 拒绝 UPDATE/DELETE/TRUNCATE，其成员拒绝插入/更新/删除，事件拒绝插入；session/FEED 的 UPDATE/DELETE/TRUNCATE 规则按报告实现。结束操作只冻结 session、写个人 feed 事件与 outbox，不再复制成员/流水。没有真实用户成员或没有任何事件的活动 session 结束时可删除，返回 `completionSeq: null`；只有同时存在真实用户成员与至少一条事件时才保留为历史。
@@ -136,7 +136,7 @@ Live 快照 `LiveSnapshot`：
 - 管理历史列表项：`{gameId, completionSeq, roomNo, gameName, startedAt, endedAt, finalRevision, participantCount, eventCount, userScore, members}`，没有 `contentHash/recordCount`。管理员详情就是 `HistoryDetail`。用户目录 `totalNum` 按有该用户参与者行的已完成 session 数（`DISTINCT session`）统计，`totalScore` 按该用户所有参与者成员行分数之和统计。
 - 管理历史筛选 `userId/minScore/maxScore` 使用该用户在该 session 所有参与者成员行的分数之和；`userId` 需有参与者行。
 
-语音接口路径与 `{gameId,dialect}` / `{gameId,userId,dialect}` 保持不变，访问检查改查新表；返回仍按用户 id 提供 `{userId,nameHash,available}`。
+语音升级为 `edge-2`、`voiceVariant` 当前仅 `female`（四种方言统一女声）：`/voice/getRoomVoices` 请求 `{gameId,dialect,voiceVariant}` 返回 `{voiceVersion,voiceVariant,scores,members:[{userId,nameHash,giveAvailable,receiveAvailable}]}`；`/voice/getClip` 按 `kind` 区分 `{kind:'score',dialect,voiceVariant,score}`（全局 `{score}分`）与 `{kind:'give'|'receive',dialect,voiceVariant,gameId,userId,nameHash}`（`给{昵称}`/`收到{昵称}`）；未就绪返回 `201` 并后台生成；旧 `edge-1` 缓存不复用。
 
 ## 4. 测试与运维
 

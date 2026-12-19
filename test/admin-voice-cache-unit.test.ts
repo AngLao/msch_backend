@@ -11,17 +11,30 @@ import { voiceClipPath, voiceNameHash } from '../src/tts/cache.js';
 test('语音缓存检查按文件与数据库分类，且输出不含昵称、用户标识和路径', async () => {
   const staticDir = await mkdtemp(join(tmpdir(), 'msch-voice-admin-'));
   try {
-    const healthyPath = resolve(voiceClipPath(staticDir, 'u1', 'putonghua'));
-    await mkdir(join(staticDir, 'voice', 'putonghua'), { recursive: true });
+    const healthyPath = resolve(
+      voiceClipPath(staticDir, 'u1', 'putonghua', 'female', 'give'),
+    );
+    await mkdir(join(staticDir, 'voice', 'female', 'putonghua', 'give'), {
+      recursive: true,
+    });
     await writeFile(healthyPath, Buffer.from('abcd'));
-    const orphanPath = join(staticDir, 'voice', 'putonghua', 'orphan.mp3');
+    const orphanPath = join(
+      staticDir,
+      'voice',
+      'female',
+      'putonghua',
+      'give',
+      'orphan.mp3',
+    );
     await writeFile(orphanPath, Buffer.from('orphan'));
     const rows = [
       {
         user_id: 'u1',
         dialect: 'putonghua',
+        voice_variant: 'female',
+        kind: 'give',
         sanitized_name: '张三',
-        name_hash: voiceNameHash('edge-test', 'putonghua', '张三'),
+        name_hash: voiceNameHash('edge-test', 'putonghua', 'female', '张三'),
         voice_version: 'edge-test',
         status: 'ready',
         bytes: 4,
@@ -30,7 +43,10 @@ test('语音缓存检查按文件与数据库分类，且输出不含昵称、�
         deleted_at: null,
       },
     ];
-    const pool = { query: async () => ({ rows }) } as unknown as pg.Pool;
+    const pool = {
+      query: async (sql: string) =>
+        sql.includes('desk.voice_score_clips') ? { rows: [] } : { rows },
+    } as unknown as pg.Pool;
     const config: AdminConfig = {
       enabled: true,
       host: '127.0.0.1',

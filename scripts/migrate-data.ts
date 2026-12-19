@@ -193,19 +193,6 @@ async function assertSourceSupported(
       'created_at',
     ];
   }
-  if (!options.skipVoiceClips) {
-    resolved.user_voice_clips = [
-      'user_id',
-      'dialect',
-      'sanitized_name',
-      'name_hash',
-      'voice_version',
-      'status',
-      'path',
-      'bytes',
-      'updated_at',
-    ];
-  }
   if (!options.skipAuditLog) {
     resolved.admin_audit_log = [
       'id',
@@ -757,44 +744,6 @@ async function copyOutbox(source: pg.Client, target: pg.Client): Promise<void> {
   );
 }
 
-async function copyVoiceClips(source: pg.Client, target: pg.Client): Promise<void> {
-  const res = await source.query<{
-    user_id: string;
-    dialect: string;
-    sanitized_name: string;
-    name_hash: string;
-    voice_version: string;
-    status: string;
-    path: string;
-    bytes: number;
-    updated_at: Date | string;
-  }>(
-    `SELECT user_id, dialect, sanitized_name, name_hash, voice_version,
-            status, path, bytes, updated_at
-     FROM desk.user_voice_clips
-     ORDER BY user_id ASC, dialect ASC`,
-  );
-  for (const row of res.rows) {
-    await target.query(
-      `INSERT INTO desk.user_voice_clips
-         (user_id, dialect, sanitized_name, name_hash, voice_version,
-          status, path, bytes, updated_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
-      [
-        row.user_id,
-        row.dialect,
-        row.sanitized_name,
-        row.name_hash,
-        row.voice_version,
-        row.status,
-        row.path,
-        row.bytes,
-        row.updated_at,
-      ],
-    );
-  }
-}
-
 async function copyAuditLog(source: pg.Client, target: pg.Client): Promise<void> {
   const res = await source.query<{
     id: string;
@@ -855,7 +804,8 @@ async function verifyCounts(
     ['feed', sourceCounts.feed],
     ['visibility', sourceCounts.visibility],
     ['outbox', options.skipOutbox ? 0 : sourceCounts.outbox],
-    ['voiceClips', options.skipVoiceClips ? 0 : sourceCounts.voiceClips],
+    // 旧 edge-1 昵称语音缓存与 edge-2（音色方案/片段类型）不兼容，不迁移，由新服务端重新生成。
+    ['voiceClips', 0],
     ['auditLog', options.skipAuditLog ? 0 : sourceCounts.auditLog],
   ];
   const mismatch = checks.filter(([key, expected]) => targetCounts[key] !== expected);
@@ -907,7 +857,9 @@ async function migrate(options: Options): Promise<void> {
       await copyFeedAndState(source, target);
       await copyVisibility(source, target);
       if (!options.skipOutbox) await copyOutbox(source, target);
-      if (!options.skipVoiceClips) await copyVoiceClips(source, target);
+      if (!options.skipVoiceClips) {
+        console.log('语音缓存不迁移：旧语音片段与 edge-2 不兼容，将在新服务端重新生成');
+      }
       if (!options.skipAuditLog) await copyAuditLog(source, target);
       const targetCounts = await verifyCounts(
         sourceCounts,

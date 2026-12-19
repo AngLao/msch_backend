@@ -470,6 +470,7 @@ test('schema 基线：新表与触发器齐全，旧 live_*/history_* 表与旧�
     'sessions',
     'user_voice_clips',
     'users',
+    'voice_score_clips',
   ]);
   assert.equal(tables.some((name) => name.startsWith('live_') || name.startsWith('history_')), false);
   for (const legacy of [
@@ -670,7 +671,7 @@ test('房间来自 desk.rooms：可新增启用房间开局，停用/不存在/�
   );
   await assert.rejects(
     liveQuery.joinGame('u1', { roomNo: 99 }),
-    (error: unknown) => assertBizError(error, 201, '房间不存在'),
+    (error: unknown) => assertBizError(error, 205, '房间不存在或未启用'),
   );
   await assert.rejects(
     liveQuery.joinGame('u2', { roomNo: 3 }),
@@ -3251,98 +3252,222 @@ test('管理历史用户目录：totalNum 按 DISTINCT 场次、totalScore 累�
   );
 });
 
-test('语音缓存：新成员表权限下生成、改名重建、空昵称清理、房间语音与 clip 访问控制', async () => {
+test('语音 edge-2：女声方案、给/收到片段与分值片段、改名重建、空昵称清理与 clip 访问控制', async () => {
   await setupUsers();
   await pool.query(`UPDATE desk.users SET nickname = '张三😀-abc_123' WHERE id = 'u1'`);
   await voiceService.generateUserVoice('u1');
   const clips = await pool.query<{
     dialect: string;
+    voice_variant: string;
+    kind: string;
     sanitized_name: string;
     name_hash: string;
     voice_version: string;
     status: string;
     path: string;
   }>(
-    `SELECT dialect, sanitized_name, name_hash, voice_version, status, path
-     FROM desk.user_voice_clips WHERE user_id = 'u1' ORDER BY dialect`,
+    `SELECT dialect, voice_variant, kind, sanitized_name, name_hash,
+            voice_version, status, path
+     FROM desk.user_voice_clips WHERE user_id = 'u1'
+     ORDER BY dialect, kind`,
   );
-  assert.equal(clips.rowCount, 4);
+  assert.equal(clips.rowCount, 8);
   for (const row of clips.rows) {
+    assert.equal(row.voice_variant, 'female');
     assert.equal(row.sanitized_name, '张三abc123');
     assert.equal(row.status, 'ready');
     assert.equal(row.voice_version, 'edge-test');
     assert.equal(existsSync(row.path), true);
   }
-  const hashBefore = clips.rows.find((row) => row.dialect === 'putonghua')?.name_hash;
+  const hashBefore = clips.rows.find(
+    (row) => row.dialect === 'putonghua' && row.kind === 'give',
+  )?.name_hash;
   assert.ok(hashBefore);
+  assert.equal(
+    clips.rows.find((row) => row.dialect === 'putonghua' && row.kind === 'receive')
+      ?.name_hash,
+    hashBefore,
+  );
 
   // 后台任务不会因为测试未生成而排队；先为所有在座 player 生成。
   await voiceService.generateUserVoice('admin');
   await voiceService.generateUserVoice(TAIBAN_USER_ID);
+  await voiceService.generateAllScoreVoiceClips();
   const gameId = await startAndJoin(1, ['admin', 'u1', 'u2']);
   const u2M = await memberIdOf(gameId, 'u2');
   await liveManage.setOnlookers('admin', gameId, [u2M], []);
 
   // 房间语音只返回当前在座可计分普通成员（player 且 active），按用户 id 提供。
-  const voices = await voiceService.getRoomVoices('u1', gameId, 'putonghua');
-  assert.equal(voices.voiceVersion, 'edge-test');
+  const roomVoices = await voiceService.getRoomVoices(
+    'u1',
+    gameId,
+    'putonghua',
+    'female',
+  );
+  assert.equal(roomVoices.voiceVersion, 'edge-test');
+  assert.equal(roomVoices.voiceVariant, 'female');
   assert.deepEqual(
-    voices.members.map((member) => member.userId).sort(),
+    roomVoices.scores,
+    Array.from({ length: 99 }, (_, index) => index + 1),
+  );
+  assert.deepEqual(
+    roomVoices.members.map((member) => member.userId).sort(),
     ['admin', 'u1', TAIBAN_USER_ID].sort(),
   );
-  for (const member of voices.members) {
-    assert.deepEqual(Object.keys(member).sort(), ['available', 'nameHash', 'userId']);
-    assert.equal(member.available, true);
+  for (const member of roomVoices.members) {
+    assert.deepEqual(Object.keys(member).sort(), [
+      'giveAvailable',
+      'nameHash',
+      'receiveAvailable',
+      'userId',
+    ]);
+    assert.equal(member.giveAvailable, true);
+    assert.equal(member.receiveAvailable, true);
   }
-  assert.equal(voices.members.find((member) => member.userId === 'u1')?.nameHash, hashBefore);
+  assert.equal(
+    roomVoices.members.find((member) => member.userId === 'u1')?.nameHash,
+    hashBefore,
+  );
+  // 省略方言/音色方案时使用默认值（putonghua/female）。
+  const defaultVoices = await voiceService.getRoomVoices('u1', gameId);
+  assert.equal(defaultVoices.voiceVariant, 'female');
+  assert.equal(defaultVoices.members.length, roomVoices.members.length);
 
   // clip 可被参与者和管理员读取。
-  const clip = await voiceService.getUserVoiceClip('u1', gameId, 'u1', 'putonghua');
+  const clip = await voiceService.getClip('u1', {
+    kind: 'give',
+    dialect: 'putonghua',
+    voiceVariant: 'female',
+    gameId,
+    userId: 'u1',
+    nameHash: hashBefore,
+  });
   assert.equal(clip.contentType, 'audio/mpeg');
   assert.ok(clip.buffer.length > 0);
-  const adminClip = await voiceService.getUserVoiceClip('admin', gameId, 'u1', 'putonghua');
+  const adminClip = await voiceService.getClip('admin', {
+    kind: 'receive',
+    dialect: 'putonghua',
+    voiceVariant: 'female',
+    gameId,
+    userId: 'u1',
+    nameHash: hashBefore,
+  });
   assert.equal(adminClip.contentType, 'audio/mpeg');
   assert.equal(adminClip.buffer.length, clip.buffer.length);
+  const scoreClip = await voiceService.getClip('u1', {
+    kind: 'score',
+    dialect: 'putonghua',
+    voiceVariant: 'female',
+    score: 12,
+  });
+  assert.equal(scoreClip.contentType, 'audio/mpeg');
+  assert.ok(scoreClip.buffer.length > 0);
 
   // 外人（非成员普通用户）无权访问进行中的场次。
   await assert.rejects(
-    voiceService.getRoomVoices('u3', gameId, 'putonghua'),
+    voiceService.getRoomVoices('u3', gameId, 'putonghua', 'female'),
     (error: unknown) => assertBizError(error, 205),
   );
   await assert.rejects(
-    voiceService.getUserVoiceClip('u3', gameId, 'u1', 'putonghua'),
+    voiceService.getClip('u3', {
+      kind: 'give',
+      dialect: 'putonghua',
+      voiceVariant: 'female',
+      gameId,
+      userId: 'u1',
+      nameHash: hashBefore,
+    }),
     (error: unknown) => assertBizError(error, 205),
   );
   // 目标用户不在场次中。
   await assert.rejects(
-    voiceService.getUserVoiceClip('u1', gameId, 'u3', 'putonghua'),
+    voiceService.getClip('u1', {
+      kind: 'give',
+      dialect: 'putonghua',
+      voiceVariant: 'female',
+      gameId,
+      userId: 'u3',
+      nameHash: hashBefore,
+    }),
     (error: unknown) => assertBizError(error, 201, '用户不在该对局中'),
   );
-  // 未知 dialect。
+  // 未知/停用方言与未知音色方案。
   await assert.rejects(
-    voiceService.getRoomVoices('u1', gameId, 'unknown'),
+    voiceService.getRoomVoices('u1', gameId, 'unknown', 'female'),
     (error: unknown) => assertBizError(error, 201, '方言参数无效'),
   );
   await assert.rejects(
-    voiceService.getUserVoiceClip('u1', gameId, 'u1', 'unknown'),
+    voiceService.getRoomVoices('u1', gameId, 'taiwan', 'female'),
     (error: unknown) => assertBizError(error, 201, '方言参数无效'),
+  );
+  await assert.rejects(
+    voiceService.getRoomVoices('u1', gameId, 'putonghua', 'male'),
+    (error: unknown) => assertBizError(error, 201, '音色方案无效'),
+  );
+  await assert.rejects(
+    voiceService.getClip('u1', {
+      kind: 'give',
+      dialect: 'unknown',
+      voiceVariant: 'female',
+      gameId,
+      userId: 'u1',
+      nameHash: hashBefore,
+    }),
+    (error: unknown) => assertBizError(error, 201, '方言参数无效'),
+  );
+  // 昵称哈希不匹配或片段类型/分值非法。
+  await assert.rejects(
+    voiceService.getClip('u1', {
+      kind: 'give',
+      dialect: 'putonghua',
+      voiceVariant: 'female',
+      gameId,
+      userId: 'u1',
+      nameHash: 'stale-hash',
+    }),
+    (error: unknown) => assertBizError(error, 201, '语音缓存不可用'),
+  );
+  await assert.rejects(
+    voiceService.getClip('u1', {
+      kind: 'unknown',
+      dialect: 'putonghua',
+      voiceVariant: 'female',
+    }),
+    (error: unknown) => assertBizError(error, 201, '语音片段类型无效'),
+  );
+  await assert.rejects(
+    voiceService.getClip('u1', {
+      kind: 'score',
+      dialect: 'putonghua',
+      voiceVariant: 'female',
+      score: 100,
+    }),
+    (error: unknown) => assertBizError(error, 201, '分值参数无效'),
   );
 
   // 被踢成员失去活动场次访问权限（按新成员表校验）。
   await liveManage.kickMembers('admin', gameId, [u2M]);
   await assert.rejects(
-    voiceService.getRoomVoices('u2', gameId, 'putonghua'),
+    voiceService.getRoomVoices('u2', gameId, 'putonghua', 'female'),
     (error: unknown) => assertBizError(error, 205),
   );
 
-  // 改名后重建缓存：nameHash 变化、available 保持 true、clip 可读。
+  // 改名后重建缓存：nameHash 变化、可用性保持 true、clip 可读。
   await pool.query(`UPDATE desk.users SET nickname = '李四' WHERE id = 'u1'`);
   await voiceService.generateUserVoice('u1');
-  const renamed = await voiceService.getRoomVoices('u1', gameId, 'putonghua');
+  const renamed = await voiceService.getRoomVoices('u1', gameId, 'putonghua', 'female');
   const renamedU1 = renamed.members.find((member) => member.userId === 'u1');
-  assert.equal(renamedU1?.available, true);
+  assert.equal(renamedU1?.giveAvailable, true);
+  assert.equal(renamedU1?.receiveAvailable, true);
   assert.notEqual(renamedU1?.nameHash, hashBefore);
-  const clipAfterRename = await voiceService.getUserVoiceClip('u1', gameId, 'u1', 'putonghua');
+  const clipAfterRename = await voiceService.getClip('u1', {
+    kind: 'give',
+    dialect: 'putonghua',
+    voiceVariant: 'female',
+    gameId,
+    userId: 'u1',
+    nameHash: renamedU1?.nameHash,
+  });
   assert.ok(clipAfterRename.buffer.length > 0);
 
   // 清洗后为空的昵称会删除全部缓存记录与文件，房间语音不再列出该用户。
@@ -3355,7 +3480,12 @@ test('语音缓存：新成员表权限下生成、改名重建、空昵称清�
   );
   assert.equal(remaining.rows[0]?.count, '0');
   assert.equal(existsSync(oldPath), false);
-  const afterEmpty = await voiceService.getRoomVoices('u1', gameId, 'putonghua');
+  const afterEmpty = await voiceService.getRoomVoices(
+    'u1',
+    gameId,
+    'putonghua',
+    'female',
+  );
   assert.equal(afterEmpty.members.some((member) => member.userId === 'u1'), false);
   assert.equal(afterEmpty.members.some((member) => member.userId === 'admin'), true);
   await voiceService.waitForVoiceJobs();

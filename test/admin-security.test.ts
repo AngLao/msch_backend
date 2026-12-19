@@ -123,13 +123,16 @@ test('语音缓存路径与哈希约束', () => {
   assert.throws(() => safeClipUserId('../abc'));
   assert.throws(() => safeClipUserId(''));
   assert.equal(
-    resolve(voiceClipPath('/data/static', 'abc', 'putonghua')),
-    resolve('/data/static/voice/putonghua/abc.mp3'),
+    resolve(voiceClipPath('/data/static', 'abc', 'putonghua', 'female', 'give')),
+    resolve('/data/static/voice/female/putonghua/give/abc.mp3'),
   );
-  assert.notEqual(voiceNameHash('v1', 'putonghua', '张三'), voiceNameHash('v2', 'putonghua', '张三'));
   assert.notEqual(
-    voiceNameHash('v1', 'putonghua', '张三'),
-    voiceNameHash('v1', 'cantonese', '张三'),
+    voiceNameHash('v1', 'putonghua', 'female', '张三'),
+    voiceNameHash('v2', 'putonghua', 'female', '张三'),
+  );
+  assert.notEqual(
+    voiceNameHash('v1', 'putonghua', 'female', '张三'),
+    voiceNameHash('v1', 'cantonese', 'female', '张三'),
   );
 });
 

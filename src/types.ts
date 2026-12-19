@@ -211,8 +211,21 @@ export interface LiveMyRoomsResult {
 export interface UserVoiceClipRow {
   user_id: string;
   dialect: string;
+  voice_variant: string;
+  kind: string;
   sanitized_name: string;
   name_hash: string;
+  voice_version: string;
+  status: 'ready' | 'failed';
+  path: string;
+  bytes: number;
+  updated_at: Date;
+}
+
+export interface VoiceScoreClipRow {
+  dialect: string;
+  voice_variant: string;
+  score: number;
   voice_version: string;
   status: 'ready' | 'failed';
   path: string;
@@ -223,11 +236,14 @@ export interface UserVoiceClipRow {
 export interface RoomVoiceMember {
   userId: string;
   nameHash: string;
-  available: boolean;
+  giveAvailable: boolean;
+  receiveAvailable: boolean;
 }
 
 export interface RoomVoicesResult {
   voiceVersion: string;
+  voiceVariant: string;
+  scores: number[];
   members: RoomVoiceMember[];
 }
 

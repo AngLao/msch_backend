@@ -1636,6 +1636,8 @@ function renderUserDetail(detail) {
   for (const clip of detail.voiceClips) {
     const tr = document.createElement('tr');
     tr.append(td(clip.dialect));
+    tr.append(td(clip.voice_variant));
+    tr.append(td(clip.kind));
     tr.append(
       tdBadge(clip.status === 'ready' ? 'ready' : clip.status, clip.status === 'ready' ? 'ok' : 'error'),
     );

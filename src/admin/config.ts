@@ -59,6 +59,6 @@ export function parseAdminConfig(env: NodeJS.ProcessEnv): AdminConfig {
     assetsDir,
     apiMetricsSocket: env.ADMIN_API_METRICS_SOCKET ?? '/data/monitor/api.sock',
     sysmonSocket: env.ADMIN_SYSMON_SOCKET ?? '/data/monitor/sysmon.sock',
-    voiceVersion: env.ADMIN_VOICE_VERSION ?? 'edge-1',
+    voiceVersion: env.ADMIN_VOICE_VERSION ?? 'edge-2',
   });
 }

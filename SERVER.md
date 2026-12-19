@@ -255,7 +255,7 @@ docker compose run --rm --no-deps api npm run migrate:data:prod -- \
 
    也可以用环境变量 `SOURCE_DATABASE_URL`、`TARGET_DATABASE_URL` 代替参数；连接串不会打印到日志。
    - 必迁数据：`rooms`、`users`、`sessions`、`session_members`、`score_events`、`session_feed_events`、`session_visibility`、`session_stream_state`。
-   - 可选附属数据默认迁移，可分别用 `--skip-voice-clips`、`--skip-outbox`、`--skip-audit-log` 跳过（`user_voice_clips`、`outbox_messages`、`admin_audit_log`）。
+    - 可选附属数据默认迁移，可分别用 `--skip-voice-clips`、`--skip-outbox`、`--skip-audit-log` 跳过（`outbox_messages`、`admin_audit_log`）；旧 `edge-1` 语音缓存（`user_voice_clips`）与 edge-2 结构不兼容，始终不迁移，迁移后由新服务端按 `female` 四种方言 `给{昵称}`/`收到{昵称}` 与 1–99 分整句重新生成。
    - `taiban` 成员行映射为预置台板普通用户的 `player` 成员行，保留原 `memberId`、名称/头像快照、状态、分数流水；旧用户行（含 `deleted_at` 注销标记）原样保留到目标库，`role` 支持 `user/admin/boss`。
    - 结束后核对各表行数与身份序列（`score_events.id`、`outbox_messages.id`、`admin_audit_log.id`），任意失败整事务回滚。
 3. 静态文件不在数据库脚本内：如果新环境使用独立 `STATIC_DIR`，需按源环境路径同步 `STATIC_DIR/avatars` 与 `STATIC_DIR/voice`（脚本中保存的 URL/路径为原值；同目录或卷挂载时无需改动）。

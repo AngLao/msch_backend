@@ -143,9 +143,34 @@ export async function listEvents(db: Db, gameId: string): Promise<ScoreEventRow[
   return res.rows;
 }
 
-export async function activeScores(db: Db, gameId: string): Promise<LiveScoreEntry[]> {
+export async function activeScores(
+  db: Db,
+  gameId: string,
+  extraMemberIds: string[] = [],
+): Promise<LiveScoreEntry[]> {
   const rows = await listMembers(db, gameId, true);
-  return rows.map((row) => ({ memberId: row.id, score: Number(row.total_score) }));
+  const scores = new Map(rows.map((row) => [row.id, Number(row.total_score)]));
+  const missing = [...new Set(extraMemberIds)].filter((id) => !scores.has(id));
+  if (missing.length > 0) {
+    const extraRes = await db.query<{ id: string; total_score: string }>(
+      `SELECT m.id,
+              COALESCE((
+                SELECT sum(
+                  CASE WHEN e.to_member_id = m.id THEN e.amount ELSE -e.amount END
+                )
+                FROM desk.score_events e
+                WHERE e.session_id = m.session_id
+                  AND (e.to_member_id = m.id OR e.from_member_id = m.id)
+              ), 0)::text AS total_score
+       FROM desk.session_members m
+       WHERE m.session_id = $1 AND m.id = ANY($2::varchar[])`,
+      [gameId, missing],
+    );
+    for (const row of extraRes.rows) {
+      scores.set(row.id, Number(row.total_score));
+    }
+  }
+  return [...scores.entries()].map(([memberId, score]) => ({ memberId, score }));
 }
 
 export async function eventStats(db: Db, gameId: string): Promise<EventStats> {

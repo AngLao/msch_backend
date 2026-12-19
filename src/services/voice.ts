@@ -6,18 +6,30 @@ import { pool } from '../db.js';
 import { sanitizeVoiceNickname } from '../domain.js';
 import { BizError, CODE_BUSINESS, CODE_GONE } from '../errors.js';
 import { synthesizeClip } from '../tts/edge.js';
-import { voiceClipPath, voiceNameHash } from '../tts/cache.js';
 import {
+  voiceClipPath,
+  voiceNameHash,
+  voiceScoreClipPath,
+  VOICE_CLIP_KINDS,
+  type VoiceClipKind,
+} from '../tts/cache.js';
+import {
+  DEFAULT_VOICE_DIALECT,
+  DEFAULT_VOICE_VARIANT,
   VOICE_DIALECT_IDS,
+  VOICE_VARIANT_IDS,
   isVoiceDialect,
+  isVoiceVariant,
   voiceForDialect,
   type VoiceDialect,
+  type VoiceVariant,
 } from '../tts/voices.js';
 import type {
   RoomVoiceMember,
   RoomVoicesResult,
   SessionRow,
   UserVoiceClipRow,
+  VoiceScoreClipRow,
 } from '../types.js';
 import { getUserRow, isAdminRole, requireUser } from './common.js';
 import {
@@ -27,20 +39,82 @@ import {
   requireSession,
 } from './live-core.js';
 
+export interface VoiceClipInput {
+  kind?: string | undefined;
+  dialect?: string | undefined;
+  voiceVariant?: string | undefined;
+  score?: number | undefined;
+  gameId?: string | undefined;
+  userId?: string | undefined;
+  nameHash?: string | undefined;
+}
+
+export interface RoomVoicesOptions {
+  dialect?: string | undefined;
+  voiceVariant?: string | undefined;
+}
+
+const MIN_SCORE = 1;
+const MAX_SCORE = 99;
+
 let voiceQueue: Promise<void> = Promise.resolve();
 const pendingUsers = new Set<string>();
 const dirtyUsers = new Set<string>();
+let scoreJobPending = false;
+let scoreJobDirty = false;
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-function clipPath(userId: string, dialect: VoiceDialect): string {
-  return voiceClipPath(config.staticDir, userId, dialect);
+function resolveVoiceOptions(
+  dialectRaw: string | undefined,
+  variantRaw: string | undefined,
+): { dialect: VoiceDialect; voiceVariant: VoiceVariant } {
+  const dialectText =
+    dialectRaw === undefined ? DEFAULT_VOICE_DIALECT : dialectRaw.trim();
+  if (!isVoiceDialect(dialectText)) {
+    throw new BizError(CODE_BUSINESS, '方言参数无效');
+  }
+  const variantText =
+    variantRaw === undefined ? DEFAULT_VOICE_VARIANT : variantRaw.trim();
+  if (!isVoiceVariant(variantText)) {
+    throw new BizError(CODE_BUSINESS, '音色方案无效');
+  }
+  return { dialect: dialectText, voiceVariant: variantText };
 }
 
-function nameHashOf(dialect: VoiceDialect, text: string): string {
-  return voiceNameHash(config.tts.voiceVersion, dialect, text);
+function clipPath(
+  userId: string,
+  dialect: VoiceDialect,
+  voiceVariant: VoiceVariant,
+  kind: VoiceClipKind,
+): string {
+  return voiceClipPath(config.staticDir, userId, dialect, voiceVariant, kind);
+}
+
+function scorePath(
+  dialect: VoiceDialect,
+  voiceVariant: VoiceVariant,
+  score: number,
+): string {
+  return voiceScoreClipPath(config.staticDir, dialect, voiceVariant, score);
+}
+
+function nameHashOf(
+  dialect: VoiceDialect,
+  voiceVariant: VoiceVariant,
+  text: string,
+): string {
+  return voiceNameHash(config.tts.voiceVersion, dialect, voiceVariant, text);
+}
+
+function clipText(kind: VoiceClipKind, sanitizedNickname: string): string {
+  return kind === 'give' ? `给${sanitizedNickname}` : `收到${sanitizedNickname}`;
+}
+
+function scoreText(score: number): string {
+  return `${score}分`;
 }
 
 async function removeFileIfExists(path: string): Promise<void> {
@@ -63,9 +137,11 @@ async function writeAtomic(path: string, buffer: Buffer): Promise<void> {
   }
 }
 
-async function upsertClip(input: {
+async function upsertUserClip(input: {
   userId: string;
   dialect: VoiceDialect;
+  voiceVariant: VoiceVariant;
+  kind: VoiceClipKind;
   sanitized: string;
   nameHash: string;
   status: 'ready' | 'failed';
@@ -74,9 +150,10 @@ async function upsertClip(input: {
 }): Promise<void> {
   await pool.query(
     `INSERT INTO desk.user_voice_clips
-       (user_id, dialect, sanitized_name, name_hash, voice_version, status, path, bytes, updated_at)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, now())
-     ON CONFLICT (user_id, dialect) DO UPDATE SET
+       (user_id, dialect, voice_variant, kind, sanitized_name, name_hash,
+        voice_version, status, path, bytes, updated_at)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, now())
+     ON CONFLICT (user_id, dialect, voice_variant, kind) DO UPDATE SET
        sanitized_name = EXCLUDED.sanitized_name,
        name_hash = EXCLUDED.name_hash,
        voice_version = EXCLUDED.voice_version,
@@ -87,8 +164,40 @@ async function upsertClip(input: {
     [
       input.userId,
       input.dialect,
+      input.voiceVariant,
+      input.kind,
       input.sanitized,
       input.nameHash,
+      config.tts.voiceVersion,
+      input.status,
+      input.path,
+      input.bytes,
+    ],
+  );
+}
+
+async function upsertScoreClip(input: {
+  dialect: VoiceDialect;
+  voiceVariant: VoiceVariant;
+  score: number;
+  status: 'ready' | 'failed';
+  path: string;
+  bytes: number;
+}): Promise<void> {
+  await pool.query(
+    `INSERT INTO desk.voice_score_clips
+       (dialect, voice_variant, score, voice_version, status, path, bytes, updated_at)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, now())
+     ON CONFLICT (dialect, voice_variant, score) DO UPDATE SET
+       voice_version = EXCLUDED.voice_version,
+       status = EXCLUDED.status,
+       path = EXCLUDED.path,
+       bytes = EXCLUDED.bytes,
+       updated_at = now()`,
+    [
+      input.dialect,
+      input.voiceVariant,
+      input.score,
       config.tts.voiceVersion,
       input.status,
       input.path,
@@ -108,6 +217,31 @@ async function deleteUserVoice(userId: string): Promise<void> {
   await pool.query('DELETE FROM desk.user_voice_clips WHERE user_id = $1', [userId]);
 }
 
+function userClipRowHealthy(
+  row: UserVoiceClipRow | undefined,
+  input: {
+    userId: string;
+    dialect: VoiceDialect;
+    voiceVariant: VoiceVariant;
+    kind: VoiceClipKind;
+    sanitized: string;
+    nameHash: string;
+  },
+): boolean {
+  if (!row || row.status !== 'ready') return false;
+  if (row.voice_version !== config.tts.voiceVersion) return false;
+  if (row.sanitized_name !== input.sanitized) return false;
+  if (row.name_hash !== input.nameHash) return false;
+  const expectedPath = clipPath(
+    input.userId,
+    input.dialect,
+    input.voiceVariant,
+    input.kind,
+  );
+  if (row.path !== expectedPath) return false;
+  return row.bytes > 0 && existsSync(expectedPath);
+}
+
 export async function generateUserVoice(userId: string): Promise<void> {
   const user = await getUserRow(pool, userId);
   if (!user) {
@@ -123,49 +257,72 @@ export async function generateUserVoice(userId: string): Promise<void> {
     'SELECT * FROM desk.user_voice_clips WHERE user_id = $1',
     [userId],
   );
-  const existing = new Map(existingRes.rows.map((row) => [row.dialect, row]));
+  const existing = new Map(
+    existingRes.rows.map((row) => [
+      `${row.dialect}:${row.voice_variant}:${row.kind}`,
+      row,
+    ]),
+  );
 
-  for (const dialect of VOICE_DIALECT_IDS) {
-    const nameHash = nameHashOf(dialect, sanitized);
-    const path = clipPath(userId, dialect);
-    const row = existing.get(dialect);
-    if (
-      row &&
-      row.sanitized_name === sanitized &&
-      row.name_hash === nameHash &&
-      row.voice_version === config.tts.voiceVersion &&
-      row.status === 'ready' &&
-      row.path === path &&
-      existsSync(path)
-    ) {
-      continue;
-    }
-    if (row && row.path !== path) await removeFileIfExists(row.path);
-    await removeFileIfExists(path);
-    try {
-      const buffer = await synthesizeClip(sanitized, voiceForDialect(dialect));
-      await writeAtomic(path, buffer);
-      await upsertClip({
-        userId,
-        dialect,
-        sanitized,
-        nameHash,
-        status: 'ready',
-        path,
-        bytes: buffer.length,
-      });
-    } catch (error) {
-      await removeFileIfExists(path);
-      await upsertClip({
-        userId,
-        dialect,
-        sanitized,
-        nameHash,
-        status: 'failed',
-        path,
-        bytes: 0,
-      });
-      console.error('[voice] 昵称语音生成失败', { userId, dialect, error: errorMessage(error) });
+  for (const voiceVariant of VOICE_VARIANT_IDS) {
+    for (const dialect of VOICE_DIALECT_IDS) {
+      const nameHash = nameHashOf(dialect, voiceVariant, sanitized);
+      for (const kind of VOICE_CLIP_KINDS) {
+        const path = clipPath(userId, dialect, voiceVariant, kind);
+        const row = existing.get(`${dialect}:${voiceVariant}:${kind}`);
+        if (
+          userClipRowHealthy(row, {
+            userId,
+            dialect,
+            voiceVariant,
+            kind,
+            sanitized,
+            nameHash,
+          })
+        ) {
+          continue;
+        }
+        if (row && row.path !== path) await removeFileIfExists(row.path);
+        await removeFileIfExists(path);
+        try {
+          const buffer = await synthesizeClip(
+            clipText(kind, sanitized),
+            voiceForDialect(dialect, voiceVariant),
+          );
+          await writeAtomic(path, buffer);
+          await upsertUserClip({
+            userId,
+            dialect,
+            voiceVariant,
+            kind,
+            sanitized,
+            nameHash,
+            status: 'ready',
+            path,
+            bytes: buffer.length,
+          });
+        } catch (error) {
+          await removeFileIfExists(path);
+          await upsertUserClip({
+            userId,
+            dialect,
+            voiceVariant,
+            kind,
+            sanitized,
+            nameHash,
+            status: 'failed',
+            path,
+            bytes: 0,
+          });
+          console.error('[voice] 昵称语音生成失败', {
+            userId,
+            dialect,
+            voiceVariant,
+            kind,
+            error: errorMessage(error),
+          });
+        }
+      }
     }
   }
 }
@@ -188,8 +345,109 @@ export function scheduleUserVoice(userId: string): void {
     });
 }
 
-export function waitForVoiceJobs(): Promise<void> {
-  return voiceQueue;
+async function ensureScoreClip(
+  dialect: VoiceDialect,
+  voiceVariant: VoiceVariant,
+  score: number,
+  existing: VoiceScoreClipRow | undefined,
+): Promise<void> {
+  const path = scorePath(dialect, voiceVariant, score);
+  if (
+    existing &&
+    existing.status === 'ready' &&
+    existing.voice_version === config.tts.voiceVersion &&
+    existing.path === path &&
+    existing.bytes > 0 &&
+    existsSync(path)
+  ) {
+    return;
+  }
+  if (existing && existing.path !== path) await removeFileIfExists(existing.path);
+  await removeFileIfExists(path);
+  try {
+    const buffer = await synthesizeClip(
+      scoreText(score),
+      voiceForDialect(dialect, voiceVariant),
+    );
+    await writeAtomic(path, buffer);
+    await upsertScoreClip({
+      dialect,
+      voiceVariant,
+      score,
+      status: 'ready',
+      path,
+      bytes: buffer.length,
+    });
+  } catch (error) {
+    await removeFileIfExists(path);
+    await upsertScoreClip({
+      dialect,
+      voiceVariant,
+      score,
+      status: 'failed',
+      path,
+      bytes: 0,
+    });
+    console.error('[voice] 分值语音生成失败', {
+      dialect,
+      voiceVariant,
+      score,
+      error: errorMessage(error),
+    });
+  }
+}
+
+async function generateScoreVoiceClipsFor(
+  dialect: VoiceDialect,
+  voiceVariant: VoiceVariant,
+): Promise<void> {
+  const existingRes = await pool.query<VoiceScoreClipRow>(
+    'SELECT * FROM desk.voice_score_clips WHERE dialect = $1 AND voice_variant = $2',
+    [dialect, voiceVariant],
+  );
+  const existing = new Map(
+    existingRes.rows.map((row) => [Number(row.score), row]),
+  );
+  for (let score = MIN_SCORE; score <= MAX_SCORE; score += 1) {
+    await ensureScoreClip(dialect, voiceVariant, score, existing.get(score));
+  }
+}
+
+export async function generateAllScoreVoiceClips(): Promise<void> {
+  for (const voiceVariant of VOICE_VARIANT_IDS) {
+    for (const dialect of VOICE_DIALECT_IDS) {
+      await generateScoreVoiceClipsFor(dialect, voiceVariant);
+    }
+  }
+}
+
+export function scheduleScoreVoiceClips(): void {
+  if (!config.tts.enabled) return;
+  if (scoreJobPending) {
+    scoreJobDirty = true;
+    return;
+  }
+  scoreJobPending = true;
+  voiceQueue = voiceQueue
+    .then(() => generateAllScoreVoiceClips())
+    .catch((error) => {
+      console.error('[voice] 分值语音任务失败', { error: errorMessage(error) });
+    })
+    .finally(() => {
+      scoreJobPending = false;
+      if (scoreJobDirty) {
+        scoreJobDirty = false;
+        scheduleScoreVoiceClips();
+      }
+    });
+}
+
+export async function waitForVoiceJobs(): Promise<void> {
+  let current: Promise<void>;
+  do {
+    current = voiceQueue;
+    await current;
+  } while (current !== voiceQueue);
 }
 
 async function requireGameAccess(viewerId: string, gameId: string): Promise<SessionRow> {
@@ -211,19 +469,42 @@ async function requireGameAccess(viewerId: string, gameId: string): Promise<Sess
   return game;
 }
 
+async function readyScores(
+  dialect: VoiceDialect,
+  voiceVariant: VoiceVariant,
+): Promise<number[]> {
+  const res = await pool.query<VoiceScoreClipRow>(
+    `SELECT * FROM desk.voice_score_clips
+     WHERE dialect = $1 AND voice_variant = $2 AND status = 'ready'
+     ORDER BY score ASC`,
+    [dialect, voiceVariant],
+  );
+  const scores: number[] = [];
+  for (const row of res.rows) {
+    const score = Number(row.score);
+    if (!Number.isInteger(score) || score < MIN_SCORE || score > MAX_SCORE) continue;
+    if (row.voice_version !== config.tts.voiceVersion) continue;
+    const expectedPath = scorePath(dialect, voiceVariant, score);
+    if (row.path !== expectedPath || row.bytes <= 0) continue;
+    if (!existsSync(expectedPath)) continue;
+    scores.push(score);
+  }
+  return scores;
+}
+
 export async function getRoomVoices(
   viewerId: string,
   gameId: string,
-  dialectRaw: string,
+  dialectRaw?: string,
+  voiceVariantRaw?: string,
 ): Promise<RoomVoicesResult> {
-  if (!isVoiceDialect(dialectRaw)) throw new BizError(CODE_BUSINESS, '方言参数无效');
-  const dialect = dialectRaw;
+  const { dialect, voiceVariant } = resolveVoiceOptions(dialectRaw, voiceVariantRaw);
   await requireGameAccess(viewerId, gameId);
   const members = await listMembers(pool, gameId, true);
   const candidates = members.filter(
     (member) => member.kind === 'player' && member.user_id !== null,
   );
-  const ids = candidates.map((member) => member.user_id as string);
+  const ids = [...new Set(candidates.map((member) => member.user_id as string))];
   const usersRes = ids.length
     ? await pool.query<{ id: string; nickname: string }>(
         `SELECT id, nickname FROM desk.users
@@ -234,11 +515,14 @@ export async function getRoomVoices(
   const users = new Map(usersRes.rows.map((row) => [row.id, row.nickname]));
   const clipsRes = ids.length
     ? await pool.query<UserVoiceClipRow>(
-        'SELECT * FROM desk.user_voice_clips WHERE user_id = ANY($1::varchar[]) AND dialect = $2',
-        [ids, dialect],
+        `SELECT * FROM desk.user_voice_clips
+         WHERE user_id = ANY($1::varchar[]) AND dialect = $2 AND voice_variant = $3`,
+        [ids, dialect, voiceVariant],
       )
     : { rows: [] as UserVoiceClipRow[] };
-  const clips = new Map(clipsRes.rows.map((row) => [row.user_id, row]));
+  const clips = new Map(
+    clipsRes.rows.map((row) => [`${row.user_id}:${row.kind}`, row]),
+  );
 
   const result: RoomVoiceMember[] = [];
   for (const member of candidates) {
@@ -248,31 +532,85 @@ export async function getRoomVoices(
     if (!nickname) continue;
     const sanitized = sanitizeVoiceNickname(nickname);
     if (!sanitized) continue;
-    const nameHash = nameHashOf(dialect, sanitized);
-    const row = clips.get(memberUserId);
-    const expectedPath = clipPath(memberUserId, dialect);
-    const available = Boolean(
-      row &&
-        row.status === 'ready' &&
-        row.name_hash === nameHash &&
-        row.voice_version === config.tts.voiceVersion &&
-        row.path === expectedPath &&
-        existsSync(expectedPath),
+    const nameHash = nameHashOf(dialect, voiceVariant, sanitized);
+    const giveAvailable = userClipRowHealthy(clips.get(`${memberUserId}:give`), {
+      userId: memberUserId,
+      dialect,
+      voiceVariant,
+      kind: 'give',
+      sanitized,
+      nameHash,
+    });
+    const receiveAvailable = userClipRowHealthy(
+      clips.get(`${memberUserId}:receive`),
+      {
+        userId: memberUserId,
+        dialect,
+        voiceVariant,
+        kind: 'receive',
+        sanitized,
+        nameHash,
+      },
     );
-    if (!available) scheduleUserVoice(memberUserId);
-    result.push({ userId: memberUserId, nameHash, available });
+    if (!giveAvailable || !receiveAvailable) scheduleUserVoice(memberUserId);
+    result.push({ userId: memberUserId, nameHash, giveAvailable, receiveAvailable });
   }
-  return { voiceVersion: config.tts.voiceVersion, members: result };
+
+  const scores = await readyScores(dialect, voiceVariant);
+  if (scores.length < MAX_SCORE - MIN_SCORE + 1) scheduleScoreVoiceClips();
+  return {
+    voiceVersion: config.tts.voiceVersion,
+    voiceVariant,
+    scores,
+    members: result,
+  };
 }
 
-export async function getUserVoiceClip(
+async function readClipBuffer(path: string): Promise<Buffer> {
+  try {
+    const buffer = await readFile(path);
+    if (buffer.length === 0) throw new Error('empty voice clip');
+    return buffer;
+  } catch {
+    throw new BizError(CODE_BUSINESS, '语音缓存不可用');
+  }
+}
+
+async function getScoreClip(
+  dialect: VoiceDialect,
+  voiceVariant: VoiceVariant,
+  score: number,
+): Promise<{ buffer: Buffer; contentType: string }> {
+  const expectedPath = scorePath(dialect, voiceVariant, score);
+  const res = await pool.query<VoiceScoreClipRow>(
+    `SELECT * FROM desk.voice_score_clips
+     WHERE dialect = $1 AND voice_variant = $2 AND score = $3`,
+    [dialect, voiceVariant, score],
+  );
+  const row = res.rows[0];
+  if (
+    !row ||
+    row.status !== 'ready' ||
+    row.voice_version !== config.tts.voiceVersion ||
+    row.path !== expectedPath ||
+    row.bytes <= 0 ||
+    !existsSync(expectedPath)
+  ) {
+    scheduleScoreVoiceClips();
+    throw new BizError(CODE_BUSINESS, '语音缓存不可用');
+  }
+  return { buffer: await readClipBuffer(expectedPath), contentType: 'audio/mpeg' };
+}
+
+async function getUserVoiceClip(
   viewerId: string,
   gameId: string,
   targetUserId: string,
-  dialectRaw: string,
+  dialect: VoiceDialect,
+  voiceVariant: VoiceVariant,
+  kind: VoiceClipKind,
+  nameHashRaw: string,
 ): Promise<{ buffer: Buffer; contentType: string }> {
-  if (!isVoiceDialect(dialectRaw)) throw new BizError(CODE_BUSINESS, '方言参数无效');
-  const dialect = dialectRaw;
   await requireGameAccess(viewerId, gameId);
   const membership = await getAnyMembershipByUser(pool, gameId, targetUserId);
   if (!membership) throw new BizError(CODE_BUSINESS, '用户不在该对局中');
@@ -280,27 +618,72 @@ export async function getUserVoiceClip(
   if (!user) throw new BizError(CODE_BUSINESS, '语音缓存不可用');
   const sanitized = sanitizeVoiceNickname(user.nickname);
   if (!sanitized) throw new BizError(CODE_BUSINESS, '语音缓存不可用');
-  const expectedHash = nameHashOf(dialect, sanitized);
+  const expectedHash = nameHashOf(dialect, voiceVariant, sanitized);
+  if (nameHashRaw !== expectedHash) {
+    scheduleUserVoice(targetUserId);
+    throw new BizError(CODE_BUSINESS, '语音缓存不可用');
+  }
   const res = await pool.query<UserVoiceClipRow>(
-    'SELECT * FROM desk.user_voice_clips WHERE user_id = $1 AND dialect = $2',
-    [targetUserId, dialect],
+    `SELECT * FROM desk.user_voice_clips
+     WHERE user_id = $1 AND dialect = $2 AND voice_variant = $3 AND kind = $4`,
+    [targetUserId, dialect, voiceVariant, kind],
   );
   const row = res.rows[0];
   if (
-    !row ||
-    row.status !== 'ready' ||
-    row.name_hash !== expectedHash ||
-    row.voice_version !== config.tts.voiceVersion
+    !userClipRowHealthy(row, {
+      userId: targetUserId,
+      dialect,
+      voiceVariant,
+      kind,
+      sanitized,
+      nameHash: expectedHash,
+    })
   ) {
     scheduleUserVoice(targetUserId);
     throw new BizError(CODE_BUSINESS, '语音缓存不可用');
   }
-  try {
-    const buffer = await readFile(row.path);
-    if (buffer.length === 0) throw new Error('empty voice clip');
-    return { buffer, contentType: 'audio/mpeg' };
-  } catch {
-    scheduleUserVoice(targetUserId);
-    throw new BizError(CODE_BUSINESS, '语音缓存不可用');
+  const expectedPath = clipPath(targetUserId, dialect, voiceVariant, kind);
+  return { buffer: await readClipBuffer(expectedPath), contentType: 'audio/mpeg' };
+}
+
+export async function getClip(
+  viewerId: string,
+  input: VoiceClipInput,
+): Promise<{ buffer: Buffer; contentType: string }> {
+  await requireUser(pool, viewerId);
+  const { dialect, voiceVariant } = resolveVoiceOptions(
+    input.dialect,
+    input.voiceVariant,
+  );
+  const kind = typeof input.kind === 'string' ? input.kind.trim() : '';
+  if (kind === 'score') {
+    const score = input.score;
+    if (
+      typeof score !== 'number' ||
+      !Number.isInteger(score) ||
+      score < MIN_SCORE ||
+      score > MAX_SCORE
+    ) {
+      throw new BizError(CODE_BUSINESS, '分值参数无效');
+    }
+    return getScoreClip(dialect, voiceVariant, score);
   }
+  if (kind === 'give' || kind === 'receive') {
+    const gameId = input.gameId?.trim() ?? '';
+    const targetUserId = input.userId?.trim() ?? '';
+    const nameHash = input.nameHash?.trim() ?? '';
+    if (!gameId) throw new BizError(CODE_BUSINESS, '缺少对局参数');
+    if (!targetUserId) throw new BizError(CODE_BUSINESS, '缺少用户参数');
+    if (!nameHash) throw new BizError(CODE_BUSINESS, '缺少昵称哈希');
+    return getUserVoiceClip(
+      viewerId,
+      gameId,
+      targetUserId,
+      dialect,
+      voiceVariant,
+      kind,
+      nameHash,
+    );
+  }
+  throw new BizError(CODE_BUSINESS, '语音片段类型无效');
 }

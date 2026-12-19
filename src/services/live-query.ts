@@ -85,6 +85,16 @@ export async function getRooms(userId: string): Promise<LiveRoomsResult> {
     const stats = await eventStats(pool, active.id);
     const summaryMembers = members
       .filter((member) => member.kind !== 'onlooker')
+      .sort(
+        (left, right) =>
+          (left.joined_at instanceof Date
+            ? left.joined_at.getTime()
+            : Date.parse(String(left.joined_at))) -
+            (right.joined_at instanceof Date
+              ? right.joined_at.getTime()
+              : Date.parse(String(right.joined_at))) ||
+          left.id.localeCompare(right.id),
+      )
       .map((member) => toMemberDto(member, active.master_id, adminIds));
     rooms.push({
       roomNo: room.room_no,
@@ -177,7 +187,9 @@ export async function joinGame(userId: string, input: JoinInput): Promise<LiveJo
         [input.roomNo],
       );
       const room = roomRes.rows[0];
-      if (!room) throw new BizError(CODE_BUSINESS, '房间不存在');
+      if (!room || !room.enabled) {
+        throw new BizError(CODE_GONE, '房间不存在或未启用');
+      }
       const active = await client.query<{ id: string }>(
         `SELECT s.id FROM desk.sessions s
          WHERE s.room_no = $1 AND s.status = 1
@@ -195,6 +207,14 @@ export async function joinGame(userId: string, input: JoinInput): Promise<LiveJo
     const session = requireRunningSession(await lockSession(client, targetId));
     if (input.roomNo !== undefined && session.room_no !== input.roomNo) {
       throw new BizError(CODE_BUSINESS, '房间信息已变化，请重新扫码');
+    }
+    const sessionRoomRes = await client.query<RoomRow>(
+      'SELECT * FROM desk.rooms WHERE room_no = $1',
+      [session.room_no],
+    );
+    const sessionRoom = sessionRoomRes.rows[0];
+    if (!sessionRoom || !sessionRoom.enabled) {
+      throw new BizError(CODE_GONE, '房间不存在或未启用');
     }
     const existing = await getActiveMembershipByUser(client, session.id, userId);
     if (existing) {

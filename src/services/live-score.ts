@@ -42,7 +42,10 @@ async function resultForEvent(
     gameId,
     revision,
     cause,
-    scores: await activeScores(client, gameId),
+    scores: await activeScores(client, gameId, [
+      eventRow.from_member_id,
+      eventRow.to_member_id,
+    ]),
     event,
     eventCount: stats.eventCount,
     taiBanHadEvent: stats.taiBanHadEvent,

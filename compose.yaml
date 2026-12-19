@@ -57,7 +57,7 @@ services:
       TTS_ENABLED: ${TTS_ENABLED:-1}
       TTS_MOCK: "0"
       TTS_BASE_URL: ${TTS_BASE_URL:-https://edge-tts.dayax.net}
-      TTS_VOICE_VERSION: ${TTS_VOICE_VERSION:-edge-1}
+      TTS_VOICE_VERSION: ${TTS_VOICE_VERSION:-edge-2}
       TTS_TIMEOUT_MS: ${TTS_TIMEOUT_MS:-60000}
       FFMPEG_PATH: ${FFMPEG_PATH:-ffmpeg}
       PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-https://anglaoworkshop.xyz:35338}
@@ -124,7 +124,7 @@ services:
       ADMIN_STATIC_DIR: /data/static
       ADMIN_API_METRICS_SOCKET: /data/monitor/api.sock
       ADMIN_SYSMON_SOCKET: /data/monitor/sysmon.sock
-      ADMIN_VOICE_VERSION: ${TTS_VOICE_VERSION:-edge-1}
+      ADMIN_VOICE_VERSION: ${TTS_VOICE_VERSION:-edge-2}
     volumes:
       - static:/data/static:ro
       - monitor:/data/monitor

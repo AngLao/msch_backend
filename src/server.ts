@@ -9,6 +9,7 @@ import { createRealtimeServer } from './realtime/tcp.js';
 import type { RealtimeTrafficSnapshot } from './realtime/tcp.js';
 import { realtimeWsServerOf } from './realtime/ws.js';
 import { startOutboxWorker, type OutboxWorkerHandle } from './services/outbox.js';
+import { scheduleScoreVoiceClips } from './services/voice.js';
 
 function countTcpConnections(app: FastifyInstance): Promise<number | null> {
   return new Promise((resolve) => {
@@ -85,6 +86,8 @@ async function main(): Promise<void> {
   try {
     await app.listen({ port: config.port, host: '::' });
     await realtimeServer.listen(config.tcpPort);
+    // 启动后后台预热四种方言的女声 1–99 分整句缓存；失败不影响服务。
+    scheduleScoreVoiceClips();
     if (config.ingressPort > 0) {
       ingressServer = createIngressServer({
         tlsHost: config.ingressTlsHost,

@@ -3,8 +3,18 @@ import { join, resolve } from 'node:path';
 import type pg from 'pg';
 import type { AdminConfig } from './config.js';
 import { sanitizeVoiceNickname } from '../domain.js';
-import { voiceClipPath, voiceNameHash } from '../tts/cache.js';
-import { VOICE_DIALECT_IDS, isVoiceDialect, type VoiceDialect } from '../tts/voices.js';
+import {
+  voiceClipPath,
+  voiceNameHash,
+  voiceScoreClipPath,
+  type VoiceClipKind,
+} from '../tts/cache.js';
+import {
+  VOICE_DIALECT_IDS,
+  isVoiceDialect,
+  isVoiceVariant,
+  type VoiceDialect,
+} from '../tts/voices.js';
 
 const MAX_FILES = 20_000;
 const CACHE_TTL_MS = 10_000;
@@ -45,9 +55,11 @@ export interface VoiceCacheStatus {
   filesystem: { totalBytes: number; freeBytes: number; usedBytes: number } | null;
 }
 
-interface ClipRow {
+interface UserClipRow {
   user_id: string;
   dialect: string;
+  voice_variant: string;
+  kind: string;
   sanitized_name: string;
   name_hash: string;
   voice_version: string;
@@ -56,6 +68,30 @@ interface ClipRow {
   path: string;
   nickname: string | null;
   deleted_at: Date | null;
+}
+
+interface ScoreClipRow {
+  dialect: string;
+  voice_variant: string;
+  score: number;
+  voice_version: string;
+  status: string;
+  bytes: number;
+  path: string;
+}
+
+interface DialectStats {
+  records: number;
+  healthy: number;
+  failed: number;
+  stale: number;
+  missing: number;
+  other: number;
+  healthyBytes: number;
+}
+
+function isClipKind(value: string): value is VoiceClipKind {
+  return value === 'give' || value === 'receive';
 }
 
 function emptyCounts(): Record<Classification, number> {
@@ -72,6 +108,18 @@ function emptyCounts(): Record<Classification, number> {
   };
 }
 
+function emptyDialectStats(): DialectStats {
+  return {
+    records: 0,
+    healthy: 0,
+    failed: 0,
+    stale: 0,
+    missing: 0,
+    other: 0,
+    healthyBytes: 0,
+  };
+}
+
 function emptyStatus(config: AdminConfig, reason?: string): VoiceCacheStatus {
   return {
     available: reason === undefined,
@@ -85,13 +133,7 @@ function emptyStatus(config: AdminConfig, reason?: string): VoiceCacheStatus {
     orphans: { files: 0, bytes: 0 },
     byDialect: VOICE_DIALECT_IDS.map((dialect) => ({
       dialect,
-      records: 0,
-      healthy: 0,
-      failed: 0,
-      stale: 0,
-      missing: 0,
-      other: 0,
-      healthyBytes: 0,
+      ...emptyDialectStats(),
     })),
     filesystem: null,
   };
@@ -157,6 +199,28 @@ async function fileSystemUsage(path: string): Promise<VoiceCacheStatus['filesyst
   }
 }
 
+async function classifyFile(
+  path: string,
+  expectedBytes: number,
+): Promise<{ classification: Classification; size: number }> {
+  try {
+    const info = await lstat(path);
+    if (!info.isFile() || info.isSymbolicLink()) {
+      return { classification: 'pathInvalid', size: 0 };
+    }
+    if (info.size === 0 || info.size !== expectedBytes) {
+      return { classification: 'sizeMismatch', size: info.size };
+    }
+    return { classification: 'healthy', size: info.size };
+  } catch (error) {
+    return {
+      classification:
+        (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'missing' : 'pathInvalid',
+      size: 0,
+    };
+  }
+}
+
 export class VoiceCacheInspector {
   private readonly config: AdminConfig;
   private readonly pool: pg.Pool;
@@ -198,104 +262,172 @@ export class VoiceCacheInspector {
     status.rootExists = true;
     status.filesystem = await fileSystemUsage(root);
 
-    const dialectStates = new Map<VoiceDialect, DirectoryState>();
-    for (const dialect of VOICE_DIALECT_IDS) {
-      dialectStates.set(dialect, await lstatState(join(root, dialect)));
-    }
-
-    let rows: ClipRow[];
+    let userRows: UserClipRow[];
+    let scoreRows: ScoreClipRow[];
     try {
-      const result = await this.pool.query<ClipRow>(`
-        SELECT c.user_id, c.dialect, c.sanitized_name, c.name_hash, c.voice_version,
-               c.status, c.bytes, c.path, u.nickname, u.deleted_at
+      const users = await this.pool.query<UserClipRow>(`
+        SELECT c.user_id, c.dialect, c.voice_variant, c.kind, c.sanitized_name,
+               c.name_hash, c.voice_version, c.status, c.bytes, c.path,
+               u.nickname, u.deleted_at
         FROM desk.user_voice_clips c
         LEFT JOIN desk.users u ON u.id = c.user_id
       `);
-      rows = result.rows;
+      const scores = await this.pool.query<ScoreClipRow>(`
+        SELECT dialect, voice_variant, score, voice_version, status, bytes, path
+        FROM desk.voice_score_clips
+      `);
+      userRows = users.rows;
+      scoreRows = scores.rows;
     } catch {
       return emptyStatus(this.config, 'database_unavailable');
     }
 
     const referenced = new Set<string>();
-    const dialectRows = new Map<VoiceDialect, { records: number; healthy: number; failed: number; stale: number; missing: number; other: number; healthyBytes: number }>();
+    const dialectRows = new Map<VoiceDialect, DialectStats>();
     for (const dialect of VOICE_DIALECT_IDS) {
-      dialectRows.set(dialect, { records: 0, healthy: 0, failed: 0, stale: 0, missing: 0, other: 0, healthyBytes: 0 });
+      dialectRows.set(dialect, emptyDialectStats());
     }
 
-    for (const row of rows) {
+    const record = (
+      dialect: VoiceDialect | null,
+      classification: Classification,
+      healthyBytes: number,
+    ): void => {
       status.totals.records += 1;
+      status.counts[classification] += 1;
+      if (classification === 'healthy') {
+        status.totals.healthyBytes += healthyBytes;
+      }
+      if (!dialect) return;
+      const stats = dialectRows.get(dialect);
+      if (!stats) return;
+      stats.records += 1;
+      if (classification === 'healthy') {
+        stats.healthy += 1;
+        stats.healthyBytes += healthyBytes;
+      } else if (classification === 'failed') {
+        stats.failed += 1;
+      } else if (
+        classification === 'versionStale' ||
+        classification === 'nameStale'
+      ) {
+        stats.stale += 1;
+      } else if (classification === 'missing') {
+        stats.missing += 1;
+      } else {
+        stats.other += 1;
+      }
+    };
+
+    for (const row of userRows) {
       const dialect = isVoiceDialect(row.dialect) ? row.dialect : null;
+      const variant = isVoiceVariant(row.voice_variant) ? row.voice_variant : null;
+      const kindValid = isClipKind(row.kind);
       let expectedPath: string | null = null;
-      if (dialect) {
+      if (dialect && variant && isClipKind(row.kind)) {
         try {
-          expectedPath = resolve(voiceClipPath(this.config.staticDir, row.user_id, dialect));
+          expectedPath = resolve(
+            voiceClipPath(this.config.staticDir, row.user_id, dialect, variant, row.kind),
+          );
           referenced.add(expectedPath);
         } catch {
           expectedPath = null;
         }
       }
 
-      let classification: Classification;
       if (!dialect) {
-        classification = 'invalidDialect';
-      } else if (row.status === 'failed') {
-        classification = 'failed';
-      } else if (row.status !== 'ready') {
-        classification = 'pathInvalid';
-      } else {
-        const sanitized = row.nickname === null || row.deleted_at !== null
+        record(null, 'invalidDialect', 0);
+        continue;
+      }
+      if (!variant || !kindValid) {
+        record(dialect, 'pathInvalid', 0);
+        continue;
+      }
+      if (row.status === 'failed') {
+        record(dialect, 'failed', 0);
+        continue;
+      }
+      if (row.status !== 'ready' || !expectedPath) {
+        record(dialect, 'pathInvalid', 0);
+        continue;
+      }
+      const sanitized =
+        row.nickname === null || row.deleted_at !== null
           ? ''
           : sanitizeVoiceNickname(row.nickname);
-        const expectedHash = voiceNameHash(this.config.voiceVersion, dialect, sanitized);
-        if (!expectedPath) {
-          classification = 'pathInvalid';
-        } else if (!sanitized) {
-          classification = 'userUnavailable';
-        } else if (row.path !== expectedPath) {
-          classification = 'pathInvalid';
-        } else if (row.voice_version !== this.config.voiceVersion) {
-          classification = 'versionStale';
-        } else if (row.sanitized_name !== sanitized || row.name_hash !== expectedHash) {
-          classification = 'nameStale';
-        } else {
-          const state = dialectStates.get(dialect) ?? 'unsafe';
-          if (state === 'missing') {
-            classification = 'missing';
-          } else if (state === 'unsafe') {
-            classification = 'pathInvalid';
-          } else {
-            try {
-              const info = await lstat(expectedPath);
-              if (!info.isFile() || info.isSymbolicLink()) classification = 'pathInvalid';
-              else if (info.size === 0 || info.size !== row.bytes) classification = 'sizeMismatch';
-              else classification = 'healthy';
-            } catch (error) {
-              classification = (error as NodeJS.ErrnoException).code === 'ENOENT'
-                ? 'missing'
-                : 'pathInvalid';
-            }
-          }
+      if (!sanitized) {
+        record(dialect, 'userUnavailable', 0);
+        continue;
+      }
+      const expectedHash = voiceNameHash(
+        this.config.voiceVersion,
+        dialect,
+        variant,
+        sanitized,
+      );
+      if (row.path !== expectedPath) {
+        record(dialect, 'pathInvalid', 0);
+        continue;
+      }
+      if (row.voice_version !== this.config.voiceVersion) {
+        record(dialect, 'versionStale', 0);
+        continue;
+      }
+      if (row.sanitized_name !== sanitized || row.name_hash !== expectedHash) {
+        record(dialect, 'nameStale', 0);
+        continue;
+      }
+      const file = await classifyFile(expectedPath, row.bytes);
+      record(dialect, file.classification, file.size);
+    }
+
+    for (const row of scoreRows) {
+      const dialect = isVoiceDialect(row.dialect) ? row.dialect : null;
+      const variant = isVoiceVariant(row.voice_variant) ? row.voice_variant : null;
+      const score = Number(row.score);
+      const scoreValid =
+        Number.isInteger(score) &&
+        score >= 1 &&
+        score <= 99 &&
+        String(score) === String(row.score);
+      let expectedPath: string | null = null;
+      if (dialect && variant && scoreValid) {
+        try {
+          expectedPath = resolve(
+            voiceScoreClipPath(this.config.staticDir, dialect, variant, score),
+          );
+          referenced.add(expectedPath);
+        } catch {
+          expectedPath = null;
         }
       }
 
-      status.counts[classification] += 1;
-      if (dialect) {
-        const stats = dialectRows.get(dialect);
-        if (stats) {
-          stats.records += 1;
-          if (classification === 'healthy') {
-            stats.healthy += 1;
-          } else if (classification === 'failed') {
-            stats.failed += 1;
-          } else if (classification === 'versionStale' || classification === 'nameStale') {
-            stats.stale += 1;
-          } else if (classification === 'missing') {
-            stats.missing += 1;
-          } else {
-            stats.other += 1;
-          }
-        }
+      if (!dialect) {
+        record(null, 'invalidDialect', 0);
+        continue;
       }
+      if (!variant || !scoreValid) {
+        record(dialect, 'pathInvalid', 0);
+        continue;
+      }
+      if (row.status === 'failed') {
+        record(dialect, 'failed', 0);
+        continue;
+      }
+      if (row.status !== 'ready' || !expectedPath) {
+        record(dialect, 'pathInvalid', 0);
+        continue;
+      }
+      if (row.path !== expectedPath) {
+        record(dialect, 'pathInvalid', 0);
+        continue;
+      }
+      if (row.voice_version !== this.config.voiceVersion) {
+        record(dialect, 'versionStale', 0);
+        continue;
+      }
+      const file = await classifyFile(expectedPath, row.bytes);
+      record(dialect, file.classification, file.size);
     }
 
     const scan = await scanFiles(root, MAX_FILES);
@@ -309,45 +441,9 @@ export class VoiceCacheInspector {
       }
     }
 
-    for (const row of rows) {
-      if (!isVoiceDialect(row.dialect) || row.status !== 'ready') continue;
-      try {
-        const expectedPath = resolve(voiceClipPath(this.config.staticDir, row.user_id, row.dialect));
-        const statistics = dialectRows.get(row.dialect);
-        const size = scan.files.get(expectedPath);
-        if (size !== undefined) {
-          const sanitized = row.nickname === null || row.deleted_at !== null
-            ? ''
-            : sanitizeVoiceNickname(row.nickname);
-          const isHealthy =
-            sanitized.length > 0 &&
-            row.path === expectedPath &&
-            row.voice_version === this.config.voiceVersion &&
-            row.sanitized_name === sanitized &&
-            row.name_hash === voiceNameHash(this.config.voiceVersion, row.dialect, sanitized) &&
-            size > 0 &&
-            size === row.bytes;
-          if (isHealthy) {
-            if (statistics) statistics.healthyBytes += size;
-            status.totals.healthyBytes += size;
-          }
-        }
-      } catch {
-        // 无效标识不计入健康字节
-      }
-    }
-
     status.byDialect = VOICE_DIALECT_IDS.map((dialect) => ({
       dialect,
-      ...(dialectRows.get(dialect) ?? {
-        records: 0,
-        healthy: 0,
-        failed: 0,
-        stale: 0,
-        missing: 0,
-        other: 0,
-        healthyBytes: 0,
-      }),
+      ...(dialectRows.get(dialect) ?? emptyDialectStats()),
     }));
     return status;
   }
