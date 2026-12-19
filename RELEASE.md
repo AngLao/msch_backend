@@ -5,13 +5,13 @@
 ## 2026-12-19 修复客户端真实 IP 记录并简化数据库按值筛选
 
 本次发布提交：
-- 真实客户端 IP：`3955770`（`fix(realtime): 保留 IPv6 与 TLS 客户端真实 IP`）。
+- 真实客户端 IP：`3955770`（`fix(realtime): 保留 IPv6 与 TLS 客户端真实 IP`）与 `b9b92dd`（`fix(compose): IPv6 内网同时声明 IPv4 子网`）。
 - 管理台数据库按值筛选：`58a5cdc`（`refactor(admin): 数据库界面改为按值筛选`）。
 - 发布记录：本次发布记录提交（`docs(release): 记录真实客户端 IP 修复与数据库按值筛选`）。
 
 ### 内容与数据影响
 
-- 真实客户端 IP：原问题由两处叠加导致。生产域名当前只有 AAAA 记录，客户端经 IPv6 访问 35338；Compose `internal` 网络此前仅启用 IPv4，Docker 发布 IPv6 端口时退回 userland proxy 转发到容器 IPv4，TCP/入口 socket 看到的是 IPv4 桥接网关 `172.18.0.1`；TLS 流再经 `api` 入口转发到 `caddy:443` 时，Caddy 只能看到 `api` 容器地址 `172.18.0.3`。本次在 `compose.yaml` 为 `internal` 网络启用 IPv6（`enable_ipv6: true` 与 `fd00:6d73:6368::/64` 子网），让 IPv6 发布端口经 Docker NAT 直接映射到容器并保留客户端源地址；入口转发 TLS 时写入 PROXY protocol v1 头；`Dockerfile.caddy` 增加 `github.com/mastercactapus/caddy2-proxyprotocol`，`Caddyfile` 在 443 监听器解析 PROXY protocol，并显式用解析出的客户端地址覆盖 `X-Forwarded-For`；API 的 HTTP/WebSocket 只在直连来源为内网/回环受信代理时读取 `X-Forwarded-For`，从右向左取第一个非代理地址，公网直连忽略该头，IPv4-mapped 地址仍规范化为 IPv4。原始 TCP 直连本就使用 socket 源地址，启用 IPv6 网络后 IPv6 连接同样保留真实源地址。
+- 真实客户端 IP：原问题由两处叠加导致。生产域名当前只有 AAAA 记录，客户端经 IPv6 访问 35338；Compose `internal` 网络此前仅启用 IPv4，Docker 发布 IPv6 端口时退回 userland proxy 转发到容器 IPv4，TCP/入口 socket 看到的是 IPv4 桥接网关 `172.18.0.1`；TLS 流再经 `api` 入口转发到 `caddy:443` 时，Caddy 只能看到 `api` 容器地址 `172.18.0.3`。本次在 `compose.yaml` 为 `internal` 网络同时声明 IPv4（`172.30.0.0/24`）与 IPv6（`enable_ipv6: true`、`fd00:6d73:6368::/64` 子网），让 IPv6 发布端口经 Docker NAT 直接映射到容器并保留客户端源地址；入口转发 TLS 时写入 PROXY protocol v1 头；`Dockerfile.caddy` 增加 `github.com/mastercactapus/caddy2-proxyprotocol`，`Caddyfile` 在 443 监听器解析 PROXY protocol，并显式用解析出的客户端地址覆盖 `X-Forwarded-For`；API 的 HTTP/WebSocket 只在直连来源为内网/回环受信代理时读取 `X-Forwarded-For`，从右向左取第一个非代理地址，公网直连忽略该头，IPv4-mapped 地址仍规范化为 IPv4。原始 TCP 直连本就使用 socket 源地址，启用 IPv6 网络后 IPv6 连接同样保留真实源地址。
 - 真实客户端 IP 的运行前提：宿主机 Docker Engine 需启用 IPv6 转发与 `ip6tables`/IPv6 NAT。若 Docker 仍回退到 userland proxy，连接日志会继续显示桥接网关地址；更新后需从外网 IPv6 复测连接日志与 Caddy 日志。该修复不改变小程序协议、DTO 或鉴权语义。
 - 管理台数据库页：`POST /admin/api/tables/:table/query` 请求体改为严格 `{pageSize, offset, search?}`，不再接受 `filters`/`sort`（旧字段会返回 422）；`search` 对所有列做不区分大小写、转义 `%`/`_` 的包含匹配，结果按主键升序分页。页面移除筛选列、条件运算符、排序列/方向与条件 chips，只保留单个「筛选值」输入框、每页条数与查询按钮/分页。
 - 数据库结构无变化：`db/schema.sql` 未修改，不需要执行 `db:init`、`db:reset:prod -- --yes` 或停机重建。
