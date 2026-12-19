@@ -1,6 +1,6 @@
 # 陌上茶话后端
 
-Node 26 + TypeScript（strict）+ Fastify 5 + PostgreSQL 17 + WebSocket（`@fastify/websocket` + `ws`）/ `node:net` TCP 持久连接（`protocolVersion: 5`）+ HTTP 业务回退 `/api/v1` 的单进程模块化单体。本仓库 `msch_backend` 为独立后端仓库（原合并仓库的 `backend/`）；业务已拆分为 **Live、History、Personal Visibility、Admin History、Outbox、用户** 六个职责，并统一到「桌次（session）中心」数据模型：`sessions` 同时承载进行中牌桌与已结束历史，成员与分数直接来自 `session_members` 与 `score_events` 事件账本。接口契约背景见 `AGENTS.md` 与 `../workflow/docs/backend/v5-refactor-contract.md`，实际以本目录代码与 `db/schema.sql` 为准。服务器部署与运维见 [SERVER.md](../workflow/docs/backend/SERVER.md)，发布记录见 [RELEASE.md](../workflow/docs/backend/RELEASE.md)，本次协议 v5 的前端改造要求见 [前端契约与同步说明](../workflow/docs/frontend/backend-api.md)；前端仓库为 `msch_frontend`。完整开发规范、契约、运维与发布文档已统一迁移至同步文档仓库 `workflow`：后端活跃文档位于 `../workflow-backend/docs/backend/`（`backend` 分支 worktree），合并基线位于 `../workflow/docs/`；本仓库只保留本 README 与精简 `AGENTS.md` 入口。提交后自动推送 GitHub 并触发 `.github/workflows/ci.yml`（GitHub 只保留后端源码流水线）。
+Node 26 + TypeScript（strict）+ Fastify 5 + PostgreSQL 17 + WebSocket（`@fastify/websocket` + `ws`）/ `node:net` TCP 持久连接（`protocolVersion: 5`）+ HTTP 业务回退 `/api/v1` 的单进程模块化单体。本仓库 `msch_backend` 为独立后端仓库（原合并仓库的 `backend/`）；业务已拆分为 **Live、History、Personal Visibility、Admin History、Outbox、用户** 六个职责，并统一到「桌次（session）中心」数据模型：`sessions` 同时承载进行中牌桌与已结束历史，成员与分数直接来自 `session_members` 与 `score_events` 事件账本。接口契约与开发约束见 `AGENTS.md` 与 `../workflow/docs/backend/development-standards.md`，实际以本目录代码与 `db/schema.sql` 为准。服务器部署与运维见 [SERVER.md](../workflow/docs/backend/SERVER.md)，发布记录见 [RELEASE.md](../workflow/docs/backend/RELEASE.md)，本次协议 v5 的前端改造要求见 [前端契约与同步说明](../workflow/docs/frontend/backend-api.md)；前端仓库为 `msch_frontend`。完整开发规范、契约、运维与发布文档已统一迁移至同步文档仓库 `workflow`：后端活跃文档位于 `../workflow-backend/docs/backend/`（`backend` 分支 worktree），合并基线位于 `../workflow/docs/`；本仓库只保留本 README 与精简 `AGENTS.md` 入口。提交后自动推送 GitHub 并触发 `.github/workflows/ci.yml`（GitHub 只保留后端源码流水线）。
 
 > **v5 破坏性变更提示**：本版本协议升级到 `protocolVersion: 5`，旧 v4 持久连接会收到 `close` 帧（`4402`）并被关闭；数据库改为单基线 `db/schema.sql` 与 `sessions/session_members/score_events` 事件账本，不再维护 `migrations/` 顺序迁移链。旧前端与旧数据库结构不兼容，必须按 [RELEASE.md](../workflow/docs/backend/RELEASE.md) 与 [前端契约与同步说明](../workflow/docs/frontend/backend-api.md) 同步发布前端并执行停机备份后的数据库重建。
 
@@ -31,7 +31,7 @@ msch_backend 仓库根
 │  ├─ admin-password.ts             # 管理台密码哈希生成（隐藏输入/标准输入）
 │  └─ smoke.ts                      # TCP v5 RPC 冒烟，可选管理台冒烟
 ├─ admin/                           # 管理台静态页面（无构建步骤、无外部 CDN）
-└─ test/                            # 领域单测 + 真实 PostgreSQL 17 集成测试（目标库名必须 _test 结尾）
+└─ test/                            # 最小自动化测试：db-safety / domain / deployment-config
 ```
 
 - **单基线数据库**：`db/schema.sql` 是唯一结构真相，不再有 `migrations/`、`001`–`009` 迁移文件或 `desk.schema_migrations`。`schema.sql` 创建 `desk` schema、全部表/索引/不可变触发器/外键与初始数据（`rooms` 的 1/2/3 号桌、`session_stream_state` 单行等）。结构变更直接修改 `db/schema.sql`，测试/本地用 `db:init` 或 `db:reset --yes` 重建；生产环境只能在停机并完成可恢复备份后执行 `db:reset:prod -- --yes`（会丢弃全部旧数据），详见 [SERVER.md](../workflow/docs/backend/SERVER.md) 第 4、5 节。
@@ -47,19 +47,19 @@ msch_backend 仓库根
 
 ## 运行与质量门禁
 
-需要 PostgreSQL 17。接口测试使用真实数据库，不使用 PGlite 替代：
+自动化测试采用精简策略（只保留 `test/db-safety.test.ts`、`test/domain.test.ts`、`test/deployment-config.test.ts`），运行 `npm test` 不需要数据库；以用户真机实测为主要验收方式（`npm run smoke` 为可选人工检查，仍要求独立测试库且无进行中场次）：
 
 ```bash
 npm install
 npm run typecheck
 npm run build
-npm test             # 默认 TEST_DATABASE_URL=postgresql://moshang@127.0.0.1:55432/moshang_test
-npm run smoke        # 需要另行启动 API，且目标是独立测试库
+npm test             # 仅运行最小自动化测试（不需要 PostgreSQL）
+npm run smoke        # 可选：需要另行启动 API，且目标是独立测试库
 ```
 
-- **提交与自动推送**：首次克隆执行 `npm run setup:hooks` 启用 `.githooks/post-commit`，每次提交后自动执行 `git push origin <当前分支>`（不 force push；推送失败只警告、不丢提交）。推送触发 GitHub Actions `.github/workflows/ci.yml`（Node 26 + PostgreSQL 17 service 运行 typecheck/build/`npm test`）。服务器部署仍由维护者按 `../workflow/docs/backend/SERVER.md` 手动执行；完整 CI/CD 说明见 `../workflow/docs/workflow/ci-cd.md`。
+- **提交与自动推送**：首次克隆执行 `npm run setup:hooks` 启用 `.githooks/post-commit`，每次提交后自动执行 `git push origin <当前分支>`（不 force push；推送失败只警告、不丢提交）。推送触发 GitHub Actions `.github/workflows/ci.yml`（Node 26 运行 typecheck/build/最小 `npm test`，不需要 PostgreSQL service）。服务器部署仍由维护者按 `../workflow/docs/backend/SERVER.md` 手动执行；完整 CI/CD 说明见 `../workflow/docs/workflow/ci-cd.md`。
 
-- **测试保护**：集成测试与测试辅助代码启动前会校验目标数据库名必须以 `_test` 结尾（默认 `moshang_test`），不满足时直接拒绝运行，禁止把 `TEST_DATABASE_URL` 指向生产库；测试每次先用 `DROP SCHEMA desk CASCADE`，再用 `db/schema.sql` 重建 `desk` schema，不执行迁移链。请只把 `TEST_DATABASE_URL` 指向一次性测试库。可用 `docker compose -f compose.dev.yaml up -d` 或本机 PostgreSQL 17，端口不同时设置 `TEST_DATABASE_URL`。管理台相关单元测试不依赖数据库。
+- **测试保护**：数据库相关脚本与测试辅助代码仍强制校验目标数据库名必须以 `_test` 结尾（默认 `moshang_test`），不满足时直接拒绝运行，禁止把 `TEST_DATABASE_URL` 指向生产库。原大型集成/管理台/协议测试已按 CHG-20261219-002 删除，日常验收以用户真机实测为准。
 - 本地/测试库首次初始化用 `npm run db:init`（空 `desk` schema）或按需 `npm run db:reset -- --yes`（重建并清空 `desk` schema）；`db:reset` 没有 `--yes` 会直接拒绝。`npm run db:check` 校验 `schema_meta` 版本与校验和。生产环境使用 `:prod` 变体，见 [SERVER.md](../workflow/docs/backend/SERVER.md)。
 - 保留旧库数据升级时，先在目标数据库按当前基线初始化空库，再执行 `npm run migrate:data:prod -- --source-url <旧库> --target-url <新库> --yes`（可先 `--dry-run`）；脚本校验源/目标结构、目标必须为空、保留 ID 与流水并在最后核对行数。支持 `--skip-voice-clips`、`--skip-outbox`、`--skip-audit-log` 按需跳过附属数据；旧 `edge-1` 昵称语音缓存与 edge-2 结构不兼容，始终不迁移，迁移后由新服务端重新生成（头像静态文件需另行同步），详见 [SERVER.md](../workflow/docs/backend/SERVER.md)。迁移会保留旧用户行、旧历史快照和旧流水，旧 `taiban` 成员行映射为预置台板普通用户的 `player` 成员行，新注册仍按当前规则生成新用户 ID。若当前库已是 v5 基线、仅本次语音 edge-2 结构变化，可改用原地升级 `npm run upgrade:voice:prod -- --yes`（先 `--dry-run`；只重建派生语音缓存表并更新 `schema_meta`，保留用户、场次、历史、流水、outbox 与审计数据，详见 [SERVER.md](../workflow/docs/backend/SERVER.md) 4.3）。
 
@@ -103,7 +103,7 @@ npm run smoke
 - 语音缓存检查只返回聚合统计和方言名，不返回昵称、用户 ID、文件名或音频；校验路径位于 `STATIC_DIR/voice` 内、不跟随符号链接，不提供试听、下载、删除或重建。
 - 主机指标由只读 `sysmon` 进程读取宿主机 `/proc` 后经共享卷 Unix Socket 提供；公网 API 的只读指标 Socket 提供连接数、在线用户的用户 ID/连接数/连接时间/收发字节与当前进程累计业务流量，不返回 token、openid 或原始报文，也不新增公网监听端口。在线用户昵称由管理进程按用户 ID 从 `desk.users` 解析；昵称解析失败时仍显示用户 ID 和流量。采集器或指标 Socket 不可用时对应区块显示不可用，登录和数据库功能不受影响。
 
-文档迁移说明：本 README 中的 `SERVER.md`、`RELEASE.md`、`v5-refactor-contract.md` 均指 `../workflow/docs/backend/` 下对应文件；完整文档以 `workflow` 仓库为准。
+文档迁移说明：本 README 中的 `SERVER.md`、`RELEASE.md` 均指 `../workflow/docs/backend/` 下对应文件；完整文档以 `workflow` 仓库为准。
 
 ## 接口契约（WebSocket/TCP v5 与 HTTP 回退）
 
@@ -309,12 +309,11 @@ npm run smoke
   | `npm run migrate:data` / `migrate:data:prod` | `tsx` / `node dist/scripts/migrate-data.js` | 旧库数据复制到当前基线空库（保留用户/场次/历史/流水；旧语音缓存不迁移），见 SERVER.md 2.7 |
 
 - `db:init` 不删除已有对象；目标库已存在 `desk` 表时会被拒绝，需要清空重建只能使用 `db:reset -- --yes`（会丢失当前 `desk` schema 全部数据）。`db:reset`/`db:reset:prod` 不会自动备份，也不会交互确认；生产执行前必须按 [SERVER.md](../workflow/docs/backend/SERVER.md) 第 5 节完成停机备份与可恢复性验证，否则可能丢失全部用户、场次、历史与账本数据。
-- 数据库命名：生产库固定 `moshang`，测试库使用独立 `moshang_test`（`TEST_DATABASE_URL`），禁止把测试指向生产库；集成测试/测试辅助代码强制校验目标库名以 `_test` 结尾。对象统一位于 `desk` schema；会话中心为 `sessions/session_*`，其余为 `users/rooms/score_events/outbox_messages/user_voice_clips/voice_score_clips/admin_audit_log/schema_meta`；索引 `idx_<表名>_<用途>`、唯一索引 `uq_<表名>_<用途>`。
+- 数据库命名：生产库固定 `moshang`，测试库使用独立 `moshang_test`（`TEST_DATABASE_URL`），禁止把测试指向生产库；数据库脚本/测试辅助代码（如有）强制校验目标库名以 `_test` 结尾。对象统一位于 `desk` schema；会话中心为 `sessions/session_*`，其余为 `users/rooms/score_events/outbox_messages/user_voice_clips/voice_score_clips/admin_audit_log/schema_meta`；索引 `idx_<表名>_<用途>`、唯一索引 `uq_<表名>_<用途>`。
 - 自动备份：`compose.yaml` 的 `backup` 服务使用 PostgreSQL 17 客户端每 12 小时（`BACKUP_INTERVAL_SECONDS=43200`）执行一次 `pg_dump -Fc`，校验通过后写入命名卷 `backups`；文件名为 `moshang-YYYYMMDDTHHMMSSZ.dump`（UTC），只保留最近 3 份（`BACKUP_KEEP=3`），失败时保留已有备份并在日志中记录。自动备份只覆盖本机卷；v5 转换或 `db:reset:prod` 前必须另行复制到离机位置并验证可恢复。
 - 备份卷与恢复步骤、生产重建和回退流程见 [SERVER.md](../workflow/docs/backend/SERVER.md) 第 5 节与第 4 节。
 
 ## 已知验证边界
 
-- 本次 v5 重构及 35338 单入站/管理台重构尚未在真实 PostgreSQL 17 上完成集成测试与冒烟：开发机没有 PostgreSQL 17 测试库、Docker/Caddy 运行环境与真实小程序。`npm test`（含 `_test` 库保护、单基线重建与 v5 集成用例）、`npm run smoke`、v5 三通道真实长连接、`db:reset:prod -- --yes` 停机重建、35338 单端口 TLS 证书/WSS/HTTP 回退/微信公众平台域名校验、管理台页面与完整 Compose 部署，均需在独立测试环境或服务器发布窗口验证。是否已验证及结果以 [RELEASE.md](../workflow/docs/backend/RELEASE.md) 本次条目为准，不得把本文件或契约文档当作已通过集成测试的证明。
-- 协议与回退层测试位于 `test/tcp-protocol.test.ts`、`test/framing.test.ts`、`test/multiprotocol.test.ts`，公网入口分流由 `test/ingress.test.ts` 覆盖，依赖 PostgreSQL 的业务链路以 `test/integration.test.ts` 与 `npm run smoke` 为准；测试库启动前必须校验 `_test` 后缀。管理台单元测试不依赖数据库，管理台登录、局域网 `ADMIN_BIND_IP` 绑定与 Compose 部署仍需在测试服务器按 `RELEASE.md` 验证。
+- 自动化测试已精简为 `test/db-safety.test.ts`、`test/domain.test.ts`、`test/deployment-config.test.ts`（不依赖数据库）；业务功能与页面以用户微信真机实测为主要验收依据。`npm run smoke`、v5 三通道真实长连接、`db:reset:prod -- --yes` 停机重建、35338 单端口 TLS/WSS/HTTP 回退/管理台页面与完整 Compose 部署，仍需按 [SERVER.md](../workflow/docs/backend/SERVER.md) 在独立测试环境或服务器发布窗口验证；不得用精简后的自动化测试替代真机验证。
 - 微信开发者工具编译、真机离线文件 API/存储预算、真实微信 `jscode2session` 与官方小程序码未在本机验证，发布前必须人工完成。
