@@ -443,3 +443,60 @@ test('公网入口原始 TCP 直接交给业务服务并保留真实客户端 IP
     await ingress.close();
   }
 });
+
+test('入口解析 PROXY protocol 后原始 TCP 记录真实客户端 IPv6 地址', async () => {
+  const realIp = '2409:8a5c:7454:a630:9663:d4b3:fa53:f93a';
+  const ingress = createIngressServer({
+    tlsHost: '::1',
+    tlsPort: 1,
+    handleRaw: (client, info) =>
+      realtime.acceptConnection(client, info.clientIp),
+    holdMs: 50,
+  });
+  const address = await ingress.listen(0);
+  const baseId = realtime.recentLogs(500).entries[0]?.id ?? 0;
+  const socket = net.createConnection({ host: '127.0.0.1', port: address.port });
+  try {
+    await new Promise<void>((resolve, reject) => {
+      socket.once('connect', () => resolve());
+      socket.once('error', reject);
+    });
+    socket.write(
+      `PROXY TCP6 ${realIp} 2409:8a5c:7454:a630::1 40000 35338\r\n` +
+        '{"type":"ping","protocolVersion":5}\n',
+    );
+    const reply = await new Promise<string>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('timed out waiting for pong')), 3000);
+      let buffered = '';
+      socket.on('data', (chunk: Buffer) => {
+        buffered += chunk.toString('utf8');
+        if (buffered.includes('\n')) {
+          clearTimeout(timer);
+          resolve(buffered);
+        }
+      });
+      socket.once('error', reject);
+    });
+    assert.match(reply, /"type":"pong"/);
+
+    let connectEntry: ReturnType<RealtimeServer['recentLogs']>['entries'][number] | undefined;
+    for (let attempt = 0; attempt < 50; attempt += 1) {
+      connectEntry = realtime
+        .recentLogs(500)
+        .entries.find(
+          (entry) =>
+            entry.id > baseId &&
+            entry.category === 'connection' &&
+            entry.event === 'connect' &&
+            entry.ip === realIp &&
+            entry.ipVersion === 6,
+        );
+      if (connectEntry) break;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    assert.ok(connectEntry, '连接日志应记录 PROXY protocol 传入的真实客户端 IPv6 地址');
+  } finally {
+    socket.destroy();
+    await ingress.close();
+  }
+});

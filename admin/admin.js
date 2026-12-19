@@ -2310,6 +2310,11 @@ function renderLogs() {
     if (entry.ip) ipTd.title = entry.ip;
     tr.append(ipTd);
 
+    const familyTd = document.createElement('td');
+    familyTd.textContent =
+      entry.ipVersion === 6 ? 'IPv6' : entry.ipVersion === 4 ? 'IPv4' : '—';
+    tr.append(familyTd);
+
     const pathTd = document.createElement('td');
     pathTd.textContent = entry.path || '—';
     if (entry.path) pathTd.title = entry.path;

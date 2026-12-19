@@ -23,6 +23,7 @@ export interface ConnectionLogEntry {
   outcome: ConnectionLogOutcome;
   userId: string | null;
   ip: string | null;
+  ipVersion: 4 | 6 | null;
   path: string | null;
   code: number | null;
   message: string;
@@ -74,6 +75,13 @@ export function normalizeClientIp(value: string | null | undefined): string | nu
   const mapped = /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/i.exec(trimmed);
   const candidate = mapped?.[1] ?? trimmed;
   return isIP(candidate) ? candidate : null;
+}
+
+export function clientIpVersion(value: string | null | undefined): 4 | 6 | null {
+  const ip = normalizeClientIp(value);
+  if (!ip) return null;
+  const version = isIP(ip);
+  return version === 4 || version === 6 ? version : null;
 }
 
 function isPrivateOrLoopbackIpv4(value: string): boolean {
@@ -165,6 +173,7 @@ export class ConnectionLog {
   }
 
   append(input: ConnectionLogInput): ConnectionLogEntry {
+    const ip = normalizeClientIp(input.ip);
     const entry: ConnectionLogEntry = {
       id: this.nextId,
       occurredAt: new Date(this.now()).toISOString(),
@@ -173,7 +182,8 @@ export class ConnectionLog {
       event: sanitizeText(input.event, MAX_EVENT_LENGTH) || 'unknown',
       outcome: input.outcome,
       userId: sanitizeOptionalText(input.userId, MAX_USER_ID_LENGTH),
-      ip: normalizeClientIp(input.ip),
+      ip,
+      ipVersion: clientIpVersion(ip),
       path: sanitizeOptionalText(input.path, MAX_PATH_LENGTH),
       code: typeof input.code === 'number' && Number.isInteger(input.code) ? input.code : null,
       message: sanitizeText(input.message, MAX_MESSAGE_LENGTH),

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
   ConnectionLog,
+  clientIpVersion,
   isTrustedProxyIp,
   normalizeClientIp,
   resolveClientIp,
@@ -68,6 +69,7 @@ test('连接日志清理控制字符并截断超长路径、消息与事件名',
   assert.equal(entry.userId, 'u1');
   assert.equal(entry.code, 201);
   assert.equal(entry.ip, null);
+  assert.equal(entry.ipVersion, null);
 
   const empty = log.append({
     connectionId: 8,
@@ -83,6 +85,7 @@ test('连接日志清理控制字符并截断超长路径、消息与事件名',
   assert.equal(empty.path, null);
   assert.equal(empty.code, null);
   assert.equal(empty.ip, null);
+  assert.equal(empty.ipVersion, null);
 });
 
 test('连接日志校验并规范化客户端 IP', () => {
@@ -92,6 +95,10 @@ test('连接日志校验并规范化客户端 IP', () => {
   assert.equal(normalizeClientIp('bad-ip'), null);
   assert.equal(normalizeClientIp(''), null);
   assert.equal(normalizeClientIp(null), null);
+  assert.equal(clientIpVersion('198.51.100.8'), 4);
+  assert.equal(clientIpVersion('::ffff:198.51.100.8'), 4);
+  assert.equal(clientIpVersion('2001:db8::1'), 6);
+  assert.equal(clientIpVersion('bad-ip'), null);
 
   const log = new ConnectionLog({ capacity: 5 });
   const mapped = log.append({
@@ -103,6 +110,17 @@ test('连接日志校验并规范化客户端 IP', () => {
     message: 'TCP 连接已建立',
   });
   assert.equal(mapped.ip, '198.51.100.8');
+  assert.equal(mapped.ipVersion, 4);
+  const ipv6 = log.append({
+    connectionId: 3,
+    category: 'connection',
+    event: 'connect',
+    outcome: 'info',
+    ip: '2409:8a5c:7454:a630:9663:d4b3:fa53:f93a',
+    message: 'TCP 连接已建立',
+  });
+  assert.equal(ipv6.ip, '2409:8a5c:7454:a630:9663:d4b3:fa53:f93a');
+  assert.equal(ipv6.ipVersion, 6);
   const invalid = log.append({
     connectionId: 2,
     category: 'connection',
@@ -112,6 +130,7 @@ test('连接日志校验并规范化客户端 IP', () => {
     message: 'TCP 连接已建立',
   });
   assert.equal(invalid.ip, null);
+  assert.equal(invalid.ipVersion, null);
 });
 
 test('客户端 IP 仅在受信反向代理后读取 X-Forwarded-For，并从右向左取真实客户端地址', () => {

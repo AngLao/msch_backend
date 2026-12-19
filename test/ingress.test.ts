@@ -159,3 +159,82 @@ test('公网入口可将原始 TCP 直接交给进程内处理器并保留缓冲
     await ingress.close();
   }
 });
+
+test('入口解析 PROXY protocol 后把原始 TCP 的真实客户端 IP 交给业务处理', async () => {
+  const realIp = '2409:8a5c:7454:a630:9663:d4b3:fa53:f93a';
+  let clientIp: string | null = null;
+  const received: string[] = [];
+  const ingress: IngressServer = createIngressServer({
+    tlsHost: '::1',
+    tlsPort: 1,
+    handleRaw: (client, info) => {
+      clientIp = info.clientIp;
+      client.on('data', (chunk: Buffer) => {
+        received.push(chunk.toString('utf8'));
+        client.write(chunk);
+      });
+    },
+    holdMs: 50,
+  });
+  const ingressAddress = await ingress.listen(0);
+  const socket = net.createConnection({ host: '127.0.0.1', port: ingressAddress.port });
+  try {
+    await new Promise<void>((resolve, reject) => {
+      socket.once('connect', () => resolve());
+      socket.once('error', reject);
+    });
+    socket.write(
+      `PROXY TCP6 ${realIp} 2409:8a5c:7454:a630::1 40000 35338\r\nhello-proxy\n`,
+    );
+    const echoed = await readAtLeast(socket, Buffer.from('hello-proxy\n'));
+    assert.match(echoed.toString('utf8'), /hello-proxy/);
+    assert.equal(clientIp, realIp);
+    assert.deepEqual(received, ['hello-proxy\n']);
+  } finally {
+    socket.destroy();
+    await ingress.close();
+  }
+});
+
+test('入口分片解析 PROXY protocol 后把原始客户端地址转发给 Caddy 上游', async () => {
+  const sourceIp = '2409:8a5c:7454:a630:9663:d4b3:fa53:f93a';
+  const destinationIp = '2409:8a5c:7454:a630::1';
+  const tlsBytes: Buffer[] = [];
+  const tlsServer = net.createServer((socket) => {
+    socket.write(Buffer.from('tls-ready\n'));
+    socket.on('data', (chunk: Buffer) => tlsBytes.push(chunk));
+  });
+  const tlsPort = await listen(tlsServer);
+  const ingress = createIngressServer({
+    tlsHost: '::1',
+    tlsPort,
+    handleRaw: () => undefined,
+    holdMs: 50,
+  });
+  const ingressAddress = await ingress.listen(0);
+  const socket = await connect(ingressAddress.port);
+  try {
+    const header = `PROXY TCP6 ${sourceIp} ${destinationIp} 40000 35338\r\n`;
+    socket.write(header.slice(0, 12));
+    socket.write(header.slice(12));
+    socket.write(Buffer.from([0x16, 0x03, 0x03, 0x00, 0x01]));
+    const tlsReply = await readAtLeast(socket, Buffer.from('tls-ready\n'));
+    assert.match(tlsReply.toString('utf8'), /tls-ready/);
+    await waitFor(() => Buffer.concat(tlsBytes).length > 0);
+    const tlsData = Buffer.concat(tlsBytes);
+    const headerEnd = tlsData.indexOf('\r\n');
+    assert.ok(headerEnd > 0);
+    assert.equal(
+      tlsData.subarray(0, headerEnd).toString('latin1'),
+      `PROXY TCP6 ${sourceIp} ${destinationIp} 40000 35338`,
+    );
+    assert.deepEqual(
+      [...tlsData.subarray(headerEnd + 2)],
+      [0x16, 0x03, 0x03, 0x00, 0x01],
+    );
+  } finally {
+    socket.destroy();
+    await ingress.close();
+    await new Promise<void>((resolve) => tlsServer.close(() => resolve()));
+  }
+});

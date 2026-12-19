@@ -19,7 +19,7 @@ export interface RealtimeServer {
   listen(port: number, host?: string): Promise<AddressInfo>;
   address(): AddressInfo | null;
   close(): Promise<void>;
-  acceptConnection(socket: net.Socket): void;
+  acceptConnection(socket: net.Socket, clientIpOverride?: string | null): void;
   connectionCount(): number;
   trafficStats(): RealtimeTrafficSnapshot;
   recentLogs(limit?: number): ConnectionLogSnapshot;
@@ -65,11 +65,15 @@ export function createRealtimeServer(options: {
   let closedTxBytes = 0;
   let pingTimer: ReturnType<typeof setInterval> | null = null;
 
-  const handleConnection = (socket: net.Socket): void => {
+  const handleConnection = (
+    socket: net.Socket,
+    clientIpOverride?: string | null,
+  ): void => {
     socket.setNoDelay(true);
     socket.setKeepAlive(true, 30_000);
     const connectionId = connectionLog.allocateConnectionId();
-    const clientIp = normalizeClientIp(socket.remoteAddress);
+    const clientIp =
+      normalizeClientIp(clientIpOverride) ?? normalizeClientIp(socket.remoteAddress);
     connections.set(socket, { openedAt: Date.now(), userId: null });
     let closingTransport = false;
     const log = (entry: Omit<ConnectionLogInput, 'connectionId' | 'ip'>): void => {

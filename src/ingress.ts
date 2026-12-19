@@ -1,11 +1,22 @@
-import net, { isIP, type AddressInfo } from 'node:net';
+import net, { type AddressInfo } from 'node:net';
+import { normalizeClientIp } from './realtime/connection-log.js';
+import {
+  endpointFromAddress,
+  formatProxyProtocolHeader,
+  parseProxyProtocolV1,
+  type ProxyEndpoint,
+} from './realtime/proxy-protocol.js';
+
+export interface IngressRawInfo {
+  clientIp: string | null;
+}
 
 export interface IngressOptions {
   tlsHost: string;
   tlsPort: number;
   rawHost?: string;
   rawPort?: number;
-  handleRaw?: (client: net.Socket) => void;
+  handleRaw?: (client: net.Socket, info: IngressRawInfo) => void;
   holdMs?: number;
 }
 
@@ -14,42 +25,6 @@ export interface IngressServer {
   address(): AddressInfo | null;
   close(): Promise<void>;
   connectionCount(): number;
-}
-
-function proxyProtocolAddress(value: string | undefined): { address: string; family: 4 | 6 } | null {
-  if (!value) return null;
-  const mapped = /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/i.exec(value);
-  const address = mapped?.[1] ?? value;
-  const version = isIP(address);
-  if (version !== 4 && version !== 6) return null;
-  return { address, family: version };
-}
-
-/**
- * 构造 PROXY protocol v1 头：把入口 socket 上看到的上游客户端真实地址交给 Caddy，
- * 避免 Caddy 只能看到 api 容器自身的内网地址。源/目标地址必须是同一地址族。
- */
-export function formatProxyProtocolHeader(client: net.Socket): Buffer {
-  const source = proxyProtocolAddress(client.remoteAddress);
-  const destination = proxyProtocolAddress(client.localAddress);
-  const sourcePort = client.remotePort;
-  const destinationPort = client.localPort;
-  if (
-    !source ||
-    !destination ||
-    source.family !== destination.family ||
-    !Number.isInteger(sourcePort) ||
-    !Number.isInteger(destinationPort) ||
-    (sourcePort ?? 0) <= 0 ||
-    (destinationPort ?? 0) <= 0
-  ) {
-    return Buffer.from('PROXY UNKNOWN\r\n', 'latin1');
-  }
-  const family = source.family === 4 ? 'TCP4' : 'TCP6';
-  return Buffer.from(
-    `PROXY ${family} ${source.address} ${destination.address} ${sourcePort} ${destinationPort}\r\n`,
-    'latin1',
-  );
 }
 
 export function createIngressServer(options: IngressOptions): IngressServer {
@@ -68,11 +43,38 @@ export function createIngressServer(options: IngressOptions): IngressServer {
     client.setNoDelay(true);
     const pending: Buffer[] = [];
     let routed = false;
+    let proxyHeaderConsumed = false;
+    let proxySource: ProxyEndpoint | null = null;
+    let proxyDestination: ProxyEndpoint | null = null;
 
     const cleanup = (): void => {
       sockets.delete(client);
       handedOff.delete(client);
     };
+
+    const pendingHead = (): Buffer => {
+      if (pending.length === 0) return Buffer.alloc(0);
+      if (pending.length === 1) return pending[0] ?? Buffer.alloc(0);
+      return Buffer.concat(pending);
+    };
+
+    const consumePending = (count: number): void => {
+      let remaining = count;
+      while (remaining > 0) {
+        const first = pending[0];
+        if (!first) break;
+        if (first.length <= remaining) {
+          pending.shift();
+          remaining -= first.length;
+        } else {
+          pending[0] = first.subarray(remaining);
+          remaining = 0;
+        }
+      }
+    };
+
+    const kindOf = (head: Buffer): 'tls' | 'raw' =>
+      head[0] === 0x16 ? 'tls' : 'raw';
 
     const route = (kind: 'tls' | 'raw'): void => {
       if (routed || client.destroyed) return;
@@ -88,8 +90,11 @@ export function createIngressServer(options: IngressOptions): IngressServer {
           const chunk = buffered[index];
           if (chunk) client.unshift(chunk);
         }
+        const clientIp = proxySource
+          ? normalizeClientIp(proxySource.address)
+          : null;
         try {
-          options.handleRaw(client);
+          options.handleRaw(client, { clientIp });
           client.resume();
         } catch {
           client.destroy();
@@ -109,7 +114,15 @@ export function createIngressServer(options: IngressOptions): IngressServer {
         upstream = net.connect({ host: rawHost, port: rawPort });
       }
       upstream.once('connect', () => {
-        if (kind === 'tls') upstream.write(formatProxyProtocolHeader(client));
+        if (kind === 'tls') {
+          const source =
+            proxySource ??
+            endpointFromAddress(client.remoteAddress, client.remotePort);
+          const destination =
+            proxyDestination ??
+            endpointFromAddress(client.localAddress, client.localPort);
+          upstream.write(formatProxyProtocolHeader(source, destination));
+        }
         for (const chunk of buffered) upstream.write(chunk);
         client.pipe(upstream);
         upstream.pipe(client);
@@ -124,14 +137,64 @@ export function createIngressServer(options: IngressOptions): IngressServer {
       upstream.on('close', () => client.destroy());
     };
 
+    const processPending = (): void => {
+      if (routed || client.destroyed) return;
+      const head = pendingHead();
+      if (head.length === 0) return;
+      if (proxyHeaderConsumed) {
+        route(kindOf(head));
+        return;
+      }
+      const parsed = parseProxyProtocolV1(head);
+      if (parsed.status === 'none') {
+        route(kindOf(head));
+        return;
+      }
+      if (parsed.status === 'incomplete') return;
+      if (parsed.status === 'invalid') {
+        client.destroy();
+        return;
+      }
+      proxyHeaderConsumed = true;
+      proxySource = parsed.source;
+      proxyDestination = parsed.destination;
+      consumePending(parsed.headerLength);
+      const remaining = pendingHead();
+      if (remaining.length > 0) route(kindOf(remaining));
+    };
+
     let timer: ReturnType<typeof setTimeout>;
     const onData = (chunk: Buffer): void => {
       pending.push(chunk);
-      if (chunk.length > 0 && !routed) {
-        route(chunk[0] === 0x16 ? 'tls' : 'raw');
-      }
+      processPending();
     };
-    timer = setTimeout(() => route('raw'), holdMs);
+    timer = setTimeout(() => {
+      if (routed || client.destroyed) return;
+      if (proxyHeaderConsumed) {
+        route(pending.length > 0 ? kindOf(pendingHead()) : 'raw');
+        return;
+      }
+      const head = pendingHead();
+      if (head.length === 0) {
+        route('raw');
+        return;
+      }
+      const parsed = parseProxyProtocolV1(head);
+      if (parsed.status === 'ok') {
+        proxyHeaderConsumed = true;
+        proxySource = parsed.source;
+        proxyDestination = parsed.destination;
+        consumePending(parsed.headerLength);
+        route(pending.length > 0 ? kindOf(pendingHead()) : 'raw');
+        return;
+      }
+      if (parsed.status === 'none') {
+        route(kindOf(head));
+        return;
+      }
+      // PROXY header 不完整或非法：不把半截头交给业务 TCP 解析。
+      client.destroy();
+    }, holdMs);
 
     client.on('data', onData);
     client.on('error', cleanup);

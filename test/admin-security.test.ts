@@ -152,6 +152,7 @@ test('管理台前端不硬编码已删除的用户字段与旧表名', () => {
   assert.match(html, /对局与账本/);
   assert.match(html, /数据流/);
   assert.match(html, /id="db-filter-value"/);
+  assert.match(html, /<th>地址族<\/th>/);
   assert.doesNotMatch(
     html,
     /id="(?:filter-column|filter-op|sort-column|sort-direction|filter-chips)"/,
@@ -407,7 +408,9 @@ test('管理台归一化连接日志并过滤非法条目', () => {
   );
   assert.equal(normalized.entries[0]?.nickname, null);
   assert.equal(normalized.entries[0]?.ip, '203.0.113.7');
+  assert.equal(normalized.entries[0]?.ipVersion, 4);
   assert.equal(normalized.entries[1]?.ip, '192.0.2.1');
+  assert.equal(normalized.entries[1]?.ipVersion, 4);
 
   const invalid = normalizeConnectionLogs({ entries: 'not-an-array' });
   assert.equal(invalid.available, false);
@@ -455,6 +458,7 @@ test('管理台从 API Socket 读取连接日志并解析昵称', { skip: proces
             outcome: 'rejected',
             userId: 'u1',
             ip: '198.51.100.9',
+            ipVersion: 4,
             path: '/live/getRooms',
             code: 202,
             message: '登录已失效，请重新登录',

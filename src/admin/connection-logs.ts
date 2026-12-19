@@ -3,6 +3,7 @@ import {
   CONNECTION_LOG_CATEGORIES,
   CONNECTION_LOG_OUTCOMES,
   MAX_CONNECTION_LOG_LIMIT,
+  clientIpVersion,
   normalizeClientIp,
   type ConnectionLogCategory,
   type ConnectionLogOutcome,
@@ -21,6 +22,7 @@ export interface ConnectionLogEntryView {
   userId: string | null;
   nickname: string | null;
   ip: string | null;
+  ipVersion: 4 | 6 | null;
   path: string | null;
   code: number | null;
   message: string;
@@ -98,6 +100,14 @@ function normalizeEntry(raw: unknown): ConnectionLogEntryView | null {
   const code = raw.code === null || raw.code === undefined ? null : raw.code;
   if (code !== null && (typeof code !== 'number' || !Number.isInteger(code))) return null;
   if (typeof raw.message !== 'string' || raw.message.length > 240) return null;
+  const ipVersion = clientIpVersion(ip);
+  if (
+    raw.ipVersion !== undefined &&
+    raw.ipVersion !== null &&
+    raw.ipVersion !== ipVersion
+  ) {
+    return null;
+  }
   return {
     id,
     occurredAt,
@@ -108,6 +118,7 @@ function normalizeEntry(raw: unknown): ConnectionLogEntryView | null {
     userId,
     nickname: null,
     ip,
+    ipVersion,
     path,
     code,
     message: raw.message,

@@ -857,9 +857,10 @@ async function smokeAdminPanel(userId: string): Promise<void> {
         typeof entry.path === 'string' &&
         entry.path.startsWith('/') &&
         typeof entry.ip === 'string' &&
-        entry.ip.length > 0,
+        entry.ip.length > 0 &&
+        (entry.ipVersion === 4 || entry.ipVersion === 6),
     ),
-    '管理台连接日志缺少成功请求或客户端 IP 记录',
+    '管理台连接日志缺少成功请求或客户端 IP/地址族记录',
   );
 
   const withoutCsrf = await request('/admin/api/tables/users/query', {

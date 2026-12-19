@@ -67,7 +67,9 @@ services:
       - static:/data/static
       - monitor:/data/monitor
     ports:
-      - "35338:35338"
+      # 只发布到宿主机回环地址，供 host-network 的 edge 入口携带真实客户端地址
+      # 经 PROXY protocol 转发；公网 35338 由 edge 直接监听。
+      - "127.0.0.1:35339:35338"
     depends_on:
       db:
         condition: service_healthy
@@ -84,6 +86,26 @@ services:
       retries: 10
     networks:
       - internal
+
+  edge:
+    build: .
+    restart: unless-stopped
+    command: ["node", "dist/src/edge.js"]
+    # 直接使用宿主机网络命名空间监听公网 35338：不依赖 Docker 端口发布，
+    # 容器内网保持默认 IPv4，真实 IPv4/IPv6 源地址由 PROXY protocol 传入。
+    network_mode: host
+    environment:
+      EDGE_LISTEN_HOST: "::"
+      EDGE_LISTEN_PORT: "35338"
+      EDGE_UPSTREAM_HOST: "127.0.0.1"
+      EDGE_UPSTREAM_PORT: "35339"
+    cap_drop:
+      - ALL
+    security_opt:
+      - "no-new-privileges:true"
+    depends_on:
+      api:
+        condition: service_healthy
 
   admin:
     profiles: ["admin"]
@@ -172,11 +194,3 @@ volumes:
 
 networks:
   internal:
-    # 域名解析只有 AAAA 时客户端走 IPv6；Docker 内网必须同时启用 IPv6，
-    # 35338 的 IPv6 发布端口才会经 NAT 保留真实客户端地址，而不是由 userland proxy
-    # 改写成 IPv4 桥接网关（172.18.0.1）。
-    enable_ipv6: true
-    ipam:
-      config:
-        - subnet: 172.30.0.0/24
-        - subnet: fd00:6d73:6368::/64

@@ -89,7 +89,8 @@ async function main(): Promise<void> {
       ingressServer = createIngressServer({
         tlsHost: config.ingressTlsHost,
         tlsPort: config.ingressTlsPort,
-        handleRaw: (client) => realtimeServer.acceptConnection(client),
+        handleRaw: (client, info) =>
+          realtimeServer.acceptConnection(client, info.clientIp),
       });
       await ingressServer.listen(config.ingressPort);
     }
