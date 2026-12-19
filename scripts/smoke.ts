@@ -864,7 +864,7 @@ async function smokeAdminPanel(userId: string): Promise<void> {
 
   const withoutCsrf = await request('/admin/api/tables/users/query', {
     method: 'POST',
-    body: { pageSize: 25, offset: 0, filters: [] },
+    body: { pageSize: 25, offset: 0 },
   });
   assert.equal(withoutCsrf.status, 403, '缺少 CSRF 的请求必须被拒绝');
 
@@ -874,7 +874,7 @@ async function smokeAdminPanel(userId: string): Promise<void> {
     body: {
       pageSize: 25,
       offset: 0,
-      filters: [{ column: 'id', op: 'eq', value: userId }],
+      search: userId,
     },
   });
   assert.equal(query.status, 200, '管理台数据库查询失败');

@@ -866,44 +866,9 @@
                 </div>
 
                 <div class="query-bar">
-                  <label>
-                    <span>筛选列</span>
-                    <select id="filter-column"></select>
-                  </label>
-                  <label>
-                    <span>条件</span>
-                    <select id="filter-op">
-                      <option value="contains">包含</option>
-                      <option value="eq">等于</option>
-                      <option value="neq">不等于</option>
-                      <option value="startsWith">开头是</option>
-                      <option value="gt">大于</option>
-                      <option value="gte">大于等于</option>
-                      <option value="lt">小于</option>
-                      <option value="lte">小于等于</option>
-                      <option value="isNull">为空</option>
-                      <option value="notNull">非空</option>
-                    </select>
-                  </label>
                   <label class="filter-value">
-                    <span>值</span>
-                    <input id="filter-value" type="text" maxlength="1000" />
-                  </label>
-                  <button id="add-filter" class="button" type="button">添加筛选</button>
-                </div>
-                <div id="filter-chips" class="chips"></div>
-
-                <div class="query-bar secondary">
-                  <label>
-                    <span>排序列</span>
-                    <select id="sort-column"></select>
-                  </label>
-                  <label>
-                    <span>方向</span>
-                    <select id="sort-direction">
-                      <option value="asc">升序</option>
-                      <option value="desc">降序</option>
-                    </select>
+                    <span>筛选值</span>
+                    <input id="db-filter-value" type="search" maxlength="1000" placeholder="在任意列中按包含匹配筛选" />
                   </label>
                   <label>
                     <span>每页</span>

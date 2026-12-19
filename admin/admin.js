@@ -58,8 +58,7 @@ const state = {
   tables: [],
   tableFilter: '',
   selectedTable: null,
-  filters: [],
-  sort: null,
+  search: '',
   pageSize: 25,
   offset: 0,
   querySeq: 0,
@@ -205,8 +204,7 @@ function clearSensitiveView() {
   state.tables = [];
   state.tableFilter = '';
   state.selectedTable = null;
-  state.filters = [];
-  state.sort = null;
+  state.search = '';
   state.lastResult = undefined;
   state.loadingRows = false;
   state.editContext = null;
@@ -1901,15 +1899,11 @@ async function selectTable(name) {
   const table = state.tables.find((candidate) => candidate.name === name);
   if (!table) return;
   state.selectedTable = name;
-  state.filters = [];
+  state.search = '';
   state.offset = 0;
   state.pageSize = 25;
   $('page-size').value = '25';
-  state.sort = table.primaryKey.length
-    ? { column: table.primaryKey[0], direction: 'asc' }
-    : table.columns.length
-      ? { column: table.columns[0].name, direction: 'asc' }
-      : null;
+  if ($('db-filter-value')) $('db-filter-value').value = '';
   renderTableList();
   showError('db-error', '');
   $('db-empty').hidden = true;
@@ -1926,85 +1920,7 @@ async function selectTable(name) {
   } else {
     setBadge('db-table-mode', '只读', '');
   }
-  populateColumnSelect($('filter-column'), table.columns);
-  populateColumnSelect($('sort-column'), table.columns);
-  if (state.sort) $('sort-column').value = state.sort.column;
-  $('sort-direction').value = state.sort?.direction ?? 'asc';
-  renderFilterChips();
   await loadRows();
-}
-
-function populateColumnSelect(select, columns) {
-  select.replaceChildren();
-  for (const column of columns) {
-    const option = document.createElement('option');
-    option.value = column.name;
-    option.textContent = `${column.name} · ${column.dataType}`;
-    select.append(option);
-  }
-}
-
-const operatorLabels = {
-  eq: '=',
-  neq: '≠',
-  contains: '包含',
-  startsWith: '开头是',
-  gt: '>',
-  gte: '≥',
-  lt: '<',
-  lte: '≤',
-  isNull: '为空',
-  notNull: '非空',
-};
-
-function renderFilterChips() {
-  const container = $('filter-chips');
-  container.replaceChildren();
-  for (const [index, filter] of state.filters.entries()) {
-    const chip = document.createElement('span');
-    chip.className = 'chip';
-    const label = document.createElement('span');
-    label.textContent =
-      filter.op === 'isNull' || filter.op === 'notNull'
-        ? `${filter.column} ${operatorLabels[filter.op]}`
-        : `${filter.column} ${operatorLabels[filter.op]} ${filter.value}`;
-    const remove = document.createElement('button');
-    remove.type = 'button';
-    remove.setAttribute('aria-label', '移除筛选');
-    remove.textContent = '×';
-    remove.addEventListener('click', () => {
-      state.filters.splice(index, 1);
-      state.offset = 0;
-      renderFilterChips();
-      void loadRows();
-    });
-    chip.append(label, remove);
-    container.append(chip);
-  }
-}
-
-function addFilter() {
-  const column = $('filter-column').value;
-  const op = $('filter-op').value;
-  const value = $('filter-value').value;
-  if (!column || !op) return;
-  if (state.filters.length >= 8) {
-    showError('db-error', '最多添加 8 个筛选条件');
-    return;
-  }
-  const filter = op === 'isNull' || op === 'notNull' ? { column, op } : { column, op, value };
-  state.filters.push(filter);
-  state.offset = 0;
-  $('filter-value').value = '';
-  showError('db-error', '');
-  renderFilterChips();
-  void loadRows();
-}
-
-function updateSortFromControls() {
-  const column = $('sort-column').value;
-  if (!column) return;
-  state.sort = { column, direction: $('sort-direction').value === 'desc' ? 'desc' : 'asc' };
 }
 
 async function loadRows() {
@@ -2023,8 +1939,7 @@ async function loadRows() {
       body: {
         pageSize: state.pageSize,
         offset: state.offset,
-        ...(state.sort ? { sort: state.sort } : {}),
-        filters: state.filters,
+        ...(state.search ? { search: state.search } : {}),
       },
     });
     if (seq !== state.querySeq || csrfToken !== requestToken || !requestToken) return;
@@ -2568,12 +2483,16 @@ function bindEvents() {
     state.tableFilter = event.target.value;
     renderTableList();
   });
-  $('add-filter').addEventListener('click', addFilter);
-  $('apply-query').addEventListener('click', () => {
-    updateSortFromControls();
+  const applyDbQuery = () => {
+    state.search = $('db-filter-value').value.trim();
     state.pageSize = Number($('page-size').value) || 25;
     state.offset = 0;
+    showError('db-error', '');
     void loadRows();
+  };
+  $('apply-query').addEventListener('click', applyDbQuery);
+  $('db-filter-value').addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') applyDbQuery();
   });
   $('prev-page').addEventListener('click', () => {
     if (state.loadingRows) return;

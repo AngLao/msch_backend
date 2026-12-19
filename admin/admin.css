@@ -611,11 +611,6 @@ canvas {
   padding: 5px 8px;
 }
 
-.query-bar.secondary {
-  padding-top: 10px;
-  border-top: 1px solid var(--line);
-}
-
 .logs-filters {
   padding-top: 2px;
 }
@@ -637,33 +632,6 @@ canvas {
 .logs-table td.cell-log-message {
   min-width: 220px;
   max-width: 480px;
-}
-
-.chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin-bottom: 10px;
-}
-
-.chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  background: var(--accent-soft);
-  color: var(--accent-dark);
-  border-radius: 999px;
-  padding: 3px 5px 3px 10px;
-  font-size: 12px;
-}
-
-.chip button {
-  border: 0;
-  background: transparent;
-  cursor: pointer;
-  padding: 0 4px;
-  font-weight: 700;
-  color: inherit;
 }
 
 .loading,

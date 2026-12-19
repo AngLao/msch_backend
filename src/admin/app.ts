@@ -162,36 +162,7 @@ const querySchema = z
   .object({
     pageSize: z.number().int().min(1).max(100).default(25),
     offset: z.number().int().min(0).max(10_000).default(0),
-    sort: z
-      .object({
-        column: z.string().min(1).max(64),
-        direction: z.enum(['asc', 'desc']),
-      })
-      .strict()
-      .optional(),
-    filters: z
-      .array(
-        z
-          .object({
-            column: z.string().min(1).max(64),
-            op: z.enum([
-              'eq',
-              'neq',
-              'contains',
-              'startsWith',
-              'gt',
-              'gte',
-              'lt',
-              'lte',
-              'isNull',
-              'notNull',
-            ]),
-            value: z.string().max(1000).optional(),
-          })
-          .strict(),
-      )
-      .max(8)
-      .default([]),
+    search: z.string().max(1000).optional(),
   })
   .strict();
 

@@ -121,8 +121,7 @@ test('数据库浏览器生成受限查询并在只读事务中执行', async ()
   const result = await browser.query('users', {
     pageSize: 1,
     offset: 0,
-    sort: { column: 'nickname', direction: 'asc' },
-    filters: [{ column: 'nickname', op: 'contains', value: '阿' }],
+    search: '阿',
   });
   const row = result.rows[0];
   assert.ok(row);
@@ -139,15 +138,17 @@ test('数据库浏览器生成受限查询并在只读事务中执行', async ()
   const select = recorded.find((entry) => entry.sql.includes('FROM "desk"."users"'));
   assert.ok(select);
   assert.match(select.sql, /FROM "desk"\."users"/);
+  assert.match(select.sql, /"id"::text ILIKE \$1 ESCAPE/);
   assert.match(select.sql, /"nickname"::text ILIKE \$1 ESCAPE/);
-  assert.match(select.sql, /ORDER BY "nickname" ASC/);
+  assert.match(select.sql, /OR/);
+  assert.match(select.sql, /ORDER BY "id" ASC/);
   assert.deepEqual(select.params, ['%阿%', 2, 0]);
 
   await assert.rejects(
     browser.query('users', {
       pageSize: 1,
       offset: 0,
-      filters: [{ column: 'not_a_column', op: 'eq', value: 'x' }],
+      search: 'x'.repeat(1001),
     }),
     (error: unknown) => (error as { status?: number }).status === 400,
   );

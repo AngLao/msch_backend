@@ -24,17 +24,10 @@ export interface CatalogTable {
   canUpdate: boolean;
 }
 
-export interface RowFilter {
-  column: string;
-  op: 'eq' | 'neq' | 'contains' | 'startsWith' | 'gt' | 'gte' | 'lt' | 'lte' | 'isNull' | 'notNull';
-  value?: string;
-}
-
 export interface TableQueryInput {
   pageSize: number;
   offset: number;
-  sort?: { column: string; direction: 'asc' | 'desc' };
-  filters: RowFilter[];
+  search?: string;
 }
 
 export interface TableRow {
@@ -72,7 +65,6 @@ export interface AuditEntry {
 const WRITABLE_FIELDS: Record<string, readonly string[]> = {
   users: ['nickname'],
 };
-const MAX_FILTERS = 8;
 const MAX_VALUE_LENGTH = 1000;
 const MAX_OFFSET = 10_000;
 
@@ -254,10 +246,6 @@ export class DatabaseBrowser {
     if (!Number.isInteger(input.offset) || input.offset < 0 || input.offset > MAX_OFFSET) {
       throw new AdminHttpError(400, 'INVALID_QUERY', '分页偏移无效');
     }
-    if (input.filters.length > MAX_FILTERS) {
-      throw new AdminHttpError(400, 'INVALID_QUERY', '筛选条件过多');
-    }
-    const columns = new Map(table.columns.map((column) => [column.name, column]));
     const params: unknown[] = [];
     const conditions: string[] = [];
     const addParam = (value: unknown): string => {
@@ -265,59 +253,22 @@ export class DatabaseBrowser {
       return `$${params.length}`;
     };
 
-    for (const filter of input.filters) {
-      const column = columns.get(filter.column);
-      if (!column) throw new AdminHttpError(400, 'INVALID_QUERY', '筛选列不存在');
-      const identifier = quoteIdentifier(column.name);
-      if (filter.op === 'isNull') {
-        conditions.push(`${identifier} IS NULL`);
-        continue;
-      }
-      if (filter.op === 'notNull') {
-        conditions.push(`${identifier} IS NOT NULL`);
-        continue;
-      }
-      if (filter.value === undefined) {
-        throw new AdminHttpError(400, 'INVALID_QUERY', '筛选值不能为空');
-      }
-      if (filter.value.length > MAX_VALUE_LENGTH) {
-        throw new AdminHttpError(400, 'INVALID_QUERY', '筛选值过长');
-      }
-      switch (filter.op) {
-        case 'eq':
-          conditions.push(`${identifier} = ${addParam(filter.value)}`);
-          break;
-        case 'neq':
-          conditions.push(`${identifier} <> ${addParam(filter.value)}`);
-          break;
-        case 'contains':
-          conditions.push(`${identifier}::text ILIKE ${addParam(`%${escapeLike(filter.value)}%`)} ESCAPE '\\'`);
-          break;
-        case 'startsWith':
-          conditions.push(`${identifier}::text ILIKE ${addParam(`${escapeLike(filter.value)}%`)} ESCAPE '\\'`);
-          break;
-        case 'gt':
-        case 'gte':
-        case 'lt':
-        case 'lte': {
-          const symbol = { gt: '>', gte: '>=', lt: '<', lte: '<=' }[filter.op];
-          conditions.push(`${identifier} ${symbol} ${addParam(filter.value)}`);
-          break;
-        }
-        default:
-          throw new AdminHttpError(400, 'INVALID_QUERY', '筛选操作符无效');
-      }
+    const search = typeof input.search === 'string' ? input.search.trim() : '';
+    if (search.length > MAX_VALUE_LENGTH) {
+      throw new AdminHttpError(400, 'INVALID_QUERY', '筛选值过长');
+    }
+    if (search.length > 0 && table.columns.length > 0) {
+      const parameter = addParam(`%${escapeLike(search)}%`);
+      const matches = table.columns.map(
+        (column) => `${quoteIdentifier(column.name)}::text ILIKE ${parameter} ESCAPE '\\'`,
+      );
+      conditions.push(`(${matches.join(' OR ')})`);
     }
 
-    let orderBy = '';
-    if (input.sort) {
-      if (!columns.has(input.sort.column)) {
-        throw new AdminHttpError(400, 'INVALID_QUERY', '排序列不存在');
-      }
-      orderBy = `ORDER BY ${quoteIdentifier(input.sort.column)} ${input.sort.direction === 'desc' ? 'DESC' : 'ASC'}`;
-    } else if (table.primaryKey.length > 0) {
-      orderBy = `ORDER BY ${table.primaryKey.map(quoteIdentifier).join(', ')} ASC`;
-    }
+    const orderBy =
+      table.primaryKey.length > 0
+        ? `ORDER BY ${table.primaryKey.map(quoteIdentifier).join(', ')} ASC`
+        : '';
 
     const hasVersion = table.kind === 'table' || table.kind === 'partitioned_table';
     const selectColumns = table.columns.map((column) => quoteIdentifier(column.name));

@@ -151,6 +151,11 @@ test('管理台前端不硬编码已删除的用户字段与旧表名', () => {
   }
   assert.match(html, /对局与账本/);
   assert.match(html, /数据流/);
+  assert.match(html, /id="db-filter-value"/);
+  assert.doesNotMatch(
+    html,
+    /id="(?:filter-column|filter-op|sort-column|sort-direction|filter-chips)"/,
+  );
 });
 
 test('只读 Unix Socket 只提供聚合指标并可正常关闭清理', { skip: process.platform === 'win32' }, async () => {

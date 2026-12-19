@@ -3607,8 +3607,7 @@ test('管理台数据库：users 只允许改 nickname，版本冲突与审计�
   const query = await browser.query('users', {
     pageSize: 25,
     offset: 0,
-    sort: { column: 'nickname', direction: 'asc' },
-    filters: [{ column: 'nickname', op: 'contains', value: '阿' }],
+    search: '阿',
   });
   const target = query.rows.find((row) => row.values.id === 'u1');
   assert.ok(target);
@@ -3618,7 +3617,7 @@ test('管理台数据库：users 只允许改 nickname，版本冲突与审计�
     browser.query('users', {
       pageSize: 25,
       offset: 0,
-      filters: [{ column: 'not_a_column', op: 'eq', value: 'x' }],
+      search: 'x'.repeat(1001),
     }),
     (error: unknown) => (error as { status?: number }).status === 400,
   );

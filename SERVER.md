@@ -13,7 +13,7 @@
 ```text
 微信小程序
    唯一公网入站 TCP 35338（IPv6 双栈套接字；按首字节分流）
-   ├─ TLS（0x16）→ caddy:443（容器内网；阿里云 DNS-01 自动申请/续期证书）
+   ├─ TLS（0x16）→ caddy:443（容器内网；入口以 PROXY protocol 传递客户端真实地址；阿里云 DNS-01 自动申请/续期证书）
    │      └─ /ws、/api/v1、/api/v1/events/poll、/healthz、/static/avatars/* → api:3100
    └─ 原始 TCP 业务长连接 → 同进程业务 TCP（保留真实客户端 IP；TCP_PORT=3101 仅容器内网供健康检查/测试）
    ▼
@@ -49,7 +49,7 @@ sysmon（宿主机网络命名空间、只读根文件系统、非 root、无发
 | 健康检查 | `https://anglaoworkshop.xyz:35338/healthz`，正常返回 `{"status":"ok"}`；数据库不可用返回 HTTP 503 与 `{"status":"error"}` |
 | 入站端口 | 服务器公网安全组/防火墙**只放行 TCP 35338**；不要开放 80、443、22、5432、3100、3101 等业务端口（运维 SSH 入口由基础设施另行控制）。管理台只绑定服务器局域网地址，仅允许局域网内访问，不能从公网访问，也不能经公网 Caddy/35338 代理。服务器需启用 IPv6 套接字支持（业务 TCP 与入口监听 `::` 双栈，可接受 IPv4-mapped 连接） |
 | 出站 | 不做限制；构建需要访问镜像源、npm、Go 模块和 GitHub，运行需要访问微信 API 与阿里云 DNS API |
-| 反向代理与分流 | 公网只由 `api` 发布宿主机 `35338:35338`；`caddy`、`db` 不发布宿主机端口。`api` 入口按连接首字节分流：TLS 转发到容器内 `caddy:443`，其余直接交给同进程业务 TCP 处理（保留真实客户端地址）。Caddy 站点 `https://{$DOMAIN}` 只反代 `/ws`、`/api/v1`、`/api/v1/events/poll`、`/healthz` 与静态头像到 `api:3100`，不代理管理台。`admin` profile 的 `admin` 服务只额外把容器 3200 发布到 `.env` 指定的服务器局域网地址 `ADMIN_BIND_IP:ADMIN_LOCAL_PORT`（默认兜底 `127.0.0.1:9443`），不经过 Caddy |
+| 反向代理与分流 | 公网只由 `api` 发布宿主机 `35338:35338`；`caddy`、`db` 不发布宿主机端口。Compose `internal` 网络同时启用 IPv4 与 IPv6（`enable_ipv6` + ULA 子网），使仅解析到 AAAA 的客户端经过 IPv6 发布端口时由 Docker NAT 保留真实客户端 IPv6 地址，而不是经 userland proxy 改写成 IPv4 桥接网关。`api` 入口按连接首字节分流：TLS 转发到容器内 `caddy:443` 时先在连接前写入 PROXY protocol 头传递客户端真实地址，其余直接交给同进程业务 TCP 处理（保留真实客户端地址）。Caddy 通过 `caddy2-proxyprotocol` 解析该头，并显式用解析出的客户端地址覆盖 `X-Forwarded-For` 交给 API；API 只在直连来源为内网/回环代理时读取该头。Caddy 站点 `https://{$DOMAIN}` 只反代 `/ws`、`/api/v1`、`/api/v1/events/poll`、`/healthz` 与静态头像到 `api:3100`，不代理管理台。`admin` profile 的 `admin` 服务只额外把容器 3200 发布到 `.env` 指定的服务器局域网地址 `ADMIN_BIND_IP:ADMIN_LOCAL_PORT`（默认兜底 `127.0.0.1:9443`），不经过 Caddy |
 | 证书 | 通过 `github.com/caddy-dns/alidns` 做 DNS-01 验证，不依赖 80/443 入站，也不需要手工创建 TXT 记录；`DOMAIN` 的 DNS 必须托管在阿里云云解析 |
 | API 配置 | `compose.yaml` 固定 `NODE_ENV=production`、`WX_MOCK=0`、`PORT=3100`、`TCP_PORT=3101`、`INGRESS_PORT=35338`、`INGRESS_TLS_TARGET=caddy:443`、`STATIC_DIR=/data/static`，并从 `POSTGRES_PASSWORD` 生成 `DATABASE_URL`。`PUBLIC_BASE_URL` 默认 `https://anglaoworkshop.xyz:35338`。API 进程的 HTTP、公网入口与业务 TCP 均监听 IPv6 双栈 `::` |
 | 数据卷 | `pgdata`（数据库）、`backups`（数据库自动备份，最多 3 份）、`static`（上传头像）、`caddy_data`（证书与 ACME 状态）、`caddy_config`；实际卷名带 Compose 项目名前缀，操作时不要依赖手写卷名 |
@@ -60,7 +60,7 @@ sysmon（宿主机网络命名空间、只读根文件系统、非 root、无发
 当前仓库的自动化边界：
 
 - 前端地址固定在前端仓库 `msch_frontend` 的 `miniprogram/config/env.ts` 生产配置中；更换域名或端口时，必须同步该文件、微信公众平台的 request/socket/TCP/downloadFile 合法域名并重新发布小程序。
-- 业务 TCP 长连接监听使用 IPv6 套接字族（`::` 双栈，`ipv6Only: false`）；服务器或容器若禁用 IPv6，入口与业务 TCP 将无法启动，需先在操作系统/Docker 层启用 IPv6 套接字支持。
+- 业务 TCP 长连接监听使用 IPv6 套接字族（`::` 双栈，`ipv6Only: false`）；服务器或容器若禁用 IPv6，入口与业务 TCP 将无法启动，需先在操作系统/Docker 层启用 IPv6 套接字支持。Docker 内网还必须启用 IPv6 与宿主机 `ip6tables`/IPv6 转发，IPv6 发布端口才能通过 NAT 保留客户端真实地址；若宿主机 Docker 回退到 userland proxy，连接日志会将客户端显示为 IPv4 桥接网关（如 `172.18.0.1`）。
 - `compose.yaml` 的 `backup` 服务每 12 小时自动备份一次数据库并保留最近 3 份，但没有异地复制、外部监控告警和日志轮转配置。第 5 节的异地复制与恢复演练仍需人工执行。
 - 健康检查用于启动顺序和状态展示；容器进入 `unhealthy` 不会自动重启，需要按本文人工处理。
 - 生产镜像由 Docker 构建并按 Compose 服务名管理，没有按 Git 提交保留的镜像标签；代码回滚靠重新构建稳定提交，不能假设旧镜像仍在本地可用。
@@ -71,8 +71,8 @@ sysmon（宿主机网络命名空间、只读根文件系统、非 root、无发
 
 ### 2.1 前置条件
 
-- Linux 云服务器（Ubuntu 24.04 LTS 即可），已安装 Docker Engine 和 Docker Compose 插件。
-- 域名 A 记录已指向服务器公网 IP，DNS 托管在阿里云云解析；中国大陆服务器还需完成 ICP 备案。
+- Linux 云服务器（Ubuntu 24.04 LTS 即可），已安装 Docker Engine 和 Docker Compose 插件；Docker daemon 需启用 IPv6 与 `ip6tables`（`/etc/docker/daemon.json` 中不要关闭 `ip6tables`，`docker info` 不应显示禁用了 IPv6 NAT），且宿主机已启用 IPv6 转发，以确保 35338 的 IPv6 发布端口保留客户端真实源地址。
+- 域名 A/AAAA 记录已指向服务器公网 IPv4/IPv6 地址（只有 AAAA 时客户端仅经 IPv6 访问），DNS 托管在阿里云云解析；中国大陆服务器还需完成 ICP 备案。
 - 安全组和系统防火墙公网只放行 TCP 35338。HTTPS/WSS、HTTP 回退、事件轮询、静态头像与原始 TCP 业务长连接全部复用该端口，不依赖 443 或 80 入站；管理台使用局域网地址上的独立端口，只允许内网访问，不要在公网安全组放行。
 - 已准备小程序 AppID、AppSecret，以及只授予云解析 DNS 权限的阿里云 RAM 子账号 AccessKey。不要使用阿里云主账号 AccessKey，也不要把凭据提交到仓库。
 - 服务器能够拉取 GitHub 仓库，建议使用只读 Deploy Key 或受保护的 HTTPS 凭据；不要把 GitHub Token 拼进克隆 URL 或写入脚本。
@@ -300,7 +300,7 @@ ss -ltn | grep -E ':(35338|9443|443)\b' || true
 
 - 管理台默认只读，`ADMIN_DB_WRITES=0`。需要浏览器修改用户昵称时，确认风险后将 `.env` 的 `ADMIN_DB_WRITES` 改为 `1`，再执行 `docker compose --profile admin up -d admin`。管理台随 v5 移除省份/城市编辑，`users` 可写字段只有 `nickname`；计分、场次、成员、历史、outbox、序号和语音缓存表始终只读；修改成功会写入 `desk.admin_audit_log`，记录操作者、表、主键、修改列名和时间，不记录字段值。业务数据页（总览、对局、用户、数据流）只读查询；用户昵称修改仍复用 `/admin/api/tables/users/update` 的白名单、行版本与审计机制。
 - 管理台在局域网内通过 HTTP 访问时，Cookie 不设置 `Secure`；若未来在局域网内使用受控 TLS 反向代理并传入 `X-Forwarded-Proto: https`，会话 Cookie 会自动带上 `Secure`。无论哪种方式都保留 `HttpOnly`、`SameSite=Strict`、同源 Origin 校验、CSRF 令牌与登录失败限速。不要把管理台改到公网入口或关闭这些校验。
-- 管理台「连接日志」展示业务 TCP/WebSocket 最近 500 条连接事件与业务请求的操作路径、结果、用户和客户端 IP（IPv4-mapped 地址规范化为 IPv4），只保存在 API 进程内存，API 重启后清空；HTTP 回退业务请求以连接 ID `0` 记录，高频事件轮询不逐条记录；不记录 token、openid 或原始报文，IP 不写入数据库。TCP 客户端 IP 由公网入口直接交给同进程业务 TCP 时保留；经 Caddy 的 WebSocket/HTTP 连接优先取反向代理提供的 `X-Forwarded-For`。
+- 管理台「连接日志」展示业务 TCP/WebSocket 最近 500 条连接事件与业务请求的操作路径、结果、用户和客户端 IP（IPv4-mapped 地址规范化为 IPv4），只保存在 API 进程内存，API 重启后清空；HTTP 回退业务请求以连接 ID `0` 记录，高频事件轮询不逐条记录；不记录 token、openid 或原始报文，IP 不写入数据库。TCP 客户端 IP 由公网入口直接交给同进程业务 TCP 时保留（Compose 内网启用 IPv6 后 IPv6 连接也保留真实源地址）；TLS 流由入口以 PROXY protocol 把真实地址交给 Caddy，Caddy 覆盖 `X-Forwarded-For` 后由 API 在受信代理链上解析。
 - `admin` 进程不接收 `JWT_SECRET`、微信或 TTS 凭据。登录凭据独立于小程序；会话只保存在管理进程内存中，重启 `admin`、修改密码或重建容器后需要重新登录。容器内 `admin:3200` 只用于宿主机局域网端口映射和健康检查，不经过公网 Caddy。
 - 旧版本若配置过管理域名或 `caddy-admin`，当前版本不使用 `ADMIN_DOMAIN`、`ADMIN_PUBLIC_PORT` 和 `Caddyfile.admin`，可以从 `.env` 删除这些变量并停止旧的 `caddy-admin` 容器；`ADMIN_BIND_IP` / `ADMIN_LOCAL_PORT` 只用于局域网绑定，必须按本节填写。若旧 `caddy-admin` 仍占用端口，首次升级改用 `docker compose --profile admin up -d --remove-orphans` 清理旧容器。不要删除数据库、静态资源或 Caddy 的 `caddy_data` 卷。
 - 修改昵称后不会从管理进程直接调用游戏 API 的 TTS 队列；游戏 API 在读取房间语音时发现昵称哈希不匹配会按现有逻辑重新生成，期间管理台缓存检查显示为昵称变化或待处理。
@@ -570,6 +570,7 @@ curl -fsS https://anglaoworkshop.xyz:35338/healthz
 | 管理台提示来源无效或无法登录 | 浏览器地址是否与 `http://ADMIN_BIND_IP:ADMIN_LOCAL_PORT` 一致、是否混用了不同 IP/主机名/端口、是否误配了公网域名 | 使用实际局域网地址同一来源访问；管理接口只接受 Origin 与 Host 一致的同源请求，拒绝跨源和非 HTTP(S) 来源。登录失败次数过多会暂时限速，稍后重试 |
 | 管理台主机或连接指标不可用 | `docker compose --profile admin logs sysmon`、API 日志、`monitor` 卷是否存在 | 停止 `sysmon` 或 API 时对应区块显示不可用，其余页面仍可使用；确认 `sysmon` 以管理员启动的 profile 运行且没有挂载 Docker Socket。在线用户与流量区块不可用时，确认管理台与 API 共用 `monitor` 卷、API 为包含流量统计的新镜像；累计传输量在 API 容器重建或进程重启后归零属于预期行为。不要用放宽权限到宿主机根目录的方式修复 |
 | 管理台数据库编辑按钮不可用 | `ADMIN_DB_WRITES` 是否为 `1`、当前表是否在可写白名单 | 默认只读是预期行为；`users` 只有昵称可改，省份/城市已随 v5 移除。计分、场次、成员、历史、outbox 和缓存表不能通过管理台写入，应通过业务接口或维护流程处理 |
+| 管理台连接日志中客户端 IP 显示 `172.18.0.1`/`172.18.0.3` 等 Docker 内网地址 | 客户端是否通过 IPv6 访问、`docker network inspect backend_internal` 是否同时有 IPv4/IPv6 子网、宿主机 `ip6tables` 与 IPv6 转发是否可用、`docker compose logs caddy` 是否报 PROXY protocol 解析失败 | 确认 `compose.yaml` 的 `internal` 网络启用 IPv6，且 Docker daemon 未禁用 `ip6tables`/IPv6 NAT；IPv6 依据 NAT 直接转发到容器，源地址才能保留，回退到 userland proxy 会变成桥接网关。TLS 流需同时使用带 `caddy2-proxyprotocol` 的 Caddy 镜像（`docker compose build caddy`）和当前 `Caddyfile`；`docker compose up -d` 后从外网 IPv6 复测连接日志应显示客户端公网 IPv6 地址。不要用放宽鉴权或把 API 暴露到公网的方式排查 |
 
 常用确认命令：
 
