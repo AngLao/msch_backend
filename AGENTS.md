@@ -24,10 +24,11 @@
 ```bash
 npm run typecheck
 npm run build
-npm test          # PostgreSQL 17 测试库，库名必须以 _test 结尾
-npm run smoke     # 独立测试环境 + WX_MOCK
+npm test          # 精简后的最小自动化测试；如涉及数据库，库名必须以 _test 结尾
+npm run smoke     # 可选：发布前人工检查
 ```
 
+- **测试策略**：开发尽可能精简测试，验收以用户真机实测为主（详见 `../workflow-backend/docs/backend/development-standards.md` 2.6 与 CHG-20261219-002）；不再为普通改动补充大型集成/模拟测试；交付必须如实记录真机实测结果与未验证项。
 - 数据库唯一结构真相为 `db/schema.sql`（无迁移链）；`db:reset`/`db:reset:prod` 为破坏性操作，必须先停机并完成可恢复离机备份，禁止当常规检查。
 - 禁止提交 `dist/`、`node_modules/`、`.env`、密钥、日志；遵循 Conventional Commits；禁止 force push。
 - 首次克隆执行 `npm run setup:hooks` 启用 `.githooks/post-commit`：提交后自动 `git push origin <当前分支>` 到 GitHub（不 force；失败只警告；`AUTO_PUSH=0` 可临时关闭）。
