@@ -26,6 +26,7 @@
     "admin:web:dev": "tsx src/admin/main.ts",
     "admin:password": "tsx scripts/admin-password.ts",
     "admin:password:prod": "node dist/scripts/admin-password.js",
+    "setup:hooks": "git config core.hooksPath .githooks",
     "smoke": "tsx scripts/smoke.ts",
     "test": "tsx --test test/*.test.ts"
   },

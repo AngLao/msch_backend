@@ -52,7 +52,7 @@ async function assertRoleSchema(): Promise<void> {
   );
   if (res.rowCount === 0) {
     throw new AdminCliError(
-      '数据库缺少 desk.users.role。请先部署新版后端，并在备份后按 SERVER.md 初始化或重建数据库结构（db:init:prod / db:reset:prod -- --yes）',
+      '数据库缺少 desk.users.role。请先部署新版后端，并在备份后按 workflow 仓库 docs/backend/SERVER.md 初始化或重建数据库结构（db:init:prod / db:reset:prod -- --yes）',
     );
   }
 }

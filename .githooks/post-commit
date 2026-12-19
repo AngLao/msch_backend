@@ -1,0 +1,15 @@
+#!/bin/sh
+# 提交后自动推送当前分支到 GitHub；推送失败只提示，不撤销本地提交，也绝不 force push。
+branch=$(git symbolic-ref --quiet --short HEAD 2>/dev/null || true)
+if [ -z "$branch" ]; then
+  exit 0
+fi
+if [ "${AUTO_PUSH:-1}" = "0" ]; then
+  echo "[auto-push] AUTO_PUSH=0，跳过推送"
+  exit 0
+fi
+if git push origin HEAD; then
+  echo "[auto-push] 已推送分支 $branch 到 origin"
+else
+  echo "[auto-push] WARNING: git push 失败（分支 $branch）；提交保留在本地，请检查后手动推送" >&2
+fi
