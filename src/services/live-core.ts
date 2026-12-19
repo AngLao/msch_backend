@@ -264,11 +264,13 @@ export function toScoreEventDto(row: ScoreEventRow): ScoreEventDto {
   };
 }
 
-export async function activeAdminUserIds(db: Db, members: SessionMemberRow[]): Promise<Set<string>> {
+export async function memberAdminUserIds(
+  db: Db,
+  members: SessionMemberRow[],
+): Promise<Set<string>> {
   const userIds = members
     .filter(
       (member) =>
-        member.state === 'active' &&
         member.user_id !== null &&
         (member.kind === 'player' || member.kind === 'onlooker'),
     )
@@ -279,6 +281,13 @@ export async function activeAdminUserIds(db: Db, members: SessionMemberRow[]): P
       const role = roleMap.get(userId);
       return role !== undefined && isAdminRole(role);
     }),
+  );
+}
+
+export async function activeAdminUserIds(db: Db, members: SessionMemberRow[]): Promise<Set<string>> {
+  return memberAdminUserIds(
+    db,
+    members.filter((member) => member.state === 'active'),
   );
 }
 
@@ -336,10 +345,11 @@ export async function buildLiveSnapshot(
   }
 
   const members = await listMembers(db, gameId, session.status === 1);
-  const adminIds = await activeAdminUserIds(db, members);
+  const activeAdminIds = await activeAdminUserIds(db, members);
+  const memberAdminIds = await memberAdminUserIds(db, members);
   const canKick =
     isAdminRole(viewer.role) && session.status === 1
-      ? await kickableMemberIds(db, gameId, members, adminIds)
+      ? await kickableMemberIds(db, gameId, members, activeAdminIds)
       : [];
   const eventRows = await listEvents(db, gameId);
   const events = eventRows.map(toScoreEventDto);
@@ -356,8 +366,8 @@ export async function buildLiveSnapshot(
     endTime: iso(session.ended_at),
     viewerRole: viewer.role,
     isActiveMember: activeMembership !== null,
-    members: members.map((member) => toMemberDto(member, session.master_id, adminIds)),
-    adminIds: [...adminIds],
+    members: members.map((member) => toMemberDto(member, session.master_id, memberAdminIds)),
+    adminIds: [...activeAdminIds],
     canBeKickOutMemberIds: canKick,
     events,
     eventCount: stats.eventCount,

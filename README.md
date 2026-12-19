@@ -2,7 +2,7 @@
 
 Node 26 + TypeScript（strict）+ Fastify 5 + PostgreSQL 17 + WebSocket（`@fastify/websocket` + `ws`）/ `node:net` TCP 持久连接（`protocolVersion: 5`）+ HTTP 业务回退 `/api/v1` 的单进程模块化单体。本仓库 `msch_backend` 为独立后端仓库（原合并仓库的 `backend/`）；业务已拆分为 **Live、History、Personal Visibility、Admin History、Outbox、用户** 六个职责，并统一到「桌次（session）中心」数据模型：`sessions` 同时承载进行中牌桌与已结束历史，成员与分数直接来自 `session_members` 与 `score_events` 事件账本。接口契约与开发约束见 `AGENTS.md` 与 `../workflow/docs/backend/development-standards.md`，实际以本目录代码与 `db/schema.sql` 为准。服务器部署与运维见 [SERVER.md](../workflow/docs/backend/SERVER.md)，发布记录见 [RELEASE.md](../workflow/docs/backend/RELEASE.md)，本次协议 v5 的前端改造要求见 [前端契约与同步说明](../workflow/docs/frontend/backend-api.md)；前端仓库为 `msch_frontend`。完整开发规范、契约、运维与发布文档已统一迁移至同步文档仓库 `workflow`：后端活跃文档位于 `../workflow-backend/docs/backend/`（`backend` 分支 worktree），合并基线位于 `../workflow/docs/`；本仓库只保留本 README 与精简 `AGENTS.md` 入口。提交后自动推送 GitHub 并触发 `.github/workflows/ci.yml`（GitHub 只保留后端源码流水线）。
 
-> **v5 破坏性变更提示**：本版本协议升级到 `protocolVersion: 5`，旧 v4 持久连接会收到 `close` 帧（`4402`）并被关闭；数据库改为单基线 `db/schema.sql` 与 `sessions/session_members/score_events` 事件账本，不再维护 `migrations/` 顺序迁移链。旧前端与旧数据库结构不兼容，必须按 [RELEASE.md](../workflow/docs/backend/RELEASE.md) 与 [前端契约与同步说明](../workflow/docs/frontend/backend-api.md) 同步发布前端并执行停机备份后的数据库重建。
+> **当前基线提示**：协议为 `protocolVersion: 5`，数据库为单基线 `db/schema.sql` 与 `sessions/session_members/score_events` 事件账本（不再维护 `migrations/` 顺序迁移链），语音为 `edge-2`。旧 v4 持久连接会收到 `close` 帧（`4402`）并被关闭；旧 v4/edge-1 不再提供自动迁移或升级路径，结构变更须另开 CHG。发布、备份与恢复按 [SERVER.md](../workflow/docs/backend/SERVER.md) 与 [RELEASE.md](../workflow/docs/backend/RELEASE.md) 执行；当前前端契约见 [前端契约与同步说明](../workflow/docs/frontend/backend-api.md)。
 
 ## 目录与数据库
 
@@ -26,15 +26,13 @@ msch_backend 仓库根
 │  ├─ db.ts                         # 单基线数据库初始化/重置/校验（init/reset/check）
 │  ├─ backup-db.sh                  # backup 容器每 12 小时自动备份数据库并保留最近 3 份
 │  ├─ admin.ts                      # 管理命令行：用户列表与按 openid 授权/撤销管理员/老板
-│  ├─ migrate-data.ts               # 旧基线/旧库数据按需迁移到当前基线空库（含 taiban→普通用户映射）
-│  ├─ upgrade-voice-schema.ts       # 语音 edge-2 原地结构升级（仅重建派生语音缓存表，保留业务数据）
 │  ├─ admin-password.ts             # 管理台密码哈希生成（隐藏输入/标准输入）
 │  └─ smoke.ts                      # TCP v5 RPC 冒烟，可选管理台冒烟
 ├─ admin/                           # 管理台静态页面（无构建步骤、无外部 CDN）
 └─ test/                            # 最小自动化测试：db-safety / domain / deployment-config
 ```
 
-- **单基线数据库**：`db/schema.sql` 是唯一结构真相，不再有 `migrations/`、`001`–`009` 迁移文件或 `desk.schema_migrations`。`schema.sql` 创建 `desk` schema、全部表/索引/不可变触发器/外键与初始数据（`rooms` 的 1/2/3 号桌、`session_stream_state` 单行等）。结构变更直接修改 `db/schema.sql`，测试/本地用 `db:init` 或 `db:reset --yes` 重建；生产环境只能在停机并完成可恢复备份后执行 `db:reset:prod -- --yes`（会丢弃全部旧数据），详见 [SERVER.md](../workflow/docs/backend/SERVER.md) 第 4、5 节。
+- **单基线数据库**：`db/schema.sql` 是唯一结构真相，不再有 `migrations/`、`001`–`009` 迁移文件或 `desk.schema_migrations`。`schema.sql` 创建 `desk` schema、全部表/索引/不可变触发器/外键与初始数据（`rooms` 的 1/2/3 号桌、`session_stream_state` 单行等）。结构变更须另开 CHG 并在停机、完成并验证离机备份后执行；测试/本地可用 `db:init` 或 `db:reset --yes` 重建，生产环境只能执行 `db:reset:prod -- --yes`（会丢弃全部旧数据），详见 [SERVER.md](../workflow/docs/backend/SERVER.md) 第 4、5 节。
 - `desk.schema_meta` 单行记录 `version`（当前基线 `1`）、`checksum`（`db/schema.sql` 的 SHA-256）与 `applied_at`；`db:init`/`db:reset` 写入，`db:check` 同时比较版本与校验和。不要手工修改 `schema_meta` 绕过校验。
 - `desk.rooms`：`room_no, label, enabled, created_at`，基线初始化 `1` 大房、`2` 小房、`3` 四楼。业务按 `desk.rooms` 查询与校验（`enabled=true` 且按 `room_no` 排序），不再把 1–3 写死在业务分支；`/live/getInviteCode` 的 scene 仍为房间编号 `roomNo`。
 - `desk.sessions`：`id, room_no, status(1 进行中/2 已结束), name, master_id, revision, completion_seq, started_at, ended_at`。部分唯一索引保证同一房间同时只有一个进行中 session；结束的 session 即历史，`ended_at`/`completion_seq` 仅结束事务写入，不再复制历史快照。
@@ -61,7 +59,7 @@ npm run smoke        # 可选：需要另行启动 API，且目标是独立测�
 
 - **测试保护**：数据库相关脚本与测试辅助代码仍强制校验目标数据库名必须以 `_test` 结尾（默认 `moshang_test`），不满足时直接拒绝运行，禁止把 `TEST_DATABASE_URL` 指向生产库。原大型集成/管理台/协议测试已按 CHG-20261219-002 删除，日常验收以用户真机实测为准。
 - 本地/测试库首次初始化用 `npm run db:init`（空 `desk` schema）或按需 `npm run db:reset -- --yes`（重建并清空 `desk` schema）；`db:reset` 没有 `--yes` 会直接拒绝。`npm run db:check` 校验 `schema_meta` 版本与校验和。生产环境使用 `:prod` 变体，见 [SERVER.md](../workflow/docs/backend/SERVER.md)。
-- 保留旧库数据升级时，先在目标数据库按当前基线初始化空库，再执行 `npm run migrate:data:prod -- --source-url <旧库> --target-url <新库> --yes`（可先 `--dry-run`）；脚本校验源/目标结构、目标必须为空、保留 ID 与流水并在最后核对行数。支持 `--skip-voice-clips`、`--skip-outbox`、`--skip-audit-log` 按需跳过附属数据；旧 `edge-1` 昵称语音缓存与 edge-2 结构不兼容，始终不迁移，迁移后由新服务端重新生成（头像静态文件需另行同步），详见 [SERVER.md](../workflow/docs/backend/SERVER.md)。迁移会保留旧用户行、旧历史快照和旧流水，旧 `taiban` 成员行映射为预置台板普通用户的 `player` 成员行，新注册仍按当前规则生成新用户 ID。若当前库已是 v5 基线、仅本次语音 edge-2 结构变化，可改用原地升级 `npm run upgrade:voice:prod -- --yes`（先 `--dry-run`；只重建派生语音缓存表并更新 `schema_meta`，保留用户、场次、历史、流水、outbox 与审计数据，详见 [SERVER.md](../workflow/docs/backend/SERVER.md) 4.3）。
+- **数据库结构与迁移边界**：当前仅维护单基线 `db/schema.sql`（v5 + 语音 `edge-2`），不提供历史数据迁移或原地升级脚本/命令；旧 v4 库与旧 `edge-1` 语音缓存不再提供自动迁移或升级路径。任何结构变更须另开 CHG，并按 [SERVER.md](../workflow/docs/backend/SERVER.md) 第 4、5 节停机、完成并验证离机备份后执行；`db:reset:prod -- --yes` 会清空旧数据，不能当作常规升级手段。
 
 本地启动 API（`WX_MOCK=1` 仅用于测试）：
 
@@ -113,7 +111,7 @@ npm run smoke
 - HTTP 回退：`POST /api/v1<path>` 请求体为 JSON 对象，需认证方法携带 `Authorization: Bearer <jwttoken>`；服务端始终以 HTTP 200 返回 `{ code, msg, data, encoding?, serverTime? }` 业务信封，字段语义与持久连接一致；业务失败也返回 HTTP 200 + 业务码。二进制方法（`/live/getInviteCode`、`/voice/getClip`）成功时 `code: 200`、`encoding: 'base64'` 且 `data` 为 base64 字符串，失败时 `data: null` 且无 `encoding`。`/user/uploadAvatar` 的 base64 放在 `data.data`，HTTP bodyLimit 与持久连接单帧上限均为 12 MiB。
 - 事件轮询：`POST /api/v1/events/poll`（需认证，请求 `{ cursor: string }`，响应 `data: { cursor, frames, reset }`）。首次 `cursor: ""` 返回当前游标、`frames: []`、`reset: false` 且不回放历史；后续返回游标之后的 `live.scores` / `live.structureChanged` / `live.gameEnded` / `live.kicked` 推送帧（结构与持久连接推送相同，带 `protocolVersion: 5`）；游标失效、缓冲溢出或用户重新认证返回 `reset: true` 与新的可用游标。
 - **相对旧版删除/改名的契约**：删除 `/user/closeRecover`、`/live/getCurrent`；用户对象删除 `province/city/isDisableRecover`；`/user/register` 与 `/user/updateUserInfo` 不再接收 `avatarUrl`；`/live/setOnlookers` 入参改为 `{toOnlookerMemberIds, toPlayerMemberIds}`（旧字段 `isOnlooker/notOnlooker` 移除）；`/live/kickMembers` 入参改为 `{memberIds}`（旧 `kickIdArr` 移除）；`/live/giveScore` 入参改为 `{receiverMemberId, score, opId}`（旧 `receiverId` 移除，`opId` 必填）；`/live/refundScore` 入参改为 `{eventId, opId}`（旧 `recordId` 移除，`opId` 必填）；Live 快照与历史删除 `records/recordsLength/isTaiBanHadRecord/change/contentHash/recordCount` 及旧 `senderId/receiverId/score/totalScore/finalScore` 字段。上述注册/资料更新/给分/退分/旁观/踢人请求体为严格对象校验，携带已删除或未知字段会返回 `201`「参数包含不支持的字段」，不会静默忽略。完整前后对照与前端缓存/同步策略见 [前端契约与同步说明](../workflow/docs/frontend/backend-api.md)。
-- 旧客户端不兼容：旧 v4 持久连接在握手帧/认证帧/请求帧收到后先下发 `close`（`4402`）再关闭；旧版小程序无法继续使用，必须与前端 v5 在同一发布窗口切换（运维步骤见 [SERVER.md](../workflow/docs/backend/SERVER.md) 与 [RELEASE.md](../workflow/docs/backend/RELEASE.md)）。
+- 旧客户端不兼容：旧 v4 持久连接在握手帧/认证帧/请求帧收到后先下发 `close`（`4402`）再关闭；当前仅支持 v5 客户端，发布与回退按 [SERVER.md](../workflow/docs/backend/SERVER.md) 与 [RELEASE.md](../workflow/docs/backend/RELEASE.md) 执行。
 
 ### 公共 DTO
 
@@ -267,7 +265,7 @@ npm run smoke
 - 语音协议版本为 `edge-2`（`config.tts.voiceVersion` 默认，可经 `TTS_VOICE_VERSION` 覆盖）；`voiceVariant` 当前仅支持 `female`（女声），四种方言统一女声模型：普通话 `zh-CN-XiaoxiaoNeural`、东北话 `zh-CN-liaoning-XiaobeiNeural`、陕西话 `zh-CN-shaanxi-XiaoniNeural`、粤语 `zh-HK-HiuGaaiNeural`。
 - `/voice/getRoomVoices`：鉴权；请求 `{ gameId, dialect, voiceVariant }`（`dialect` 默认 `putonghua`，`voiceVariant` 默认 `female`），按新表校验调用者可访问该场次（管理员/老板或该场次成员），返回 `{ voiceVersion, voiceVariant, scores, members: [{ userId, nameHash, giveAvailable, receiveAvailable }] }`。`dialect` 仅支持 `putonghua/dongbei/shaanxi/cantonese`（已停用的 `taiwan/sichuan` 与其他值返回 `201`「方言参数无效」），未知 `voiceVariant` 返回 `201`「音色方案无效」。`scores` 为已就绪的 `{n}分`（1–99）分值列表；`members` 仅包含当前活动 `player` 且 `userId !== null` 的真实成员（不含旁观与 `virtual`；台板作为普通 `player` 参与），未就绪片段由服务端后台生成。
 - `/voice/getClip`：鉴权，返回 `encoding: 'base64'` 的 MP3 base64；请求按 `kind` 区分：`{ kind: 'score', dialect, voiceVariant, score }` 返回全局 `{score}分` 整句（`score` 为 1–99 整数）；`{ kind: 'give' | 'receive', dialect, voiceVariant, gameId, userId, nameHash }` 返回 `给{昵称}` / `收到{昵称}` 整句，校验调用者 `gameId` 访问权、目标 `userId` 在该场次的成员关系与 `nameHash` 等于当前昵称哈希（`userId` 为账号 ID，不使用 `memberId`；台板按 `userId` 参与，`virtual` 无 `userId` 不请求）。片段未就绪（`status=failed`、哈希/版本/路径不匹配或文件缺失）时返回错误 `res`（`code: 201`，`data: null`，无 `encoding`）并触发后台重建，由客户端回退本地固定拼接；成功响应为 `code: 200`、`encoding: 'base64'`。
-- 用户注册/改名后异步触发：昵称清洗只保留中文、英文、数字（最多 15 字），按 4 种方言 × `female` 音色方案用 Edge TTS 生成 `给{昵称}` 与 `收到{昵称}` 整句片段，写入 `STATIC_DIR/voice/<voiceVariant>/<dialect>/<kind>/<userId>.mp3` 与 `desk.user_voice_clips`（主键 `user_id, dialect, voice_variant, kind`）；改名先删除旧文件/记录再生成，清洗后为空则只删除。分值整句写入 `STATIC_DIR/voice/<voiceVariant>/<dialect>/score/<score>.mp3` 与 `desk.voice_score_clips`（主键 `dialect, voice_variant, score`），服务启动及房间查询/片段请求时后台补齐 1–99 分全部缓存。失败记录为 `failed`，后续查询会再次排队生成；旧 `edge-1` 缓存与旧路径不复用，重建数据库后由新服务端重新生成。
+- 用户注册/改名后异步触发：昵称清洗只保留中文、英文、数字（最多 15 字），按 4 种方言 × `female` 音色方案用 Edge TTS 生成 `给{昵称}` 与 `收到{昵称}` 整句片段，写入 `STATIC_DIR/voice/<voiceVariant>/<dialect>/<kind>/<userId>.mp3` 与 `desk.user_voice_clips`（主键 `user_id, dialect, voice_variant, kind`）；改名先删除旧文件/记录再生成，清洗后为空则只删除。分值整句写入 `STATIC_DIR/voice/<voiceVariant>/<dialect>/score/<score>.mp3` 与 `desk.voice_score_clips`（主键 `dialect, voice_variant, score`），服务启动及房间查询/片段请求时后台补齐 1–99 分全部缓存。失败记录为 `failed`，后续查询会再次排队生成；当前只使用 `edge-2` 缓存与路径，旧 `edge-1` 缓存与旧路径不读取、不迁移、不复用，由服务端按当前版本重新生成。
 - 配置见 `.env.example` 的 `TTS_*` 与 `FFMPEG_PATH`；`TTS_MOCK=1` 仅用于测试/冒烟，生产拒绝启动。昵称片段不通过公开静态路由暴露。
 
 ### 持久连接（WebSocket / TCP，protocolVersion: 5）
@@ -290,7 +288,7 @@ npm run smoke
 
 - `POST /api/v1<path>` 映射表与上节路径一致（如 `/api/v1/admin/history/list`）；`Authorization: Bearer <jwttoken>` 认证，token 无效/未携带时受保护方法返回业务码 `202`（HTTP 200 信封），公开方法不携带 Authorization 也可调用。`/user/logOff` 成功响应完成后通过 Hub 关闭该用户全部已认证 WebSocket/TCP 连接。
 - `POST /api/v1/events/poll` 需认证，请求体 `{ "cursor": "string" }`；响应 `data: { cursor, frames, reset }`。首次 `cursor: ""` 返回当前游标、`frames: []`、`reset: false`、不回放历史；后续返回该游标之后的推送帧（均为 `protocolVersion: 5`）与新游标；缓冲失效、缓冲溢出或用户重新认证时返回 `reset: true` 与可用游标，客户端应做一次全量刷新。推送帧只包含当前用户有权限接收的对局事件。
-- 微信公众平台服务器域名需配置：socket/request 合法域名指向 `anglaoworkshop.xyz:35338` 的 HTTPS/WSS 地址、TCP 合法域名 `anglaoworkshop.xyz`（不填端口；TCP 端口 35338 由代码维护）。若微信后台只接受不带端口的合法域名，需要由前端/运维在微信公众平台实际配置中确认可用性，代码与后端监听保持 35338 不变。v5 后端与旧 v4 客户端不兼容，发布窗口内需先部署后端与重建数据，再发布 v5 小程序；旧版客户端届时无法连接。
+- 微信公众平台服务器域名需配置：socket/request 合法域名指向 `anglaoworkshop.xyz:35338` 的 HTTPS/WSS 地址、TCP 合法域名 `anglaoworkshop.xyz`（不填端口；TCP 端口 35338 由代码维护）。若微信后台只接受不带端口的合法域名，需要由前端/运维在微信公众平台实际配置中确认可用性，代码与后端监听保持 35338 不变。当前仅支持 `protocolVersion: 5` 的 v5 小程序；旧 v4 客户端会收到 `close 4402`。
 
 ## 数据库基线、重置与自动备份
 
@@ -304,9 +302,6 @@ npm run smoke
   | `npm run db:reset:prod` | `node dist/scripts/db.js reset` | 生产重置；只有在停机、完成并验证可恢复离机备份后才可执行 `-- --yes` |
   | `npm run db:check` | `tsx scripts/db.ts check` | 校验 `desk.schema_meta` 的 `version` 与 `checksum` 是否与 `db/schema.sql` 一致 |
   | `npm run db:check:prod` | `node dist/scripts/db.js check` | 镜像内的只读校验 |
-  | `npm run upgrade:voice` | `tsx scripts/upgrade-voice-schema.ts` | 仅语音 edge-2 结构原地升级：单事务重建 `user_voice_clips`/`voice_score_clips` 并更新 `schema_meta`，保留业务数据；须显式 `--yes`（可先 `--dry-run`） |
-  | `npm run upgrade:voice:prod` | `node dist/scripts/upgrade-voice-schema.js` | 生产原地语音结构升级，使用容器内 `DATABASE_URL`；先停机并按第 5 节完成离机备份 |
-  | `npm run migrate:data` / `migrate:data:prod` | `tsx` / `node dist/scripts/migrate-data.js` | 旧库数据复制到当前基线空库（保留用户/场次/历史/流水；旧语音缓存不迁移），见 SERVER.md 2.7 |
 
 - `db:init` 不删除已有对象；目标库已存在 `desk` 表时会被拒绝，需要清空重建只能使用 `db:reset -- --yes`（会丢失当前 `desk` schema 全部数据）。`db:reset`/`db:reset:prod` 不会自动备份，也不会交互确认；生产执行前必须按 [SERVER.md](../workflow/docs/backend/SERVER.md) 第 5 节完成停机备份与可恢复性验证，否则可能丢失全部用户、场次、历史与账本数据。
 - 数据库命名：生产库固定 `moshang`，测试库使用独立 `moshang_test`（`TEST_DATABASE_URL`），禁止把测试指向生产库；数据库脚本/测试辅助代码（如有）强制校验目标库名以 `_test` 结尾。对象统一位于 `desk` schema；会话中心为 `sessions/session_*`，其余为 `users/rooms/score_events/outbox_messages/user_voice_clips/voice_score_clips/admin_audit_log/schema_meta`；索引 `idx_<表名>_<用途>`、唯一索引 `uq_<表名>_<用途>`。
