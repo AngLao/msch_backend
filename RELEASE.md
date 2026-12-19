@@ -2,6 +2,51 @@
 
 本仓库为独立后端仓库 `msch_backend`；服务器部署、更新、数据库初始化/重置、备份与恢复、凭据轮换和故障排查以 [SERVER.md](SERVER.md) 为准。拆分前合并仓库时期的历史发布记录已归档，不再随本仓库维护。
 
+## 2026-12-19 无真实用户成员或无事件的场次结束时删除 session
+
+本次发布提交：
+- 代码、测试与文档：`de6d4fc`（`feat(live): 结束无真实用户或无事件的场次时删除 session`）。
+- 发布记录：本次发布记录提交（`docs(release): 记录无事件场次结束删除规则`）。
+
+### 内容与数据影响
+
+- `/live/endGame` 的空场次判定从“既无真实用户成员行（`player/onlooker`）也无 `score_events`”改为“没有真实用户成员行（`player/onlooker`）或没有任何事件”：任一条件成立即在同一事务内删除该 session 的成员行与 session，不分配 `completionSeq`、不写个人 feed 与 `live.gameEnded` Outbox，返回 `completionSeq: null`；只有同时存在真实用户成员行（含 `left/kicked` 历史行）和至少一条事件时才冻结为历史。实现位于 `src/services/live-end.ts`，同步更新 `README.md`、`AGENTS.md`、`docs/v5-refactor-contract.md`、`scripts/smoke.ts` 与 `test/integration.test.ts`。
+- 结束与给分并发时语义仍按 session 行锁串行：给分先成功则场次有事件并保留历史；结束先成功则场次因无事件被删除，后续给分返回 `205`。
+- 数据库结构无变化：`db/schema.sql` 未修改，不需要执行 `db:init`、`db:reset:prod -- --yes` 或停机重建，也不需要迁移历史数据。
+- 前端接口字段与协议未变化，但行为变化需前端知悉：有真实用户成员但没有给分/退分事件的场次结束后不再生成历史，也不会收到对应 `live.gameEnded` 推送，`/live/endGame` 返回 `completionSeq: null`；前端应继续按既有可空 `completionSeq` 处理并刷新房间（已按可空处理的版本无需强制同步发布，否则需同步确认）。
+
+### 推送与服务器更新命令（维护者手动执行）
+
+```bash
+# 本地：推送（本次提交不自动推送）
+git push origin main
+
+cd /home/anglao/msch_backend
+git status --short
+git pull --ff-only origin main
+
+docker compose build api
+docker compose up -d api
+
+curl -fsS https://anglaoworkshop.xyz:35338/healthz
+docker compose logs --tail=100 api
+```
+
+- 本次只涉及 API 业务逻辑与文档/测试，数据库无结构变更；如服务器同时运行 `admin` profile 管理台，无需重建数据库。
+- 可验证：管理员在有真实用户成员但没有给分/退分事件的房间结束对局，应返回 `completionSeq: null`，之后 `/live/getSnapshot` 返回 `205`，管理历史与个人历史不出现该场次。
+
+### 验证步骤与本次结果
+
+```bash
+npm run typecheck
+npm run build
+npm test          # 需要独立 PostgreSQL 17 测试库；目标库名必须 _test 结尾
+npm run smoke     # 需要独立测试环境与 WX_MOCK 配置
+```
+
+- 已验证（开发机，使用环境自带 Node `v24.22.3` 执行等价命令）：`tsc --noEmit` 与 `tsc -p tsconfig.json` 通过；不依赖数据库的 15 个测试文件共 67 项中 64 项通过、3 项 Windows Unix Socket 用例跳过、0 失败。
+- 未验证（开发机没有 PostgreSQL 17 测试库与 Docker）：`npm test` 中依赖数据库的 `test/integration.test.ts`（已更新空场次、仅真实用户无事件删除、并发结束与保留历史用例）与 `npm run smoke`（已新增“有真实用户但无事件结束删除”冒烟校验）未执行；需在测试环境或服务器更新后执行确认。
+
 ## 2026-12-19 修复客户端真实 IP 记录并简化数据库按值筛选
 
 本次发布提交：
