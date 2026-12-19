@@ -44,6 +44,14 @@ function readAtLeast(socket: net.Socket, expected: Buffer, timeoutMs = 2000): Pr
   });
 }
 
+async function waitFor(predicate: () => boolean, timeoutMs = 2000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!predicate()) {
+    if (Date.now() > deadline) throw new Error('timed out waiting for condition');
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+}
+
 test('公网入口使用 IPv6 套接字并按首字节区分 TLS 与原始 TCP', async () => {
   let rawConnections = 0;
   let tlsConnections = 0;
@@ -91,7 +99,18 @@ test('公网入口使用 IPv6 套接字并按首字节区分 TLS 与原始 TCP',
     const tlsReply = await readAtLeast(tls, Buffer.from('tls-ready\n'));
     assert.match(tlsReply.toString('utf8'), /tls-ready/);
     assert.equal(tlsConnections, 1);
-    assert.deepEqual(tlsBytes.map((chunk) => [...chunk]), [[0x16, 0x03, 0x03, 0x00, 0x01]]);
+    await waitFor(() => Buffer.concat(tlsBytes).length > 0);
+    const tlsData = Buffer.concat(tlsBytes);
+    const headerEnd = tlsData.indexOf('\r\n');
+    assert.ok(headerEnd > 0, 'TLS 上游应先收到 PROXY protocol 头');
+    assert.match(
+      tlsData.subarray(0, headerEnd).toString('latin1'),
+      /^PROXY TCP6 ::1 ::1 \d+ \d+$/,
+    );
+    assert.deepEqual(
+      [...tlsData.subarray(headerEnd + 2)],
+      [0x16, 0x03, 0x03, 0x00, 0x01],
+    );
   } finally {
     for (const socket of sockets) socket.destroy();
     await ingress.close();

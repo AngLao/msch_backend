@@ -3,7 +3,7 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { WebSocket, type RawData } from 'ws';
 import {
   ConnectionLog,
-  normalizeClientIp,
+  resolveClientIp,
   type ConnectionLogInput,
 } from './connection-log.js';
 import { MAX_FRAME_BYTES } from './framing.js';
@@ -32,13 +32,10 @@ function rawToText(raw: RawData): string {
 }
 
 function forwardedClientIp(request: FastifyRequest): string | null {
-  const header = request.headers['x-forwarded-for'];
-  const first = Array.isArray(header)
-    ? header[0]
-    : typeof header === 'string'
-      ? header.split(',')[0]?.trim()
-      : undefined;
-  return normalizeClientIp(first ?? request.raw.socket.remoteAddress ?? null);
+  return resolveClientIp(
+    request.raw.socket.remoteAddress ?? null,
+    request.headers['x-forwarded-for'],
+  );
 }
 
 interface WsConnectionState {

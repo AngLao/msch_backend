@@ -172,3 +172,10 @@ volumes:
 
 networks:
   internal:
+    # 域名解析只有 AAAA 时客户端走 IPv6；Docker 内网必须同时启用 IPv6，
+    # 35338 的 IPv6 发布端口才会经 NAT 保留真实客户端地址，而不是由 userland proxy
+    # 改写成 IPv4 桥接网关（172.18.0.1）。
+    enable_ipv6: true
+    ipam:
+      config:
+        - subnet: fd00:6d73:6368::/64

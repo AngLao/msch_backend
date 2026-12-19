@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { ConnectionLog, normalizeClientIp } from '../src/realtime/connection-log.js';
+import {
+  ConnectionLog,
+  isTrustedProxyIp,
+  normalizeClientIp,
+  resolveClientIp,
+} from '../src/realtime/connection-log.js';
 
 test('连接日志保留最近容量并按新到旧返回快照副本', () => {
   let now = Date.parse('2026-12-18T00:00:00.000Z');
@@ -107,4 +112,41 @@ test('连接日志校验并规范化客户端 IP', () => {
     message: 'TCP 连接已建立',
   });
   assert.equal(invalid.ip, null);
+});
+
+test('客户端 IP 仅在受信反向代理后读取 X-Forwarded-For，并从右向左取真实客户端地址', () => {
+  assert.equal(isTrustedProxyIp('127.0.0.1'), true);
+  assert.equal(isTrustedProxyIp('::1'), true);
+  assert.equal(isTrustedProxyIp('::ffff:172.30.0.5'), true);
+  assert.equal(isTrustedProxyIp('fd00:6d73:6368::2'), true);
+  assert.equal(isTrustedProxyIp('203.0.113.7'), false);
+  assert.equal(isTrustedProxyIp('2409:8a5c:7454:a630::1'), false);
+  assert.equal(isTrustedProxyIp('bad-ip'), false);
+
+  // 公网客户端直连时忽略客户端伪造的 X-Forwarded-For。
+  assert.equal(resolveClientIp('203.0.113.7', '198.51.100.1'), '203.0.113.7');
+  assert.equal(resolveClientIp('::ffff:203.0.113.7', '198.51.100.1'), '203.0.113.7');
+
+  // 经受信代理（容器内 Caddy）时读取代理写入的真实客户端地址。
+  assert.equal(
+    resolveClientIp('172.30.0.4', '2409:8a5c:7454:a630:9663:d4b3:fa53:f93a'),
+    '2409:8a5c:7454:a630:9663:d4b3:fa53:f93a',
+  );
+  assert.equal(
+    resolveClientIp('::ffff:172.30.0.4', '198.51.100.9'),
+    '198.51.100.9',
+  );
+  // 伪造链首地址时取右侧由最近代理追加的真实地址。
+  assert.equal(
+    resolveClientIp('127.0.0.1', '198.51.100.1, 203.0.113.8'),
+    '203.0.113.8',
+  );
+  // 代理链中存在非法值时跳过。
+  assert.equal(
+    resolveClientIp('127.0.0.1', 'bad, 203.0.113.9'),
+    '203.0.113.9',
+  );
+  assert.equal(resolveClientIp('127.0.0.1', undefined), '127.0.0.1');
+  assert.equal(resolveClientIp('127.0.0.1', 'bad-ip'), '127.0.0.1');
+  assert.equal(resolveClientIp('::ffff:127.0.0.1', undefined), '127.0.0.1');
 });

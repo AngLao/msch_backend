@@ -1,3 +1,18 @@
+{
+  # 35338 入口只把 TLS 流转发给 Caddy，并在连接前写入 PROXY protocol 头，
+  # Caddy 必须先解析该头才能拿到真实客户端 IP。
+  auto_https disable_redirects
+  servers :443 {
+    listener_wrappers {
+      proxy_protocol {
+        timeout 5s
+        allow 0.0.0.0/0 ::/0
+      }
+      tls
+    }
+  }
+}
+
 https://{$DOMAIN} {
   tls {
     dns alidns {
@@ -8,5 +23,8 @@ https://{$DOMAIN} {
   encode zstd gzip
   # 公网只开放 TCP 35338：TLS 由 api 入口按首字节转发到 caddy:443。
   # 管理台不经过公网 Caddy，只绑定服务器局域网地址供内网访问。
-  reverse_proxy api:3100
+  reverse_proxy api:3100 {
+    # 显式用 PROXY protocol 解析出的客户端地址覆盖 X-Forwarded-For，防止客户端伪造。
+    header_up X-Forwarded-For {http.request.remote.host}
+  }
 }

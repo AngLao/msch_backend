@@ -1,7 +1,7 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { verifyToken } from './auth.js';
 import { CODE_AUTH, CODE_BUSINESS } from './errors.js';
-import { ConnectionLog, normalizeClientIp } from './realtime/connection-log.js';
+import { ConnectionLog, resolveClientIp } from './realtime/connection-log.js';
 import { eventStreams } from './realtime/events.js';
 import { MAX_FRAME_BYTES } from './realtime/framing.js';
 import { hub } from './realtime/hub.js';
@@ -13,13 +13,10 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 }
 
 function forwardedClientIp(request: FastifyRequest): string | null {
-  const header = request.headers['x-forwarded-for'];
-  const first = Array.isArray(header)
-    ? header[0]
-    : typeof header === 'string'
-      ? header.split(',')[0]?.trim()
-      : undefined;
-  return normalizeClientIp(first ?? request.raw.socket.remoteAddress ?? null);
+  return resolveClientIp(
+    request.raw.socket.remoteAddress ?? null,
+    request.headers['x-forwarded-for'],
+  );
 }
 
 async function resolveUserId(authorization: unknown): Promise<string | null> {

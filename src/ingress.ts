@@ -1,4 +1,4 @@
-import net, { type AddressInfo } from 'node:net';
+import net, { isIP, type AddressInfo } from 'node:net';
 
 export interface IngressOptions {
   tlsHost: string;
@@ -14,6 +14,42 @@ export interface IngressServer {
   address(): AddressInfo | null;
   close(): Promise<void>;
   connectionCount(): number;
+}
+
+function proxyProtocolAddress(value: string | undefined): { address: string; family: 4 | 6 } | null {
+  if (!value) return null;
+  const mapped = /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/i.exec(value);
+  const address = mapped?.[1] ?? value;
+  const version = isIP(address);
+  if (version !== 4 && version !== 6) return null;
+  return { address, family: version };
+}
+
+/**
+ * 构造 PROXY protocol v1 头：把入口 socket 上看到的上游客户端真实地址交给 Caddy，
+ * 避免 Caddy 只能看到 api 容器自身的内网地址。源/目标地址必须是同一地址族。
+ */
+export function formatProxyProtocolHeader(client: net.Socket): Buffer {
+  const source = proxyProtocolAddress(client.remoteAddress);
+  const destination = proxyProtocolAddress(client.localAddress);
+  const sourcePort = client.remotePort;
+  const destinationPort = client.localPort;
+  if (
+    !source ||
+    !destination ||
+    source.family !== destination.family ||
+    !Number.isInteger(sourcePort) ||
+    !Number.isInteger(destinationPort) ||
+    (sourcePort ?? 0) <= 0 ||
+    (destinationPort ?? 0) <= 0
+  ) {
+    return Buffer.from('PROXY UNKNOWN\r\n', 'latin1');
+  }
+  const family = source.family === 4 ? 'TCP4' : 'TCP6';
+  return Buffer.from(
+    `PROXY ${family} ${source.address} ${destination.address} ${sourcePort} ${destinationPort}\r\n`,
+    'latin1',
+  );
 }
 
 export function createIngressServer(options: IngressOptions): IngressServer {
@@ -73,6 +109,7 @@ export function createIngressServer(options: IngressOptions): IngressServer {
         upstream = net.connect({ host: rawHost, port: rawPort });
       }
       upstream.once('connect', () => {
+        if (kind === 'tls') upstream.write(formatProxyProtocolHeader(client));
         for (const chunk of buffered) upstream.write(chunk);
         client.pipe(upstream);
         upstream.pipe(client);
