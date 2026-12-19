@@ -2,6 +2,27 @@
 
 本仓库为独立后端仓库 `msch_backend`；服务器部署、更新、数据库初始化/重置、备份与恢复、凭据轮换和故障排查以 [SERVER.md](SERVER.md) 为准。拆分前合并仓库时期的历史发布记录已归档，不再随本仓库维护。
 
+## 2026-12-19 新增旧库数据迁移到新基线的脚本
+
+本次发布提交：
+- 代码与文档：`b3e1559`（`feat(db): 增加旧库数据按需迁移脚本`）。
+- 发布记录：本次发布记录提交（`docs(release): 记录旧库数据迁移脚本`）。
+
+### 内容与数据影响
+
+- 新增 `scripts/migrate-data.ts` 与命令 `npm run migrate:data`（开发）/`npm run migrate:data:prod`（编译产物 `dist/scripts/migrate-data.js`，无需 `tsx`）：
+  - 从 `--source-url`/`SOURCE_DATABASE_URL` 读取源库，写入 `--target-url`/`TARGET_DATABASE_URL` 指定的**已按当前 `db/schema.sql` 初始化的空目标库**；
+  - 支持 `--dry-run`（只校验并输出源库统计）、必填 `--yes`（目标库写入确认），以及 `--skip-voice-clips`、`--skip-outbox`、`--skip-audit-log` 按需跳过附属数据；
+  - 校验目标库 `schema_meta` 的版本与校验和、台板基线用户、空库状态；校验源库所需表和字段；源/目标使用 `REPEATABLE READ READ ONLY` 读取快照与目标单事务写入，失败整体回滚；
+  - 迁移 `rooms/users/sessions/session_members/score_events/session_feed_events/session_visibility/session_stream_state`，并默认迁移 `outbox_messages/user_voice_clips/admin_audit_log`；
+  - 源库旧 `session_members.kind='taiban'` 行转换为普通 `player` 成员并关联基线台板用户（固定 ID `000000000000000000000001`），保留原 `memberId`、名称/头像快照、状态、加入/离开时间与全部 `score_events` 流水；保留旧用户行（含注销标记、旧 `userId`）、旧历史与旧流水；
+  - 保留 `score_events.id`、`outbox_messages.id`、`admin_audit_log.id` 并校准对应序列；结束场次先临时按进行中写入成员/流水再更新为 `status=2` 以通过数据库不可变触发器与 `score_events` 插入守卫；迁移后核对各表行数；
+  - 不复制静态文件：需单独同步源环境的 `STATIC_DIR/avatars` 与 `STATIC_DIR/voice`（同卷挂载则无需处理）。
+- 文档：README 增加脚本说明，SERVER.md 新增“2.7 旧库数据迁移到新基线（保留数据时）”操作步骤与约束。
+- 数据库结构无新增变更（`db/schema.sql` 未在本提交修改），不需要为该脚本单独重建目标库；目标库仍须按当前基线新建空库。迁移脚本只读源库、不删除源库数据。
+- 已验证：`tsc --noEmit`、`tsc -p tsconfig.json` 通过，`dist/scripts/migrate-data.js` 生成；无参数调用按预期返回“缺少源库连接串”并退出码 1；非集成单元测试 `71` 通过、`3` 个 Unix Socket 平台用例跳过、`0` 失败。
+- 未验证：本机无 PostgreSQL 17/Docker，迁移脚本尚未在真实源库→目标库上执行，也未执行 `test/integration.test.ts` 与 `npm run smoke`；上线前必须在独立测试库用真实数据副本执行 `--dry-run` 和实际迁移，并核对行数、日志、历史详情、台板流水与静态头像/语音文件。
+
 ## 2026-12-19 台板普通用户化、老板角色与注销隔离
 
 本次发布提交：
